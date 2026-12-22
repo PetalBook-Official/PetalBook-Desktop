@@ -1,10 +1,12 @@
 // The app's windows: how they are made, where they may go and how they close.
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
+import { eventChannel, integratedArgument } from '../shared/bridge.ts'
 import { closeWindows } from './closing.ts'
 import { classify } from './navigation.ts'
 import { placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
+import { buttonPosition, minWidth, overlay, stripHeight, type TitleBar, usualHeight, windowOptions } from './titleBar.ts'
 
 export function webPreferences(preload: string): WebPreferences {
   return {
@@ -30,6 +32,10 @@ export function filledIn(contents: WebContents, expression: string): Promise<str
 export interface WindowsHost {
   session: Session
   strings: Strings
+  // Whether the page draws the title row (titleBar.ts).
+  integrated: boolean
+  // A window's title row became higher or lower.
+  titleBarMoved(window: BrowserWindow): void
   // The place's origin, also while its engine is down.
   origin(): string | null
   savedPlace(): SavedWindow | undefined
@@ -50,6 +56,10 @@ export class Windows {
   private readonly closing = new Set<BrowserWindow>()
   // The pages that said they hold text the engine does not have yet.
   private readonly unsent = new Set<WebContents>()
+  // How high each window's title row is, in the window's own px.
+  private readonly strips = new Map<BrowserWindow, number>()
+  // Without a display Electron has no controls to draw, and none to change.
+  private readonly headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless'
   private main: BrowserWindow | undefined
 
   constructor(host: WindowsHost) {
@@ -72,6 +82,23 @@ export class Windows {
 
   hasUnsent(): boolean {
     return this.unsent.size > 0
+  }
+
+  // 0 with the system's frame, whose title bar is above the page.
+  stripHeight(window: BrowserWindow): number {
+    return this.strips.get(window) ?? 0
+  }
+
+  // What the page says of its title row: the controls follow it.
+  setTitleBar(window: BrowserWindow, bar: TitleBar): void {
+    if (!this.strips.has(window)) return
+    const zoom = window.webContents.getZoomFactor()
+    const strip = stripHeight(bar.height, zoom)
+    if (process.platform === 'darwin') window.setWindowButtonPosition(buttonPosition(strip))
+    else if (!this.headless) window.setTitleBarOverlay(overlay(bar, zoom))
+    if (strip === this.strips.get(window)) return
+    this.strips.set(window, strip)
+    this.host.titleBarMoved(window)
   }
 
   // The window a menu command is meant for.
@@ -99,22 +126,39 @@ export class Windows {
       ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
       : { width: 900, height: 700, maximized: false }
     const { maximized, ...bounds } = place
+    const { integrated } = this.host
     const window = new BrowserWindow({
       ...bounds,
-      minWidth: 360,
+      // It may have been saved narrower, with the system's frame.
+      width: Math.max(bounds.width, minWidth(integrated)),
+      ...windowOptions(process.platform, { integrated, dark: nativeTheme.shouldUseDarkColors, headless: this.headless }),
       minHeight: 480,
       show: false,
       title: 'PetalBook',
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff',
-      webPreferences: { ...webPreferences('app.cjs'), session: this.host.session },
+      webPreferences: {
+        ...webPreferences('app.cjs'),
+        session: this.host.session,
+        ...(integrated ? { additionalArguments: [integratedArgument] } : {}),
+      },
     })
     this.all.add(window)
+    if (integrated) this.strips.set(window, usualHeight)
     if (isMain) this.main = window
     if (maximized) window.maximize()
     window.once('ready-to-show', () => window.show())
     if (isMain) this.keepPlace(window)
 
     const contents = window.webContents
+    const tellFocus = () => {
+      if (!contents.isDestroyed()) contents.send(eventChannel, 'app.focus', { focused: window.isFocused() })
+    }
+    window.on('focus', tellFocus)
+    window.on('blur', tellFocus)
+    // A page takes its window to be the one in use until it hears otherwise.
+    contents.on('did-finish-load', () => {
+      if (window.isVisible() && !window.isFocused()) tellFocus()
+    })
     contents.on('did-navigate', () => this.unsent.delete(contents))
     contents.on('render-process-gone', (_event, { reason }) => {
       this.unsent.delete(contents)
@@ -130,6 +174,7 @@ export class Windows {
     window.on('closed', () => {
       this.all.delete(window)
       this.closing.delete(window)
+      this.strips.delete(window)
       this.unsent.delete(contents)
       if (this.main === window) this.main = undefined
       // Not reached by closing the last window, which quits first.

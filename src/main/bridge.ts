@@ -1,7 +1,8 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
-import { type Answer, type CallName, calls, type ErrorCode } from '../shared/bridge.ts'
+import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
+import type { TitleBar } from './titleBar.ts'
 
 export interface Sender {
   // The call came from a window this shell made...
@@ -10,6 +11,8 @@ export interface Sender {
   topFrame: boolean
   // ...which shows this origin.
   origin: string | undefined
+  // What that window lists.
+  calls: readonly CallName[]
 }
 
 export interface ShellInfo {
@@ -29,6 +32,11 @@ export interface BridgeHost {
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
   placeName(): string
+  // These three are of the calling window; lengths are CSS px of its page.
+  setTitleBar(bar: TitleBar): void
+  pageSize(): { width: number; height: number }
+  // Resolves when the menu closes.
+  popupMenu(at: { x: number; y: number }): Promise<void>
 }
 
 const maxTitle = 300
@@ -37,14 +45,20 @@ class Denied extends Error {}
 
 const refuse = (code: ErrorCode, message: string): Answer => ({ ok: false, code, message })
 
-// fields returns the payload when it is an object of exactly these strings.
-function fields<K extends string>(payload: unknown, limits: Record<K, number>): Record<K, string> {
-  const keys = Object.keys(limits) as K[]
+// exactly returns the payload when it is an object of these fields and no other.
+function exactly<K extends string>(payload: unknown, keys: K[]): Record<K, unknown> {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Denied('The payload must be an object.')
   const got = Object.keys(payload)
   if (got.length !== keys.length || got.some((k) => !keys.includes(k as K))) throw new Denied('The payload has the wrong fields.')
+  return payload as Record<K, unknown>
+}
+
+// fields returns the payload when it is an object of exactly these strings.
+function fields<K extends string>(payload: unknown, limits: Record<K, number>): Record<K, string> {
+  const keys = Object.keys(limits) as K[]
+  const got = exactly(payload, keys)
   for (const key of keys) {
-    const value = (payload as Record<string, unknown>)[key]
+    const value = got[key]
     if (typeof value !== 'string' || value.length > limits[key]) throw new Denied(`${key} must be a string of at most ${limits[key]} characters.`)
   }
   return payload as Record<K, string>
@@ -54,6 +68,9 @@ function nothing(payload: unknown): void {
   if (payload === undefined || payload === null) return
   fields(payload, {})
 }
+
+const isColor = (v: unknown): v is string => typeof v === 'string' && v.length === 7 && /^#[0-9a-f]{6}$/i.test(v)
+const within = (v: unknown, max: number): v is number => typeof v === 'number' && v >= 0 && v <= max
 
 function path(value: string, origin: string): string {
   const url = enginePath(value, origin)
@@ -88,13 +105,25 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     if (mode !== 'light' && mode !== 'dark' && mode !== 'system') throw new Denied('mode must be light, dark or system.')
     host.setTheme(mode)
   },
+  'titlebar.set': (host, payload) => {
+    const { height, color, symbolColor } = exactly(payload, ['height', 'color', 'symbolColor'])
+    if (!Number.isInteger(height) || (height as number) < 24 || (height as number) > 120) throw new Denied('height must be a whole number from 24 to 120.')
+    if (!isColor(color) || !isColor(symbolColor)) throw new Denied('The colors must be #rrggbb.')
+    host.setTitleBar({ height: height as number, color, symbolColor })
+  },
+  'menu.popup': async (host, payload) => {
+    const { x, y } = exactly(payload, ['x', 'y'])
+    const page = host.pageSize()
+    if (!within(x, page.width) || !within(y, page.height)) throw new Denied('x and y must be a point of the page.')
+    await host.popupMenu({ x, y })
+  },
 }
 
 export async function handleCall(host: BridgeHost, sender: Sender, name: unknown, payload: unknown): Promise<Answer> {
   const origin = host.origin()
   if (!sender.ownWindow || !sender.topFrame || origin === null || sender.origin !== origin)
     return refuse('denied', 'This page may not call the app.')
-  if (!(calls as readonly unknown[]).includes(name)) return refuse('unsupported', 'This app does not have this call.')
+  if (!(sender.calls as readonly unknown[]).includes(name)) return refuse('unsupported', 'This app does not have this call.')
   try {
     return { ok: true, value: await handlers[name as CallName](host, payload, origin) }
   } catch (error) {

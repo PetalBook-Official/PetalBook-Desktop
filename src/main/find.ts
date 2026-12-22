@@ -3,16 +3,18 @@
 import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import { join } from 'node:path'
 import type { Strings } from './strings.ts'
+import { findPlace } from './titleBar.ts'
 import { filledIn, webPreferences } from './windows.ts'
-
-const size = { width: 360, height: 48 }
 
 export class FindBars {
   private readonly bars = new Map<BrowserWindow, WebContentsView>()
   private readonly strings: Strings
+  private readonly stripHeight: (window: BrowserWindow) => number
 
-  constructor(strings: Strings) {
+  // stripHeight is what a window's title row takes at the top of its page.
+  constructor(strings: Strings, stripHeight: (window: BrowserWindow) => number) {
     this.strings = strings
+    this.stripHeight = stripHeight
     ipcMain.handle('petalbook:find', (event, action: unknown, text: unknown) => {
       const found = [...this.bars].find(([, view]) => view.webContents === event.sender)
       if (!found || event.senderFrame !== event.sender.mainFrame) return null
@@ -35,7 +37,7 @@ export class FindBars {
     if (existing) return existing.webContents.focus()
     const view = new WebContentsView({ webPreferences: webPreferences('find.cjs') })
     this.bars.set(window, view)
-    const place = () => view.setBounds({ x: Math.max(0, window.getContentSize()[0]! - size.width - 16), y: 8, ...size })
+    const place = () => this.place(window)
     place()
     window.contentView.addChildView(view)
     const result = (_event: Electron.Event, r: Electron.Result) => {
@@ -56,6 +58,11 @@ export class FindBars {
       view.webContents.close()
     })
     void view.webContents.loadFile(join(__dirname, 'pages', 'find.html')).then(() => view.webContents.focus())
+  }
+
+  // Puts the bar where it belongs, after a change of the window or its title row.
+  place(window: BrowserWindow): void {
+    this.bars.get(window)?.setBounds(findPlace(window.getContentSize()[0]!, this.stripHeight(window)))
   }
 
   // For the smoke test: opens the bar and returns its placeholder.

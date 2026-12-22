@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { type BridgeHost, handleCall, type Sender } from '../src/main/bridge.ts'
-import { calls } from '../src/shared/bridge.ts'
+import { callsOf } from '../src/shared/bridge.ts'
 
 const origin = 'http://127.0.0.1:23456'
-const good: Sender = { ownWindow: true, topFrame: true, origin }
+const good: Sender = { ownWindow: true, topFrame: true, origin, calls: callsOf('win32', true) }
 
 function host() {
   const done: unknown[][] = []
@@ -16,6 +16,9 @@ function host() {
     setTitle: (title) => void done.push(['title', title]),
     setTheme: (mode) => void done.push(['theme', mode]),
     placeName: () => 'This computer',
+    setTitleBar: (bar) => void done.push(['titleBar', bar]),
+    pageSize: () => ({ width: 960, height: 640 }),
+    popupMenu: async (at) => void done.push(['menu', at]),
   }
   return { h, done }
 }
@@ -28,7 +31,6 @@ const code = async (name: unknown, payload: unknown, sender: Sender = good) => {
 }
 
 test('the calls of this shell', async () => {
-  assert.deepEqual([...calls], ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list'])
   const { h, done } = host()
   const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)
   assert.deepEqual(await call('shell.info'), { ok: true, value: h.info() })
@@ -37,11 +39,24 @@ test('the calls of this shell', async () => {
   await call('window.open', { path: '/spaces/a' })
   await call('nav.changed', { path: '/spaces/a', title: 'A' })
   await call('theme.set', { mode: 'dark' })
+  const bar = { height: 55, color: '#0a0A0a', symbolColor: '#fafafa' }
+  assert.deepEqual(await call('titlebar.set', bar), { ok: true, value: undefined })
+  await call('titlebar.set', { ...bar, height: 24 })
+  await call('titlebar.set', { ...bar, height: 120 })
+  assert.deepEqual(await call('menu.popup', { x: 12.5, y: 46 }), { ok: true, value: undefined })
+  await call('menu.popup', { x: 0, y: 0 })
+  await call('menu.popup', { x: 960, y: 640 })
   assert.deepEqual(done, [
     ['external', 'https://example.org/a'],
     ['window', `${origin}/spaces/a`],
     ['title', 'A'],
     ['theme', 'dark'],
+    ['titleBar', bar],
+    ['titleBar', { ...bar, height: 24 }],
+    ['titleBar', { ...bar, height: 120 }],
+    ['menu', { x: 12.5, y: 46 }],
+    ['menu', { x: 0, y: 0 }],
+    ['menu', { x: 960, y: 640 }],
   ])
 })
 
@@ -84,6 +99,46 @@ test('wrong payloads are denied', async () => {
     ['places.list', { id: 'x' }],
   ] as const)
     assert.equal(await code(name, payload), 'denied', `${name} ${JSON.stringify(payload)}`)
+})
+
+test('the title bar takes a whole height within its limits and two plain colors', async () => {
+  const bar = { height: 55, color: '#ffffff', symbolColor: '#0a0a0a' }
+  assert.equal(await code('titlebar.set', bar), 'ok')
+  for (const wrong of [
+    ...[23, 121, 55.5, NaN, Infinity, '55', null, undefined].map((height) => ({ ...bar, height })),
+    ...['#fff', '#ffffff00', 'ffffff', 'red', 'rgb(0,0,0)', '#gggggg', ' #ffffff', '#ffffff\n', 0xffffff, null].flatMap((color) => [
+      { ...bar, color },
+      { ...bar, symbolColor: color },
+    ]),
+    { ...bar, extra: 1 },
+    { height: 55, color: '#ffffff' },
+    [55, '#ffffff', '#0a0a0a'],
+    null,
+    undefined,
+  ])
+    assert.equal(await code('titlebar.set', wrong), 'denied', JSON.stringify(wrong))
+})
+
+test('the menu opens at a point of the page only', async () => {
+  for (const wrong of [
+    ...[-1, 961, NaN, Infinity, -Infinity, '1', null, undefined].map((x) => ({ x, y: 1 })),
+    ...[-1, 641, NaN, Infinity, '1', null].map((y) => ({ x: 1, y })),
+    { x: 1 },
+    { x: 1, y: 1, z: 1 },
+    [1, 1],
+    undefined,
+  ])
+    assert.equal(await code('menu.popup', wrong), 'denied', JSON.stringify(wrong))
+})
+
+test('a call the window does not list is unsupported', async () => {
+  const bar = { height: 55, color: '#ffffff', symbolColor: '#0a0a0a' }
+  const framed = { ...good, calls: callsOf('win32', false) }
+  assert.equal(await code('titlebar.set', bar, framed), 'unsupported')
+  assert.equal(await code('menu.popup', { x: 1, y: 1 }, framed), 'unsupported')
+  const mac = { ...good, calls: callsOf('darwin', true) }
+  assert.equal(await code('titlebar.set', bar, mac), 'ok')
+  assert.equal(await code('menu.popup', { x: 1, y: 1 }, mac), 'unsupported')
 })
 
 test('an unknown call is unsupported, and a failing one failed', async () => {

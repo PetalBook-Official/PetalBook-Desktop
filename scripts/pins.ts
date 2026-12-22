@@ -5,6 +5,9 @@ import { readFileSync } from 'node:fs'
 export interface CorePin {
   core: string
   release: string
+  // Whether this release's web app draws the window's title row (apps.md §7.5).
+  // With false every window keeps the system's frame.
+  titleBar: boolean
   sha256: Record<string, string>
 }
 

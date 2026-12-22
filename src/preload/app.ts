@@ -1,6 +1,6 @@
 // window.petalbookShell (apps.md §7.1), and nothing else of Electron.
 import { contextBridge, ipcRenderer } from 'electron'
-import { type Answer, bridgeVersion, calls, channel, events, unsentChannel } from '../shared/bridge.ts'
+import { type Answer, bridgeVersion, callsOf, channel, eventChannel, events, integratedArgument, unsentChannel } from '../shared/bridge.ts'
 
 async function call(name: string, payload?: unknown): Promise<unknown> {
   let answer: Answer
@@ -14,15 +14,25 @@ async function call(name: string, payload?: unknown): Promise<unknown> {
   return answer.value
 }
 
+// Calls handler for each such event until the returned function is called.
+function on(name: string, handler: (payload: unknown) => void): () => void {
+  if (!events.includes(name) || typeof handler !== 'function') return () => {}
+  const listener = (_event: unknown, sent: string, payload: unknown) => {
+    if (sent === name) handler(payload)
+  }
+  ipcRenderer.on(eventChannel, listener)
+  return () => void ipcRenderer.off(eventChannel, listener)
+}
+
 contextBridge.exposeInMainWorld('petalbookShell', {
   bridge: bridgeVersion,
   platform: 'desktop',
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
   place: 'local',
-  calls: [...calls],
+  calls: callsOf(process.platform, process.argv.includes(integratedArgument)),
   events: [...events],
   call,
-  on: () => () => {},
+  on,
 })
 
 // Whether the page holds text the engine does not have yet. Windows wants an
