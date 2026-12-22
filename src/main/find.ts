@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import { join } from 'node:path'
 import type { Strings } from './strings.ts'
-import { webPreferences } from './windows.ts'
+import { filledIn, webPreferences } from './windows.ts'
 
 const size = { width: 360, height: 48 }
 
@@ -50,6 +50,14 @@ export class FindBars {
     })
     window.once('closed', () => this.bars.delete(window))
     void view.webContents.loadFile(join(__dirname, 'pages', 'find.html')).then(() => view.webContents.focus())
+  }
+
+  // For the smoke test: opens the bar and returns its placeholder.
+  async check(window: BrowserWindow): Promise<string> {
+    this.open(window)
+    const text = await filledIn(this.bars.get(window)!.webContents, "document.getElementById('text')?.placeholder")
+    this.close(window)
+    return text
   }
 
   private close(window: BrowserWindow): void {

@@ -3,7 +3,7 @@
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { join } from 'node:path'
 import type { Lang, Strings } from './strings.ts'
-import { webPreferences } from './windows.ts'
+import { filledIn, webPreferences } from './windows.ts'
 
 export interface CrashHost {
   lang: Lang
@@ -43,10 +43,14 @@ export class CrashView {
   }
 
   show(startFailed: boolean): void {
+    void this.load(startFailed)
+  }
+
+  private load(startFailed: boolean): Promise<void> {
     this.startFailed = startFailed
     if (this.window) {
-      void this.window.webContents.reload()
-      return
+      this.window.webContents.reload()
+      return Promise.resolve()
     }
     const parent = this.host.parent()
     const window = new BrowserWindow({
@@ -69,7 +73,15 @@ export class CrashView {
       event.preventDefault()
       this.host.quit()
     })
-    void window.loadFile(join(__dirname, 'pages', 'crash.html'))
+    return window.loadFile(join(__dirname, 'pages', 'crash.html'))
+  }
+
+  // For the smoke test: shows the view and returns the label of Restart.
+  async check(): Promise<string> {
+    await this.load(false)
+    const label = await filledIn(this.window!.webContents, "document.getElementById('restart')?.textContent")
+    this.destroy()
+    return label
   }
 
   destroy(): void {

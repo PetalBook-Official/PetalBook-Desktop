@@ -18,6 +18,15 @@ export function webPreferences(preload: string): WebPreferences {
   }
 }
 
+// What a page of the shell's own shows once its script has filled it in, for
+// the smoke test: packaged, its files load under other rules than here.
+export function filledIn(contents: WebContents, expression: string): Promise<string> {
+  return contents.executeJavaScript(`new Promise((resolve) => {
+    const look = () => { const value = ${expression}; value ? resolve(value) : setTimeout(look, 50) }
+    look()
+  })`)
+}
+
 export interface WindowsHost {
   session: Session
   strings: Strings

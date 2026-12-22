@@ -39,6 +39,9 @@ if (process.platform === 'win32') app.setAppUserModelId('app.petalbook.desktop')
 const lang = pickLanguage(app.getPreferredSystemLanguages())
 const s = strings[lang]
 app.commandLine.appendSwitch('lang', lang === 'zh' ? 'zh-CN' : 'en-US')
+// Asked before enableSandbox(), which takes the switch off the command line
+// without bringing back what Chromium already started without it.
+const sandboxOff = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env['ELECTRON_DISABLE_SANDBOX'])
 app.enableSandbox()
 
 function refuseToStart(message: string): void {
@@ -50,7 +53,7 @@ function refuseToStart(message: string): void {
 
 // An AppImage launcher adds --no-sandbox by itself where user namespaces are
 // restricted; the app does not run that way.
-if (app.isPackaged && (app.commandLine.hasSwitch('no-sandbox') || process.env['ELECTRON_DISABLE_SANDBOX'])) {
+if (app.isPackaged && sandboxOff) {
   refuseToStart(s.noSandbox)
 } else if (!app.requestSingleInstanceLock()) {
   app.exit(0)
@@ -328,7 +331,9 @@ async function run(): Promise<void> {
       }
       look()
     })`)) as object
-    report({ ok: true, engine: engineVersion, ms: Math.round(Date.now() - (process.getCreationTime() ?? Date.now())), ...page })
+    const ms = Math.round(Date.now() - (process.getCreationTime() ?? Date.now()))
+    const views = { crash: await crashView.check(), find: await finder.check(window) }
+    report({ ok: true, engine: engineVersion, ms, views, ...page })
     await quit({ ask: false })
   }
 
