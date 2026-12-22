@@ -7,4 +7,5 @@ agreement (CLA): see Core's
 Changes to the engine or the web app go to Core; this repository holds the
 shell only. Raising the Core version is a pull request that changes
 `core.json` (the version and each artefact's SHA-256 from that release's
-`SHA256SUMS`).
+`SHA256SUMS`). Set `titleBar` there to `true` once that release's web app draws
+the title row (`titlebar.set` in Core's `docs/design/apps.md` §7.5).
