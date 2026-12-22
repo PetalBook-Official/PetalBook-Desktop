@@ -2,7 +2,7 @@
 // and its interface. The app is bundled into a folder of its own with the
 // stand-in's address, so dist/ stays the ordinary build.
 import assert from 'node:assert/strict'
-import { type ChildProcess, execFileSync } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -46,6 +46,29 @@ addEventListener('pagehide', () => { if (dirty) void save(true) })
 show()
 `
 
+// The stand-in's size limit, refused as Go's server does it: by the declared
+// size before the body is read, else once that much of it has come; then the
+// connection is closed with the rest unread.
+const limit = 10 << 20
+function refuseLarge(req: IncomingMessage, res: ServerResponse): void {
+  const size = req.headers['content-length'] === undefined ? undefined : Number(req.headers['content-length'])
+  let come = 0
+  const refuse = () => {
+    req.pause()
+    res.writeHead(413, { 'content-type': 'application/json', connection: 'close' }).end(JSON.stringify({ error: 'too_large', size }))
+    setTimeout(() => req.socket.destroy(), 500)
+  }
+  if (size !== undefined && size > limit) return refuse()
+  req.on('data', (part: Buffer) => {
+    const before = come
+    come += part.length
+    if (before <= limit && come > limit) refuse()
+  })
+  req.on('end', () => {
+    if (come <= limit) res.end()
+  })
+}
+
 const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpVHQAAAABJRU5ErkJggg==', 'base64')
 
 const password = randomBytes(12).toString('hex')
@@ -66,6 +89,7 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
     seen.push(entry)
     res.on('close', () => (entry.gone ||= !res.writableFinished))
     req.on('aborted', () => (entry.gone = true))
+    if (path === '/api/limited') return refuseLarge(req, res)
     const parts: Buffer[] = []
     req.on('data', (part: Buffer) => parts.push(part))
     const signedIn = (req.headers.cookie ?? '').includes(`sid=${state.session}`)
@@ -342,6 +366,23 @@ test('what the carrier lets through and what not', async (t) => {
     }
   })
 
+  await t.test('a file over the server’s limit: its refusal arrives, each time', async () => {
+    const post = (size: number) =>
+      page.evaluate(async (size) => {
+        const response = await fetch('/api/limited', { method: 'POST', body: new Blob([new Uint8Array(size)]) }).catch(() => undefined)
+        return response ? [response.status, (await response.json()).size] : ['failed']
+      }, size)
+    for (const size of [12 << 20, 25 << 20]) {
+      const answers: unknown[] = []
+      for (let i = 0; i < 8; i++) answers.push(await post(size))
+      assert.deepEqual(answers, answers.map(() => [413, size]))
+    }
+    // Too large to be held whole: sent on as it is read, without its size.
+    const answers: unknown[] = []
+    for (let i = 0; i < 4; i++) answers.push((await post(80 << 20))[0])
+    assert.deepEqual(answers, answers.map(() => 413))
+  })
+
   await t.test('pictures draw: the server’s, and another address’s without cookies', async () => {
     const width = (src: string) =>
       page.evaluate((src) => new Promise<number>((resolve) => {
@@ -382,6 +423,71 @@ test('what the carrier lets through and what not', async (t) => {
     assert.equal(run.electron.windows().length, 2)
     await quit(run)
   })
+})
+
+test('an engine that does not start leaves the account alone', { skip: process.platform === 'win32' }, async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  mkdirSync(own.data)
+  // Another engine holds the data folder.
+  const target = `${process.platform === 'darwin' ? 'mac' : 'linux'}-${process.arch}`
+  const holder = spawn(join(appRoot, 'vendor-bin', target, 'engine', 'petalbook-engine'), ['serve', '--data', own.data, '--listen', '127.0.0.1:0', '--app-launch'], { stdio: 'pipe' })
+  t.after(() => holder.kill('SIGKILL'))
+  holder.stdin.write(`${randomBytes(32).toString('base64url')}\n`)
+  await new Promise((resolve) => holder.stdout.once('data', resolve))
+
+  const run = await launch(own.dir, folder, started)
+  // The windows as they stand: the account's, and the engine's view if any.
+  const state = () =>
+    run.electron.evaluate(({ BrowserWindow }) => {
+      const all = BrowserWindow.getAllWindows()
+      const view = all.find((w) => w.webContents.getURL().endsWith('crash.html'))
+      const parent = view?.getParentWindow()?.webContents.getURL()
+      const account = all.find((w) => !/crash\.html$|\/s\//.test(w.webContents.getURL()))
+      return { view: view !== undefined, modal: view?.isModal() ?? false, parent: parent ?? null, account: account?.isEnabled() ?? null }
+    })
+  const alone = { view: true, modal: false, parent: null, account: true }
+  const view = () => run.electron.windows().find((w) => w.url().endsWith('crash.html'))
+  const title = async () => (await view()?.locator('#title').innerText().catch(() => '')) ?? ''
+  const openLocal = () => menu(run, ['Pages on This Computer', '本机页面'])
+
+  await openLocal()
+  await until(async () => /^(Starting PetalBook…|正在启动 PetalBook…)$/.test(await title()), 'the starting view')
+  assert.deepEqual(await state(), alone)
+  await until(async () => /could not start|无法启动/.test(await title()), 'the failure', 60_000)
+  assert.deepEqual(await state(), alone)
+  assert.match(await view()!.locator('#quit').innerText(), /^(Close|关闭)$/)
+  await view()!.locator('#quit').click().catch(() => {})
+  await until(async () => !(await state()).view, 'the view closed')
+  // The app goes on, and so does the account.
+  assert.equal((await state()).account, true)
+  assert.equal(await run.page.title(), 'Stand-in')
+
+  // Asked for again; closed by its frame this time.
+  await openLocal()
+  await until(async () => /could not start|无法启动/.test(await title()), 'the failure again', 60_000)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))!.close())
+  await until(async () => !(await state()).view, 'the view closed by its frame')
+  assert.equal((await state()).account, true)
+
+  // The folder is free again: Restart in the view opens the pages.
+  await openLocal()
+  await until(async () => /could not start|无法启动/.test(await title()), 'the failure once more', 60_000)
+  holder.stdin.end()
+  await new Promise((resolve) => holder.once('exit', resolve))
+  await view()!.locator('#restart').click().catch(() => {})
+  const isLocal = (url: string) => /\/s\//.test(url)
+  await until(() => run.electron.windows().some((w) => isLocal(w.url())), 'this computer’s page', 60_000)
+  await until(async () => !(await state()).view, 'the view gone')
+
+  // An engine that stops is told of on this computer's window only.
+  await menu(run, ['Your Account', '你的账号'])
+  process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
+  await until(async () => (await state()).view, 'the stopped view')
+  const stopped = await state()
+  assert.equal(stopped.account, true)
+  assert.ok(stopped.parent && isLocal(stopped.parent), `on ${stopped.parent}`)
+  await quit(run)
 })
 
 test('a certificate the system does not trust is not passed over', async (t) => {

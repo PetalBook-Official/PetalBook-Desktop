@@ -286,11 +286,23 @@ async function run(): Promise<void> {
   const crashView = new CrashView({
     lang,
     strings: s,
-    parent: () => windows.current(),
-    restart: () => start(),
+    // Never the server's window: it works without the engine.
+    parent: () => {
+      const window = windows.current()
+      const open = windows.list('local')
+      return window && open.includes(window) ? window : open[0]
+    },
+    closable: () => windows.list('account').length > 0 && windows.list('local').length === 0,
+    restart: openLocal,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
   })
+
+  // From the menu and from Restart: once at a time.
+  let opening: Promise<void> | undefined
+  function openLocal(): Promise<void> {
+    return (opening ??= (engine.ready ? showPlace() : start()).finally(() => (opening = undefined)))
+  }
 
   // Starts the engine and shows the place; a failure shows the crash view.
   async function start(): Promise<void> {
@@ -371,11 +383,10 @@ async function run(): Promise<void> {
     else void windows.show(`${server.origin()}/`, windows.open(server))
   }
   // The engine starts when this computer's pages are first asked for.
-  let opening: Promise<void> | undefined
   function showLocalPages(): void {
     const [window] = windows.list('local')
     if (window) return windows.focus(window)
-    opening ??= (engine.ready ? showPlace() : start()).finally(() => (opening = undefined))
+    void openLocal()
   }
 
   const host: BridgeHost = {

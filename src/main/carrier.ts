@@ -11,8 +11,10 @@ import { type Asked, Requests } from './requests.ts'
 
 // The release check looks for this name in a packaged app.
 const name = 'petalbook-carrier'
-// A request body up to this size is sent in one piece.
-const held = 1 << 20
+// A request body up to this size is read first and sent with its length, so
+// that the server can refuse it by its size. The page's own Content-Length
+// does not reach the handler.
+const held = 32 << 20
 
 const bodiless = new Set([101, 204, 205, 304])
 const reading = new Set(['GET', 'HEAD', 'OPTIONS'])
@@ -62,18 +64,27 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
     request.chunkedEncoding = true
     let over = false
     const answered = new Promise<Response>((resolve, reject) => {
+      // A server that refuses a body closes the connection on the rest of it,
+      // and the failed write may be told before the end of the answer. Once
+      // there is a refusal it counts, with what has come of its text.
+      let failed = reject
       request.on('response', (response) => {
         const parts: Buffer[] = []
-        response.on('data', (part: Buffer) => parts.push(part))
-        response.on('error', reject)
-        response.on('aborted', reject)
-        response.on('end', () => {
+        const end = () => {
           const given = new Headers()
           for (const [key, value] of Object.entries(response.headers)) for (const v of [value].flat()) given.append(key, v)
           resolve(answer(response.statusCode, response.statusMessage, given, Buffer.concat(parts)))
-        })
+        }
+        if (response.statusCode >= 400) {
+          over = true
+          failed = () => void setTimeout(end, 500)
+        }
+        response.on('data', (part: Buffer) => parts.push(part))
+        response.on('error', (error: Error) => failed(error))
+        response.on('aborted', () => failed(new Error('aborted')))
+        response.on('end', end)
       })
-      request.on('error', reject)
+      request.on('error', (error) => failed(error))
       request.on('abort', () => reject(new Error('aborted')))
     })
     const settled = answered.then(
@@ -113,6 +124,7 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
       const parts: Uint8Array[] = []
       for (let size = 0; size <= held; ) {
         const { done, value } = await reader.read()
+        signal?.throwIfAborted()
         if (done) {
           body = Buffer.concat(parts)
           break

@@ -142,6 +142,16 @@ committed). It is compiled into the build, so do not pass such a package on.
 Only a development build may use http; over it passkeys are missing and copy
 buttons may not work. Username and password are the only way to sign in yet.
 
+开发版的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
+服务器恢复后用“显示 > 重新载入”。服务器关闭时，页面会说明无法连接并提供重试。上传的进度不显示；
+超过 32 MiB 的文件要等服务器读到它的上限才会被拒绝，提示里也没有文件大小。
+Known limits of the development app: when a server takes the connection but
+never answers (a stuck server or proxy, for example), the window stays empty
+and says nothing; use View > Reload once the server is back. With the server
+down, the page says that it cannot be reached and offers Retry. Uploads show no
+progress. A file over 32 MiB is refused only once the server has read up to its
+limit, and the message then lacks the file's size.
+
 ## 已知限制 / Known limits
 
 - `core.json` 固定的 Core 版本还不认识外壳（网页端不读 `window.petalbookShell`）：刚打完字就退出
