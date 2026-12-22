@@ -1,5 +1,6 @@
 node_modules/
 dist/
 out/
-# The engine and git builds the build fetches (see core.json).
+# The engine and git builds the build fetches (see core.json and git.json).
 vendor-bin/
+.cache/

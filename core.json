@@ -1,13 +1,13 @@
 {
-  "core": "v0.2.0",
-  "release": "https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v0.2.0",
+  "core": "v0.3.0",
+  "release": "https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v0.3.0",
   "sha256": {
-    "petalbook-engine-v0.2.0-darwin-amd64.tar.gz": "9d7376a0af50da66cdf42d732e45beeb390d2a6c5692ed0b90a9104cf02cf306",
-    "petalbook-engine-v0.2.0-darwin-arm64.tar.gz": "00721a2792a6ccd08e4527b8e5780e3d9bc7673ef1e9678f7b24fce0beacbe33",
-    "petalbook-engine-v0.2.0-linux-amd64.tar.gz": "465e49b47743c142881b3ff849ab3c2df42595f2828808ef015e8715b217ba44",
-    "petalbook-engine-v0.2.0-linux-arm64.tar.gz": "773c9aae3a544d566b5cca99f3424ac58fe03dbf0bd84dcffd80f9ba037c2fe1",
-    "petalbook-engine-v0.2.0-windows-amd64.tar.gz": "09494ff854310917d38f4b54f7ca3db6a6bc7fa8a7d0d5fa714731e0dbf0df63",
-    "petalbook-engine-v0.2.0-windows-arm64.tar.gz": "c6e13de6cdb844ab5c69d7ebdf01f01a17de0e8c98591b358a44d2f17476ebff",
-    "petalbook-web-v0.2.0.tar.gz": "21b266bf91883d9316b19cb60316733113726398dcc5a304374e47e24a1c0c07"
+    "petalbook-engine-v0.3.0-darwin-amd64.tar.gz": "8d56030807cd56a5312291d1f93c67375069b052ac5ea46f53c054f313d41f2f",
+    "petalbook-engine-v0.3.0-darwin-arm64.tar.gz": "4c4ea27252ea720e3263e0a8e9d9bb1ec78895696c1c46ab64e296f97aa9cd2b",
+    "petalbook-engine-v0.3.0-linux-amd64.tar.gz": "a4aa03557edc4e40d87e230e1c8edaa35912e1cdc3c43b9fb15328b469051c7c",
+    "petalbook-engine-v0.3.0-linux-arm64.tar.gz": "1a216b7f697f0b692be5addaf854505e7aed82aa352a2a79979b0beec45d9c96",
+    "petalbook-engine-v0.3.0-windows-amd64.tar.gz": "7bfc631a8d37e3f8cc11824455fe4d4868fca036f192043b3ef4a85d257334ff",
+    "petalbook-engine-v0.3.0-windows-arm64.tar.gz": "3a3161a14a428be8a4fde19a3ef0d5acf18c1d819c5672d04d8084a1fc0b70b7",
+    "petalbook-web-v0.3.0.tar.gz": "610c93419c0718bf4d8940fef18252c180023f095727fd7e13efa4591cd2eb58"
   }
 }

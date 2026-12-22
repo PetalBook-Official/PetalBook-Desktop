@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light dark;
+  font: 13px system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid light-dark(#d4d4d4, #404040);
+  background: light-dark(#ffffff, #171717);
+  color: light-dark(#171717, #f5f5f5);
+}
+input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 5px 8px;
+}
+span {
+  min-width: 42px;
+  text-align: center;
+  opacity: 0.7;
+}
+button {
+  font: inherit;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+button:hover {
+  background: light-dark(#f0f0f0, #2a2a2a);
+}

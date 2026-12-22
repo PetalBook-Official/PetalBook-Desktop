@@ -5,7 +5,14 @@ PetalBook 的桌面应用：一个 Electron 外壳，在本机运行 PetalBook �
 The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
-**状态：还没开始写代码（S1 之前）。** / **Status: no code yet (before S1).**
+**状态：S1 的本地模式已经写好，只在 Linux 上跑过。** 一个窗口、无需登录、引擎
+在本机运行。macOS 和 Windows 的安装包还没有在真机上运行过。没有签名，没有自动
+更新，还不能登录服务器账号。
+
+**Status: the local mode of S1 is written and has run on Linux only.** One
+window, no sign-in, the engine running on your computer. The macOS and Windows
+packages have not yet been run on those systems. No signing, no updates and no
+server accounts yet.
 
 ## 这个仓库放什么 / What this repository holds
 
@@ -32,58 +39,96 @@ repository takes Core's release artefacts and never its source.
 The design is Core's `docs/design/apps.md` (§6 the desktop client, §7 the
 contract between a shell and the web content, §12 repositories and builds).
 
-## 第一步：S1 试做 / First: S1, the spike
+## 安装（未签名版本） / Installing (unsigned builds)
 
-一个人，大约两周（apps.md §6.7）。 One person, about two weeks (apps.md §6.7).
+安装包由 `Build` 工作流生成（手动触发，或打 `v*` 标签时放进一个草稿发布）。
+The packages come from the `Build` workflow (run by hand, or attached to a draft
+release on a `v*` tag).
 
-- 一个窗口的 Electron 应用：context isolation 和 sandbox 打开，Node integration 关闭，
-  preload 只暴露 `window.petalbookShell`。它启动 `petalbook-engine serve … --app-launch`，
-  传入密钥，等就绪行，用一次性票据（或自定义 scheme）进入，显示本地网页端。
-  An Electron app with one window, context isolation and the sandbox on, Node
-  integration off, a preload exposing only `window.petalbookShell`. It spawns
-  `petalbook-engine serve … --app-launch`, passes the secret, waits for the
-  ready line, enters through the ticket (or a custom scheme) and shows the
-  local web app.
-- 从菜单退出、关掉最后一个窗口：引擎在 §6.3 的时限内退出，最后一次提交做完。
-  Quitting from the menu or closing the last window: the engine exits within
-  the timeouts of §6.3, with its last commit made.
-- 杀掉外壳（`kill -9`、任务管理器）：引擎一秒内自己退出，不留孤儿进程。
-  Killing the shell (`kill -9`, Task Manager): the engine exits by itself
-  within a second; no orphan process.
-- 打字时杀掉引擎：从崩溃界面重启，到过引擎的内容都在。
-  Killing the engine while typing: restart from the crash view; what reached
-  the engine is there.
-- 在 Windows 11、macOS（支持的最老版本）和两个 Linux 发行版上测：安装包大小、冷启动到首屏、
-  打开一页时的内存、编辑器清单（中文和日文输入法、跨块选择、从浏览器和办公软件粘贴、拖动块、
-  上传图片、窄窗口的手机布局）。
-  Measure on Windows 11, macOS (the oldest supported) and two Linux
-  distributions: installer size, cold start to first paint, memory with one
-  open page, and the editor checklist (Chinese and Japanese IME, selection
-  across blocks, paste from a browser and an office suite, dragging a block,
-  image upload, the phone layout in a narrow window).
-- 根据测量决定用 loopback 还是自定义 scheme（§6.4）。
-  Decide loopback or custom scheme (§6.4) on the measurements.
-- **完成的样子 / Done looks like:** 一份带数字和决定的短报告；外壳固定一个 Core 发布，
-  手动触发时在三个系统上构建。 A short report with the numbers and the decisions;
-  the shell pinning a Core release and building on all three systems by manual
-  dispatch.
-- **测试 / Tests:** 外壳监督进程的超时（用假引擎）和桥的发送方、载荷检查的 TypeScript 测试；
-  杀进程的检查是一份手工清单，每个系统跑一次，记在报告里。 TypeScript tests of the
-  supervisor's timeouts with a fake engine and of the bridge's sender and
-  payload checks; the kill checks are a written checklist run by hand once per
-  system, recorded in the report.
+**macOS 13+**
 
-Core 那边已经准备好的 / Ready on Core's side (v0.2.0):
-`--app-launch`（从 stdin 读密钥，输出就绪 JSON 行，stdin 关闭即正常停止）、
-`POST /app/ticket` 和 `GET /app/enter`、`--git` / `PETALBOOK_GIT`、一个引擎服务多个空间
-（`--data`）以及空间与自己仓库的同步。
-`--app-launch` (the secret on stdin, a JSON ready line, a normal stop when stdin
-closes), `POST /app/ticket` and `GET /app/enter`, `--git` / `PETALBOOK_GIT`,
-one engine serving several spaces (`--data`), and a space's sync with a
-repository of its own.
+1. 苹果芯片用 `arm64` 的 dmg，Intel 用 `x64` 的。把 PetalBook 拖进“应用程序”。
+   Take the `arm64` dmg on Apple silicon, `x64` on Intel. Drag PetalBook into
+   Applications.
+2. 打开它，关掉系统的警告。Open it and close the warning.
+3. 到“系统设置 > 隐私与安全性”，点“仍要打开”（尝试打开后约一小时内可用），用登录
+   密码确认。每下载一个新版本要做一次。
+   In System Settings > Privacy & Security, choose Open Anyway (offered for about
+   an hour after the attempt) and confirm with your login password. Once for each
+   downloaded build.
 
-之后 / After S1: S2 登录服务器账号 / sign-in to a server account; S3 打包、签名、更新 /
-packaging, signing and updates.
+如果 macOS 说应用“已损坏”，那是构建的问题，请报告原文。如果你信任这个构建，也可以在
+终端里执行下面的命令。If macOS says the app is damaged, that is a fault of the
+build: please report the exact words. For a build you trust, this also works:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/PetalBook.app
+```
+
+**Windows 10+**：SmartScreen 提示时选“更多信息 > 仍要运行”。
+At the SmartScreen notice choose More info > Run anyway.
+
+**Linux**：推荐 `.deb`（`sudo apt install ./PetalBook-…-linux-amd64.deb`），它依赖系统
+的 git。AppImage 也用系统的 git；在限制非特权用户命名空间的系统上（如 Ubuntu 24.04
+起）它可能拒绝启动，因为本应用不在关闭沙盒的情况下运行。
+Prefer the `.deb`, which depends on the system's git. The AppImage uses the
+system's git too; where unprivileged user namespaces are restricted (Ubuntu
+24.04 and later) it may refuse to start, as the app does not run with the
+sandbox off.
+
+## 数据在哪里 / Where your data is
+
+`~/Library/Application Support/PetalBook`（macOS）、`%APPDATA%\PetalBook`（Windows）、
+`~/.local/share/petalbook`（Linux，跟随 `XDG_DATA_HOME`）。页面是 `spaces/` 下的
+Git 仓库。菜单“帮助 > 打开数据文件夹”可以直接打开。
+Pages are Git repositories under `spaces/`. Help > Show Data Folder opens it.
+
+## 构建与运行 / Building and running
+
+需要 `.node-version` 指定的 Node；Linux 上还需要 git。
+Needs the Node of `.node-version`, and git on Linux.
+
+```sh
+npm ci
+npm run fetch        # the pinned engine and git, checked by SHA-256
+npm start            # run unpackaged
+npm run check        # TypeScript
+npm test             # unit tests, with a fake engine
+npm run test:app     # the running app with the real engine
+npm run package -- --linux          # or --mac --arm64, --mac --x64, --win --x64
+npm run smoke        # check the packaged app of this system
+npm run icons        # redraw build/*.png and build/icons from build/icon.svg
+```
+
+为别的系统打包前先取它的引擎：`npm run fetch -- --os mac --arch arm64`。
+dmg 只能在 macOS 上做；在 Linux 上可以用 `--mac zip` 试打包，但没有签名。
+Fetch another system's files first (as above). A dmg can only be made on macOS;
+from Linux `--mac zip` packages without the signature, so it is not for use.
+
+试验时用 `--data-root=/绝对路径` 指到别的数据目录。
+For trials, `--data-root=/absolute/path` uses another data directory.
+
+**升级 Core / Raising Core**：只改 `core.json`（版本和每个产物的 SHA-256），然后跑
+上面的检查。Change `core.json` only (the version and each artefact's SHA-256),
+then run the checks above.
+
+## 已知限制 / Known limits
+
+- `core.json` 固定的 Core 版本还不认识外壳（网页端不读 `window.petalbookShell`）：刚打完字就退出
+  要等约两秒，让网页把草稿发给引擎。The pinned Core's web app does not know the
+  shell yet: quitting right after typing takes about two seconds while the page
+  sends its draft.
+- 第一个空间的名字可能是英文的（“My notes”），中文系统也一样，要等下一个 Core 版本。
+  The first space may be named in English until the next Core release.
+- 网页端仍会显示管理入口（设计 §6.5 要求在应用里隐藏，需要 Core 改）。The web app
+  still shows the administration entries, which §6.5 wants hidden (Core's side).
+- AppImage 没有自带 git（设计 §6.6），留到 S3。The AppImage carries no git yet
+  (§6.6); S3.
+- 拼写检查只在 macOS 上开启：其他系统上 Chromium 要从第三方下载词典。Spell
+  checking is on for macOS only; elsewhere Chromium would download dictionaries
+  from a third party.
+- 手工检查清单见 [`docs/checklist.zh-CN.md`](docs/checklist.zh-CN.md)。The hand
+  checklist is [`docs/checklist.md`](docs/checklist.md).
 
 ## 许可 / Licence
 

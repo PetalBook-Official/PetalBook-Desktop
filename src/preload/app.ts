@@ -1,0 +1,44 @@
+// window.petalbookShell (apps.md §7.1), and nothing else of Electron.
+import { contextBridge, ipcRenderer } from 'electron'
+import { type Answer, bridgeVersion, calls, channel, events, unsentChannel } from '../shared/bridge.ts'
+
+async function call(name: string, payload?: unknown): Promise<unknown> {
+  let answer: Answer
+  try {
+    answer = await ipcRenderer.invoke(channel, name, payload)
+  } catch {
+    // A payload that cannot be sent at all.
+    throw { code: 'denied', message: 'The call could not be sent.' }
+  }
+  if (!answer.ok) throw { code: answer.code, message: answer.message }
+  return answer.value
+}
+
+contextBridge.exposeInMainWorld('petalbookShell', {
+  bridge: bridgeVersion,
+  platform: 'desktop',
+  os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
+  place: 'local',
+  calls: [...calls],
+  events: [...events],
+  call,
+  on: () => () => {},
+})
+
+// Whether the page holds text the engine does not have yet. Windows wants an
+// answer to "may the session end?" at once, too fast to ask the page then. The
+// page is asked as a browser asks before closing it: this web app keeps a local
+// copy and refuses while something is unsent. It is asked after an edit, and
+// then now and again until all is sent; an idle page is never asked.
+let unsent = false
+let timer: ReturnType<typeof setTimeout> | undefined
+
+function ask(): void {
+  timer = undefined
+  const event = new Event('beforeunload', { cancelable: true })
+  window.dispatchEvent(event)
+  if (event.defaultPrevented !== unsent) ipcRenderer.send(unsentChannel, (unsent = event.defaultPrevented))
+  if (unsent) timer = setTimeout(ask, 2_000)
+}
+
+for (const name of ['input', 'keydown', 'click', 'paste', 'drop']) window.addEventListener(name, () => (timer ??= setTimeout(ask, 50)), true)

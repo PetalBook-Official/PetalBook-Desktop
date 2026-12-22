@@ -1,0 +1,36 @@
+{
+  "name": "petalbook-desktop",
+  "productName": "PetalBook",
+  "desktopName": "PetalBook.desktop",
+  "version": "0.1.0",
+  "description": "PetalBook for macOS, Windows and Linux: a shell around the PetalBook engine.",
+  "homepage": "https://github.com/PetalBook-Official/PetalBook-Desktop",
+  "author": {
+    "name": "PetalBook",
+    "email": "nobody@petalbook.invalid"
+  },
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "electron": "node node_modules/electron/install.js",
+    "fetch": "node scripts/fetch.ts",
+    "build": "node scripts/build.ts",
+    "test:app": "npm run electron && npm run build && node --test --test-concurrency=1 \"test/app/*.test.ts\"",
+    "start": "npm run electron && npm run build && electron .",
+    "package": "npm run electron && npm run build && electron-builder --config electron-builder.json --publish never",
+    "smoke": "node scripts/smoke.ts",
+    "icons": "npm run electron && electron --ozone-platform=headless scripts/icons.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.66.1",
+    "typescript": "7.1.2"
+  }
+}

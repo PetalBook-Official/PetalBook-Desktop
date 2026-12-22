@@ -1,0 +1,56 @@
+{
+  "appId": "app.petalbook.desktop",
+  "productName": "PetalBook",
+  "copyright": "PetalBook contributors",
+  "directories": { "output": "out", "buildResources": "build" },
+  "files": ["dist/**", "package.json"],
+  "asar": true,
+  "extraResources": [
+    { "from": "vendor-bin/${os}-${arch}", "to": "." },
+    { "from": "LICENSE", "to": "licences/LICENSE" },
+    { "from": "licences", "to": "licences" }
+  ],
+  "artifactName": "PetalBook-${version}-${os}-${arch}.${ext}",
+  "electronLanguages": ["en", "en_GB", "en-US", "en-GB", "zh_CN", "zh-CN"],
+  "publish": null,
+  "electronFuses": {
+    "runAsNode": false,
+    "enableCookieEncryption": false,
+    "enableNodeOptionsEnvironmentVariable": false,
+    "enableNodeCliInspectArguments": false,
+    "enableEmbeddedAsarIntegrityValidation": true,
+    "onlyLoadAppFromAsar": true
+  },
+  "mac": {
+    "target": ["dmg"],
+    "category": "public.app-category.productivity",
+    "icon": "build/icon-mac.png",
+    "identity": "-",
+    "hardenedRuntime": false,
+    "gatekeeperAssess": false,
+    "notarize": false,
+    "minimumSystemVersion": "13.0"
+  },
+  "win": {
+    "target": ["nsis"],
+    "icon": "build/icon.png"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true
+  },
+  "linux": {
+    "target": ["AppImage", "deb"],
+    "executableName": "petalbook",
+    "executableArgs": [],
+    "category": "Office",
+    "icon": "build/icons",
+    "synopsis": "Notes kept in Git, on your own computer",
+    "maintainer": "PetalBook <nobody@petalbook.invalid>"
+  },
+  "toolsets": { "appimage": "1.0.3" },
+  "deb": {
+    "depends": ["git", "libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1", "libsecret-1-0"]
+  }
+}

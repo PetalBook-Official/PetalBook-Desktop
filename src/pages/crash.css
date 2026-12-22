@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+body {
+  margin: 0;
+  padding: 24px;
+  background: light-dark(#ffffff, #171717);
+  color: light-dark(#171717, #f5f5f5);
+}
+h1 {
+  font-size: 18px;
+  margin: 0 0 8px;
+}
+p {
+  margin: 0 0 24px;
+  opacity: 0.75;
+}
+div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+button {
+  font: inherit;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid light-dark(#d4d4d4, #525252);
+  background: transparent;
+  color: inherit;
+}
+button.primary {
+  border-color: #be185d;
+  background: #be185d;
+  color: #ffffff;
+}
+button:disabled {
+  opacity: 0.5;
+}

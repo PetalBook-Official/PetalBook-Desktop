@@ -1,0 +1,123 @@
+// The shell's own settings (app.json, beside the engine's files), where the
+// data lives (apps.md §6.3), the engine's port and the window's place.
+import { randomInt } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { dirname, isAbsolute, join } from 'node:path'
+
+export interface Rect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export type SavedWindow = Rect & { maximized: boolean }
+
+export interface Settings {
+  v: 1
+  // The engine's port. It is part of the page's origin, so it stays.
+  port: number
+  // Ports given up, so that the page storage under them can be found.
+  previousPorts?: number[]
+  window?: SavedWindow
+}
+
+export const portRange = { from: 20_000, to: 30_000 }
+
+export function dataRoot(where: {
+  platform: NodeJS.Platform
+  appData: string
+  home: string
+  env: Record<string, string | undefined>
+  override: string
+}): string {
+  if (where.override) {
+    if (!isAbsolute(where.override)) throw new Error('--data-root must be an absolute path')
+    return where.override
+  }
+  if (where.platform !== 'linux') return join(where.appData, 'PetalBook')
+  const xdg = where.env['XDG_DATA_HOME']
+  return join(xdg && isAbsolute(xdg) ? xdg : join(where.home, '.local', 'share'), 'petalbook')
+}
+
+const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535
+
+function readWindow(v: unknown): SavedWindow | undefined {
+  if (typeof v !== 'object' || v === null) return undefined
+  const { x, y, width, height, maximized } = v as Record<string, unknown>
+  if (![x, y, width, height].every(Number.isInteger)) return undefined
+  return { x: x as number, y: y as number, width: width as number, height: height as number, maximized: maximized === true }
+}
+
+// loadSettings returns null when there is no usable file; an unusable one is
+// kept beside it as <file>.bad.
+export function loadSettings(file: string): Settings | null {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+  let value: Record<string, unknown> | null = null
+  try {
+    value = JSON.parse(text)
+  } catch {
+    // Handled below.
+  }
+  if (value?.['v'] !== 1 || !isPort(value['port'])) {
+    renameSync(file, `${file}.bad`)
+    return null
+  }
+  const settings: Settings = { v: 1, port: value['port'] }
+  const previous = value['previousPorts']
+  if (Array.isArray(previous)) settings.previousPorts = previous.filter(isPort).slice(-10)
+  const window = readWindow(value['window'])
+  if (window) settings.window = window
+  return settings
+}
+
+export function saveSettings(file: string, settings: Settings): void {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(`${file}.tmp`, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 })
+  renameSync(`${file}.tmp`, file)
+}
+
+export function portFree(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', () => resolve(false))
+    server.listen({ port, host: '127.0.0.1', exclusive: true }, () => server.close(() => resolve(true)))
+  })
+}
+
+export async function choosePort(free: (port: number) => Promise<boolean> = portFree): Promise<number> {
+  for (let i = 0; i < 100; i++) {
+    const port = randomInt(portRange.from, portRange.to)
+    if (await free(port)) return port
+  }
+  throw new Error('no free port was found')
+}
+
+const usual = { width: 1200, height: 800 }
+// Of the title bar, enough to take hold of the window.
+const reach = { width: 100, height: 30 }
+
+export function placeWindow(saved: SavedWindow | undefined, screens: Rect[]): Partial<Rect> & { width: number; height: number; maximized: boolean } {
+  const visible =
+    saved &&
+    screens.find(
+      (s) =>
+        Math.min(saved.x + saved.width, s.x + s.width) - Math.max(saved.x, s.x) >= reach.width &&
+        saved.y >= s.y &&
+        saved.y <= s.y + s.height - reach.height,
+    )
+  if (saved && visible) return saved
+  const primary = screens[0] ?? { x: 0, y: 0, ...usual }
+  return {
+    width: Math.min(saved?.width ?? usual.width, primary.width),
+    height: Math.min(saved?.height ?? usual.height, primary.height),
+    maximized: saved?.maximized ?? false,
+  }
+}
