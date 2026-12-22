@@ -111,6 +111,17 @@ export async function placePage(electron: ElectronApplication): Promise<Page> {
   return page
 }
 
+// The errors nobody catches in the main process, from now on. Electron would
+// show each in a box, which on macOS holds up the app until a person answers.
+export async function uncaught(run: Run): Promise<string[]> {
+  const said: string[] = []
+  run.electron.process().stderr?.on('data', (chunk) => {
+    if (String(chunk).includes('uncaught:')) said.push(String(chunk))
+  })
+  await run.electron.evaluate(() => void process.on('uncaughtException', (error) => process.stderr.write(`uncaught: ${error.stack}\n`)))
+  return said
+}
+
 export async function quit(run: Run): Promise<void> {
   await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
   await run.exited
