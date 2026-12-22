@@ -105,6 +105,7 @@ test('a file download from the engine is saved where the dialog says', async () 
   await run.electron.evaluate(({ session }, target) => {
     session.fromPartition('persist:local').once('will-download', (_event, item) => {
       ;(globalThis as { suggested?: string | undefined }).suggested = item.getSaveDialogOptions().defaultPath
+      ;(globalThis as { dialogTitle?: string | undefined }).dialogTitle = item.getSaveDialogOptions().title
       item.setSavePath(target)
     })
   }, target)
@@ -121,6 +122,42 @@ test('a file download from the engine is saved where the dialog says', async () 
   }, url)
   await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file')
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
+  // Without one, Windows shows the engine's address.
+  assert.equal(await run.electron.evaluate(() => (globalThis as { dialogTitle?: string }).dialogTitle), 'Save As')
+})
+
+test('a text file opened in a window has its name as title, and File > Save File As saves it', async () => {
+  const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('saveFile')?.enabled)
+  assert.equal(await item(), false)
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(async () => {
+    const space = location.pathname.split('/')[2]
+    const made = await (await fetch(`/api/spaces/${space}/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"meta":{"title":"Text"}}' })).json()
+    const asset = await (
+      await fetch(`/api/spaces/${space}/pages/${made.meta.id}/assets?name=words.txt`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'some words' })
+    ).json()
+    window.open(`/api/spaces/${space}/files${asset.path}`, '_blank', 'noopener')
+  })
+  const second = await opened
+  await until(async () => (await second.locator('body').innerText()) === 'some words', 'the text')
+  const titles = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()))
+  await until(async () => (await titles()).some((t) => /^words-[0-9a-f]{8}\.txt$/.test(t)), 'the title')
+  const target = join(app.dir, 'words.txt')
+  await run.electron.evaluate(({ BrowserWindow, Menu, session }, target) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => item.setSavePath(target))
+    // No window has the focus without a display.
+    const window = BrowserWindow.getAllWindows().find((w) => w.getTitle().endsWith('.txt'))!
+    BrowserWindow.getFocusedWindow = () => window
+    window.emit('focus')
+    Menu.getApplicationMenu()?.getMenuItemById('saveFile')?.click()
+  }, target)
+  assert.equal(await item(), true)
+  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'some words', 'the saved file')
+  await run.electron.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getFocusedWindow = () => null
+  })
+  await second.close()
+  await until(async () => (await item()) === false, 'the item off again')
 })
 
 test('a download opened in a new window leaves no empty window behind', async () => {

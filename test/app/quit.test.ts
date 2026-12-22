@@ -1,11 +1,17 @@
 // Quit, a killed shell and a killed engine, with text just typed (apps.md §6.7).
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { appRoot, args, editorText, enginePids, listening, newPage, port, quit, skipWelcome, trial, type, until } from './helpers.ts'
+
+// A process and all that came from it.
+function tree(pid: number): number[] {
+  const children = readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').split(' ').filter(Boolean).map(Number)
+  return [pid, ...children.flatMap(tree)]
+}
 
 test('type and quit at once: the text is there at the next start, and no engine is left', async (t) => {
   const app = trial()
@@ -83,6 +89,103 @@ test('the engine killed while typing: crash view, Restart, the same page with th
   await run.page.goto(new URL(new URL(address).pathname, run.page.url()).href)
   await run.page.locator('.ProseMirror').waitFor()
   await until(async () => (await editorText(run.page)).includes('Typed with no engine.'), 'the text typed with no engine')
+})
+
+test('the engine stops in the middle of typing: the view waits, and a space does not press Restart', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await newPage(run.page, 'Typing on')
+  await type(run.page, ' Before.')
+  const [pid] = await enginePids(run.electron)
+  assert.ok(pid)
+  const crash = run.electron.waitForEvent('window')
+  const views = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith('crash.html')).length)
+  // Playwright's own keys do not pass through the shell as a keyboard's do.
+  const press = (key: string) =>
+    run.electron.evaluate(({ BrowserWindow }, key) => {
+      const page = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('http:'))!.webContents
+      const keyCode = key === ' ' ? 'Space' : key
+      page.sendInputEvent({ type: 'keyDown', keyCode })
+      page.sendInputEvent({ type: 'char', keyCode: key })
+      page.sendInputEvent({ type: 'keyUp', keyCode })
+    }, key)
+  await press('x')
+  process.kill(pid, 'SIGKILL')
+  for (const letter of ' and on and on and on') {
+    await press(letter)
+    assert.equal(await views(), 0, 'the view came while typing')
+    await run.page.waitForTimeout(100)
+  }
+  const view = await crash
+  await view.locator('#restart').waitFor()
+  assert.ok((await editorText(run.page)).includes('and on and on and on'))
+  await until(async () => (await view.evaluate(() => document.activeElement?.id)) === 'title', 'the title in focus')
+  await view.keyboard.press('Space')
+  await view.keyboard.press('Enter')
+  await view.waitForTimeout(500)
+  assert.equal(await view.locator('#restart').innerText(), 'Restart')
+  // From there the keyboard still reaches the buttons.
+  for (const id of ['quit', 'copy', 'restart']) {
+    await view.keyboard.press('Tab')
+    assert.equal(await view.evaluate(() => document.activeElement?.id), id)
+  }
+  // "Copied" is shorter; the buttons stay where they are.
+  const place = async () => (await view.locator('#quit').boundingBox())!.x
+  const before = await place()
+  await view.locator('#copy').click()
+  await until(async () => (await view.locator('#copy').innerText()) === 'Copied', 'the answer')
+  assert.equal(await place(), before)
+})
+
+test('the system ends the session and waits for nothing: the text is offered at the next start', { skip: process.platform !== 'linux' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  const path = new URL(await newPage(run.page, 'Forced end')).pathname
+  await type(run.page, ' Typed without a pause')
+  await run.page.keyboard.type(' until the very end.')
+  const all = tree(run.electron.process().pid!)
+  // A forced shutdown: Windows ends the process as soon as it has been told.
+  await run.electron
+    .evaluate(({ BrowserWindow }, all) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      window.emit('query-session-end', { reasons: ['critical'], preventDefault: () => {} })
+      window.emit('session-end', { reasons: ['critical'] })
+      for (const pid of all.toReversed()) process.kill(pid, 'SIGKILL')
+    }, all)
+    .catch(() => {})
+  await run.exited
+  run = await app.launch()
+  await run.page.goto(new URL(path, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('until the very end.'), 'the typed text')
+  await quit(run)
+})
+
+test('everything ends at once in the middle of typing: all but the last seconds are offered at the next start', { skip: process.platform !== 'linux' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  const path = new URL(await newPage(run.page, 'No warning')).pathname
+  await type(run.page, ' The first words')
+  // Without a pause, so that nothing is sent to the engine.
+  for (let i = 0; i < 40; i++) {
+    await run.page.keyboard.type('.')
+    await run.page.waitForTimeout(100)
+  }
+  const all = tree(run.electron.process().pid!)
+  for (const pid of all) process.kill(pid, 'SIGSTOP')
+  for (const pid of all) process.kill(pid, 'SIGKILL')
+  await run.exited
+  run = await app.launch()
+  await run.page.goto(new URL(path, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('The first words..........'), 'the typed text')
+  await quit(run)
 })
 
 test('quit anyway with no engine: the text is offered at the next start, as the question says', async (t) => {

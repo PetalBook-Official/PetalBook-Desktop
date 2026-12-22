@@ -41,13 +41,14 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
   ses.setPermissionCheckHandler((_contents, permission, requesting) => permission === allowed && ours(requesting))
   ses.setDevicePermissionHandler(() => false)
 
-  ses.on('will-download', (_event, item, contents) => {
+  // contents is null for a download the shell itself asks for.
+  ses.on('will-download', (_event, item, contents: Electron.WebContents | null) => {
     const name = cleanFileName(item.getFilename())
-    item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), name) })
-    const opener = BrowserWindow.fromWebContents(contents)
+    item.setSaveDialogOptions({ title: s.saveTitle, defaultPath: join(app.getPath('downloads'), name) })
+    const opener = contents ? BrowserWindow.fromWebContents(contents) : BrowserWindow.getFocusedWindow()
     // A window opened only for the download has nothing to show; it goes when
     // the download ends, and the progress is on another.
-    const blank = contents.getURL() === ''
+    const blank = contents?.getURL() === ''
     const window = blank ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
     item.on('updated', () => {
       const total = item.getTotalBytes()

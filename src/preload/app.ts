@@ -37,7 +37,8 @@ function ask(): void {
   timer = undefined
   const event = new Event('beforeunload', { cancelable: true })
   window.dispatchEvent(event)
-  if (event.defaultPrevented !== unsent) ipcRenderer.send(unsentChannel, (unsent = event.defaultPrevented))
+  // Said again while it lasts: the page has just renewed its copy of the text.
+  if (event.defaultPrevented || unsent) ipcRenderer.send(unsentChannel, (unsent = event.defaultPrevented))
   if (unsent) timer = setTimeout(ask, 2_000)
 }
 

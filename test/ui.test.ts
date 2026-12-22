@@ -7,6 +7,7 @@ import { menuTemplate, type MenuActions } from '../src/main/menu.ts'
 import { closeWindows } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
+import { Typing, typingTimes } from '../src/main/typing.ts'
 import { ManualClock } from './clock.ts'
 
 test('the language follows the first Chinese or English system language', () => {
@@ -173,4 +174,43 @@ test('a report leaves out every value it does not know to be harmless', () => {
     ['level=ERROR msg=x error="database is locked (5)" ms=12', 'level=ERROR msg=x error="database is locked (5)" ms=12'],
   ]
   for (const [line, expected] of lines) assert.equal(redact(line, places), expected)
+})
+
+test('what interrupts typing waits for a pause, but not for ever', async () => {
+  const clock = new ManualClock()
+  const typing = new Typing(clock)
+  let shown = false
+  // Nobody types: at once.
+  await typing.paused()
+  typing.key()
+  void typing.paused().then(() => (shown = true))
+  const pass = async (ms: number) => (clock.advance(ms), await new Promise((r) => setImmediate(r)))
+  for (let i = 0; i < 5; i++) {
+    await pass(typingTimes.pause - 1)
+    typing.key()
+  }
+  assert.equal(shown, false)
+  await pass(typingTimes.pause)
+  assert.equal(shown, true)
+
+  shown = false
+  typing.key()
+  void typing.paused().then(() => (shown = true))
+  for (let waited = 0; waited < typingTimes.limit; waited += 500) {
+    assert.equal(shown, false, `after ${waited} ms`)
+    await pass(500)
+    typing.key()
+  }
+  assert.equal(shown, true)
+})
+
+test('the installer: words for both languages, and the kept copy of it goes', () => {
+  const { nsis } = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { nsis: { installerLanguages: string[] } }
+  assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN'])
+  const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
+  for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
+  // At the end of installing, and when a copy an older version left is uninstalled.
+  assert.equal(script.match(/insertmacro removeInstallerCopy/g)?.length, 2)
+  const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
+  assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])
 })
