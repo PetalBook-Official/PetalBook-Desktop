@@ -5,6 +5,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
 import { bridgeVersion, callsOf, channel, unsentChannel } from '../shared/bridge.ts'
@@ -23,6 +24,11 @@ import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import { Windows } from './windows.ts'
+
+// Node makes the global one when it is first read. A client of the debugger that
+// reads it while Node loads it, as Playwright does, leaves it undefined for good,
+// and then fetch, Response and Headers do not load.
+Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
 const smokeTest = app.commandLine.hasSwitch('smoke-test')

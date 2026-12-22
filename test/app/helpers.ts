@@ -16,7 +16,8 @@ const electronPath = createRequire(import.meta.url)('electron') as string
 export interface Trial {
   dir: string
   data: string
-  launch(env?: Record<string, string>, switches?: string[]): Promise<Run>
+  // first: a file that runs in the main process before the app's own code.
+  launch(env?: Record<string, string>, switches?: string[], first?: string): Promise<Run>
   clean(): void
 }
 
@@ -43,13 +44,13 @@ export function trial(): Trial {
   return {
     dir,
     data,
-    async launch(env = {}, switches = []) {
+    async launch(env = {}, switches = [], first) {
       const electron = await _electron.launch({
         executablePath: electronPath,
         // Playwright turns Chromium's sandbox off unless told otherwise.
         chromiumSandbox: true,
         cwd: appRoot,
-        args: ['.', ...args(data), ...switches],
+        args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
         env: {
           ...(process.env as Record<string, string>),
           ...(process.platform === 'linux'
