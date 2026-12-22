@@ -138,7 +138,7 @@ export class Windows {
   }
 
   // A window that cannot load stays as it is; a download is not a page.
-  show(url: string, window = this.open()): Promise<void> {
+  show(url: string, window = this.open(url)): Promise<void> {
     return window.loadURL(url).catch(() => {})
   }
 
@@ -150,13 +150,15 @@ export class Windows {
     window.focus()
   }
 
-  open(): BrowserWindow {
+  // url: what it is made for. A file is a bare document, which draws no title row,
+  // so its window keeps the system's frame.
+  open(url = ''): BrowserWindow {
     const isMain = !this.main
     const place = isMain
       ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
       : { width: 900, height: 700, maximized: false }
     const { maximized, ...bounds } = place
-    const { integrated } = this.host
+    const integrated = this.host.integrated && fileName(url, this.host.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
       // It may have been saved narrower, with the system's frame.

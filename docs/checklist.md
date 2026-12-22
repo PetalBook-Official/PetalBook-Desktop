@@ -69,6 +69,7 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | Settings, a dialog and the drawer of a narrow window: their close buttons are not under the controls, and over a long page the window is dimmed up to its right edge | | | |
 | The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
 | A second window: its own row, colors and controls | | | |
+| A text file opened in its own window has the system's frame: its name is shown and it can be moved | | | |
 | The stopped view and the starting view have the system's frame; on macOS the stopped view is a sheet | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |
 
