@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { appRoot, args, enginePids, port, type Run, skipWelcome, trial, until } from './helpers.ts'
+import { appRoot, args, enginePids, port, type Run, skipWelcome, standing, trial, until } from './helpers.ts'
 
 const app = trial()
 let run: Run
@@ -122,6 +122,12 @@ test('a file download from the engine is saved where the dialog says', async () 
     location.href = url
   }, url)
   await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file').catch(async (error: Error) => {
+    const state = await standing(run)
+    if (state !== 'the main process answers') {
+      // Nothing after this can work, and nothing would end.
+      run.electron.process().kill('SIGKILL')
+      throw new Error(`${error.message}; ${state}`)
+    }
     throw new Error(`${error.message}; ${JSON.stringify(await run.electron.evaluate(() => (globalThis as { downloads?: string[] }).downloads ?? 'no download'))}`)
   })
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
