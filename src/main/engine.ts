@@ -42,7 +42,10 @@ export interface Ready {
   secret: string
 }
 
-export const times = { ready: 30_000, grace: 2_000, stop: 15_000, retryDelay: 1_000, retries: 3 }
+// waited: an engine that took this long to give up has itself waited for the
+// data directory (PETALBOOK_LOCK_WAIT), so starting it again would only keep
+// the person waiting.
+export const times = { ready: 30_000, waited: 10_000, grace: 2_000, stop: 15_000, retryDelay: 1_000, retries: 3 }
 
 const api = 1
 const maxReadyLine = 4096
@@ -59,7 +62,7 @@ interface Child {
   exited: Promise<string>
 }
 
-type Attempt = { ready: Ready } | { failed: string; exited: boolean }
+type Attempt = { ready: Ready } | { failed: string; exited: boolean; waited?: boolean }
 
 export class Supervisor {
   state: EngineState = 'idle'
@@ -134,7 +137,7 @@ export class Supervisor {
         return result.ready
       }
       if (result.exited) {
-        if (exits++ < times.retries) {
+        if (!result.waited && exits++ < times.retries) {
           await this.delay(times.retryDelay)
           if (this.stopAsked) throw new Error('the engine was stopped while starting')
           continue
@@ -172,6 +175,8 @@ export class Supervisor {
     process.stdin?.on('error', () => {})
     process.stdin?.write(`${secret}\n`)
 
+    let waited = false
+    const waiting = this.clock.setTimeout(() => (waited = true), times.waited)
     let timer: unknown
     const line = await Promise.race([
       firstLine(process.stdout),
@@ -181,12 +186,13 @@ export class Supervisor {
       }),
     ])
     this.clock.clearTimeout(timer)
+    this.clock.clearTimeout(waiting)
 
     let failed: string
     // No line, because it exited or its output ended on the way there.
     if (line === null || (typeof line === 'object' && 'exit' in line)) {
       await this.end(child, times.grace)
-      return { failed: 'the engine stopped before it was ready', exited: true }
+      return { failed: 'the engine stopped before it was ready', exited: true, waited }
     }
     if (typeof line === 'object') failed = 'the engine did not become ready in time'
     else {

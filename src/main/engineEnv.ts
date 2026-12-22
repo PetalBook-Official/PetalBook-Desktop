@@ -65,7 +65,7 @@ export function engineEnv(platform: NodeJS.Platform, caller: Env, lang: Lang, gi
   return {
     ...env,
     ...git.env,
-    // Ignored by Core v0.2.0, read by the releases after it.
+    // Read by the engine since Core v0.3.0.
     PETALBOOK_LANG: lang === 'zh' ? 'zh-CN' : 'en-US',
     PETALBOOK_LOCK_WAIT: '15s',
   }

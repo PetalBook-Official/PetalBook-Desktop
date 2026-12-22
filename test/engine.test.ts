@@ -122,6 +122,24 @@ test('a locked data directory succeeds on a retry, on the same port', async () =
   await s.supervisor.stop()
 })
 
+test('an engine that waited for the data directory itself is not started again', async () => {
+  const children: ReturnType<typeof spawn>[] = []
+  const s = setup('ready', {
+    spawn: () => {
+      const child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: 'pipe' })
+      children.push(child)
+      return child
+    },
+  })
+  const failed = assert.rejects(s.supervisor.start(), /stopped before it was ready/)
+  await until(() => children.length === 1 && s.clock.pending().includes(10_000), 'the wait')
+  s.clock.advance(10_000)
+  children[0]!.kill('SIGKILL')
+  await failed
+  assert.equal(children.length, 1)
+  assert.equal(s.supervisor.state, 'crashed')
+})
+
 test('a port still taken after the retries leads to a new one', async () => {
   const s = setup('port-taken')
   const started = s.supervisor.start()
