@@ -27,7 +27,12 @@ system's version at the top of its column, and "ok" or what happened.
 | Narrow window: the phone layout, no horizontal scrolling | | | |
 | Window size and place come back, also after removing a second screen | | | |
 | Sync a space with a repository over https, and over ssh | | | |
-| Shut the computer down with the app open | | | |
+| Shut the computer down with the app open and everything saved: it is not held up, and Windows does not list PetalBook as holding it up | | | |
+| The same just after typing: at the next start the text is there | | | |
+| Kill `petalbook-engine` while typing, Quit in the stopped view, then Keep Open: the stopped view is still there, and Restart works | | | |
+| Kill the window's own process (a `PetalBook Helper (Renderer)` on macOS, a `PetalBook.exe` with `--type=renderer` elsewhere): a message offers Reload | | | |
+| Start with a data folder that cannot be written: a message in the system's language, then the app ends | | | |
+| The app's icon in the dock, the taskbar and the applications menu | | | |
 | Installer size | | | |
 | Cold start to the page | | | |
 | Memory with one page open | | | |

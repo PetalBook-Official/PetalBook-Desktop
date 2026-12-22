@@ -37,13 +37,19 @@ export interface WindowsHost {
   // The last window is being closed: the whole app quits.
   quit(): void
   ask(window: BrowserWindow): Promise<'keep' | 'quit'>
+  // The window's own process died.
+  pageGone(window: BrowserWindow): Promise<'reload' | 'close'>
+  // Windows is about to end the session; true asks it to wait.
   sessionEnding(): boolean
+  sessionEnded(): void
 }
 
 export class Windows {
   private readonly host: WindowsHost
   private readonly all = new Set<BrowserWindow>()
   private readonly closing = new Set<BrowserWindow>()
+  // The pages that said they hold text the engine does not have yet.
+  private readonly unsent = new Set<WebContents>()
   private main: BrowserWindow | undefined
 
   constructor(host: WindowsHost) {
@@ -57,6 +63,15 @@ export class Windows {
 
   owns(contents: WebContents): boolean {
     return this.list().some((w) => w.webContents === contents)
+  }
+
+  setUnsent(contents: WebContents, unsent: boolean): void {
+    if (unsent && this.owns(contents)) this.unsent.add(contents)
+    else this.unsent.delete(contents)
+  }
+
+  hasUnsent(): boolean {
+    return this.unsent.size > 0
   }
 
   // The window a menu command is meant for.
@@ -99,6 +114,13 @@ export class Windows {
     window.once('ready-to-show', () => window.show())
     if (isMain) this.keepPlace(window)
 
+    const contents = window.webContents
+    contents.on('did-navigate', () => this.unsent.delete(contents))
+    contents.on('render-process-gone', (_event, { reason }) => {
+      this.unsent.delete(contents)
+      if (reason !== 'clean-exit' && !this.closing.has(window)) void this.pageGone(window)
+    })
+
     window.on('close', (event) => {
       if (this.closing.has(window)) return
       event.preventDefault()
@@ -108,6 +130,7 @@ export class Windows {
     window.on('closed', () => {
       this.all.delete(window)
       this.closing.delete(window)
+      this.unsent.delete(contents)
       if (this.main === window) this.main = undefined
       // Not reached by closing the last window, which quits first.
       if (this.all.size === 0) this.host.quit()
@@ -116,18 +139,19 @@ export class Windows {
     window.on('query-session-end', (event) => {
       if (this.host.sessionEnding()) event.preventDefault()
     })
+    window.on('session-end', () => this.host.sessionEnded())
     return window
   }
 
   // Closes every window, waiting for unsaved typing; false when the person
   // keeps them open.
-  async closeAll(options: { ask: boolean; deadline?: number }): Promise<boolean> {
+  async closeAll(options: { hurry: AbortSignal; deadline?: number }): Promise<boolean> {
     const windows = this.list()
     for (const w of windows) this.closing.add(w)
     const first = windows[0]
     const closed = await closeWindows(windows, {
-      ask: async () => (options.ask && first && !first.isDestroyed() ? this.host.ask(this.current() ?? first) : 'quit'),
-      ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
+      ask: async () => (first && !first.isDestroyed() ? this.host.ask(this.current() ?? first) : 'quit'),
+      ...options,
     })
     if (!closed) this.closing.clear()
     return closed
@@ -136,6 +160,15 @@ export class Windows {
   private async closeOne(window: BrowserWindow): Promise<void> {
     this.closing.add(window)
     if (!(await closeWindows([window], { ask: () => this.host.ask(window) }))) this.closing.delete(window)
+  }
+
+  private async pageGone(window: BrowserWindow): Promise<void> {
+    // It may have died before it was first shown.
+    window.show()
+    const answer = await this.host.pageGone(window)
+    if (window.isDestroyed()) return
+    if (answer === 'reload') window.webContents.reload()
+    else window.close()
   }
 
   private keepPlace(window: BrowserWindow): void {

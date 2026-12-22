@@ -100,7 +100,11 @@ export class Supervisor {
     this.state = 'starting'
     this.stopAsked = false
     this.stopping = undefined
-    this.starting = this.run()
+    this.starting = this.run().catch((error: unknown) => {
+      // Also when no process or port could be had, so that Restart tries again.
+      if (this.state === 'starting') this.state = 'crashed'
+      throw error
+    })
     return this.starting
   }
 

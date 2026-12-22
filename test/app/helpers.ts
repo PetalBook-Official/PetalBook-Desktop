@@ -16,7 +16,7 @@ const electronPath = createRequire(import.meta.url)('electron') as string
 export interface Trial {
   dir: string
   data: string
-  launch(env?: Record<string, string>): Promise<Run>
+  launch(env?: Record<string, string>, switches?: string[]): Promise<Run>
   clean(): void
 }
 
@@ -41,13 +41,13 @@ export function trial(): Trial {
   return {
     dir,
     data,
-    async launch(env = {}) {
+    async launch(env = {}, switches = []) {
       const electron = await _electron.launch({
         executablePath: electronPath,
         // Playwright turns Chromium's sandbox off unless told otherwise.
         chromiumSandbox: true,
         cwd: appRoot,
-        args: ['.', ...args(data)],
+        args: ['.', ...args(data), ...switches],
         env: {
           ...(process.env as Record<string, string>),
           ...(process.platform === 'linux'
@@ -59,8 +59,7 @@ export function trial(): Trial {
       const child = electron.process()
       children.push(child)
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-      const page = await electron.firstWindow()
-      await page.waitForSelector('h1')
+      const page = await placePage(electron)
       return { electron, page, exited }
     },
     clean() {
@@ -70,6 +69,20 @@ export function trial(): Trial {
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
     },
   }
+}
+
+// The window on the place; a slow start shows a view of the shell's own first.
+export async function placePage(electron: ElectronApplication): Promise<Page> {
+  const find = () => electron.windows().find((w) => /^http:.*\/s\//.test(w.url()))
+  await until(() => find() !== undefined, 'the page of the place', 60_000)
+  const page = find()!
+  await page.waitForSelector('h1')
+  return page
+}
+
+export async function quit(run: Run): Promise<void> {
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
 }
 
 export const port = (data: string): number => JSON.parse(readFileSync(join(data, 'app.json'), 'utf8')).port

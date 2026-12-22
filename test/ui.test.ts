@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
@@ -100,6 +101,36 @@ test('a window that still refuses after 5 s is asked about', async () => {
   }
 })
 
+test('the end of the session shortens the wait, asks nobody and answers an open question', async () => {
+  const hurry = new AbortController()
+  const clock = new ManualClock()
+  const window = fakeWindow(Infinity)
+  let asked = 0
+  const closing = closeWindows([window], { ask: () => (asked++, setImmediate(() => hurry.abort()), new Promise(() => {})), clock, hurry: hurry.signal })
+  assert.equal(await drive(clock, closing), true)
+  assert.deepEqual([asked, window.isDestroyed()], [1, true])
+
+  const other = fakeWindow(Infinity)
+  assert.equal(await drive(clock, closeWindows([other], { ask: async () => assert.fail('asked'), clock, hurry: hurry.signal })), true)
+  assert.equal(other.tries(), 30)
+})
+
+test('Zoom is in the Window menu on macOS only, where it does something', () => {
+  const zoom = (platform: NodeJS.Platform) => flat(menuTemplate(platform, strings.en, actions, false)).some((i) => i.role === 'zoom')
+  assert.deepEqual([zoom('darwin'), zoom('win32'), zoom('linux')], [true, false, false])
+})
+
+test('the Linux icon comes in sizes the icon themes have', () => {
+  const { linux } = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { linux: { icon: string } }
+  const dir = new URL(`../${linux.icon}/`, import.meta.url)
+  const sizes = readdirSync(dir).map((name) => {
+    const png = readFileSync(new URL(name, dir))
+    assert.equal(name, `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}.png`)
+    return png.readUInt32BE(16)
+  })
+  assert.deepEqual(sizes.sort((a, b) => a - b), [16, 24, 32, 48, 64, 128, 256, 512])
+})
+
 test('a download name cannot leave its folder or be refused by a system', () => {
   assert.equal(cleanFileName('notes.zip'), 'notes.zip')
   assert.equal(cleanFileName('我的笔记.md'), '我的笔记.md')
@@ -124,4 +155,22 @@ test('a report holds no data path, home, page name, query or token', () => {
   assert.equal(windows.includes('Ada'), false, windows)
   const report = buildReport({ app: '0.1.0', engine: 'v0.2.0', electron: '45', system: 'linux 7 x64', state: 'crashed', reason: 'signal SIGKILL', lines: ['in /home/ada/x'], places })
   assert.ok(report.includes('PetalBook 0.1.0') && report.includes('SIGKILL') && !report.includes('/home/ada'))
+})
+
+test('a report leaves out every value it does not know to be harmless', () => {
+  const places = { root: '/home/ada/.local/share/petalbook', home: '/home/ada' }
+  const lines: [string, string][] = [
+    ['level=WARN msg="could not rename page file" from=Old.md stem="My divorce plan" error="rename Old.md My divorce plan.md: file exists"', 'level=WARN msg="could not rename page file" from=<redacted> stem=<redacted> error="rename <redacted>: file exists"'],
+    ['level=WARN msg=x "some new key"="My divorce plan" status=500', 'level=WARN msg=x "some new key"=<redacted> status=500'],
+    ['level=ERROR msg=x error="mkdirat My divorce plan: permission denied"', 'level=ERROR msg=x error="mkdirat <redacted>: permission denied"'],
+    ['level=ERROR msg=x error="page \\"My: divorce\\" is gone: not found"', 'level=ERROR msg=x error="page <redacted>: not found"'],
+    ['level=ERROR msg=x error="open Plan: divorce.md: denied"', 'level=ERROR msg=x error="open <redacted>: denied"'],
+    ['error: open /home/ada/My divorce/x: permission denied', 'error <redacted>: permission denied'],
+    ['error: the data directory is in use: /home/ada/.local/share/petalbook is in use by process 12; stop it first', 'error: the data directory is in use: <data> is in use by process 12; stop it first'],
+    ['level=ERROR msg=x error="read /home/ada/.local/share/petalbook-old/x: denied"', 'level=ERROR msg=x error="read <redacted>: denied"'],
+    ['error: listen tcp 127.0.0.1:20001: bind: address already in use', 'error: listen tcp 127.0.0.1:20001: bind: address already in use'],
+    ['the engine stopped: signal SIGKILL', 'the engine stopped: signal SIGKILL'],
+    ['level=ERROR msg=x error="database is locked (5)" ms=12', 'level=ERROR msg=x error="database is locked (5)" ms=12'],
+  ]
+  for (const [line, expected] of lines) assert.equal(redact(line, places), expected)
 })

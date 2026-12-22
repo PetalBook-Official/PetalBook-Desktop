@@ -45,7 +45,7 @@
     "executableName": "petalbook",
     "executableArgs": [],
     "category": "Office",
-    "icon": "build/icon.png",
+    "icon": "build/icons",
     "synopsis": "Notes kept in Git, on your own computer",
     "maintainer": "PetalBook <nobody@petalbook.invalid>"
   },

@@ -9,7 +9,10 @@ const element = (id: string) => document.getElementById(id) as HTMLButtonElement
 
 void petalbookCrash.info().then((s) => {
   document.documentElement.lang = s.lang
-  for (const id of ['title', 'body', 'restart', 'copy', 'quit'] as const) element(id).textContent = s[id]
+  for (const id of ['title', 'body', 'restart', 'copy', 'quit'] as const) {
+    element(id).textContent = s[id]
+    element(id).hidden = s[id] === ''
+  }
   element('restart').addEventListener('click', () => {
     element('restart').disabled = true
     element('restart').textContent = s.restarting

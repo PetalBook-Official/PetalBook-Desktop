@@ -1,12 +1,12 @@
 // PetalBook for the desktop: one window on the person's local spaces, served
 // by the engine as a child process (Core's docs/design/apps.md §6).
 import { spawn } from 'node:child_process'
-import { accessSync, constants, mkdirSync, statSync, writeFileSync } from 'node:fs'
-import { release } from 'node:os'
+import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
-import { bridgeVersion, channel } from '../shared/bridge.ts'
+import { bridgeVersion, channel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { CrashView } from './crashView.ts'
 import { Supervisor, times } from './engine.ts'
@@ -15,26 +15,39 @@ import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { menuTemplate } from './menu.ts'
 import { buildReport } from './report.ts'
-import { configureSession } from './session.ts'
+import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
+import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
 import { Windows } from './windows.ts'
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
 const smokeTest = app.commandLine.hasSwitch('smoke-test')
 
-const root = dataRoot({
-  platform: process.platform,
-  appData: app.getPath('appData'),
-  home: app.getPath('home'),
-  env: process.env,
-  override: app.commandLine.getSwitchValue('data-root'),
-})
-// Chromium's profile is kept apart from the person's pages; it also holds the
-// single-instance lock, so it is set before that is asked for.
-mkdirSync(join(root, 'chromium'), { recursive: true, mode: 0o700 })
-app.setPath('userData', join(root, 'chromium'))
+let root = ''
+let rootProblem = ''
+try {
+  root = dataRoot({
+    platform: process.platform,
+    appData: app.getPath('appData'),
+    home: app.getPath('home'),
+    env: process.env,
+    override: app.commandLine.getSwitchValue('data-root'),
+  })
+  // Chromium's profile is kept apart from the person's pages; it also holds the
+  // single-instance lock, so it is set before that is asked for.
+  mkdirSync(join(root, 'chromium'), { recursive: true, mode: 0o700 })
+  accessSync(join(root, 'chromium'), constants.W_OK)
+  app.setPath('userData', join(root, 'chromium'))
+} catch (error) {
+  rootProblem = error instanceof Error ? error.message : String(error)
+  // For the message alone; never another data folder of this account.
+  const profile = mkdtempSync(join(tmpdir(), 'petalbook-'))
+  app.setPath('userData', profile)
+  app.on('quit', () => rmSync(profile, { recursive: true, force: true }))
+}
 if (process.platform === 'win32') app.setAppUserModelId('app.petalbook.desktop')
+noDictionaryDownloads()
 
 const lang = pickLanguage(app.getPreferredSystemLanguages())
 const s = strings[lang]
@@ -44,17 +57,24 @@ app.commandLine.appendSwitch('lang', lang === 'zh' ? 'zh-CN' : 'en-US')
 const sandboxOff = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env['ELECTRON_DISABLE_SANDBOX'])
 app.enableSandbox()
 
-function refuseToStart(message: string): void {
-  // Before the app is ready the box is only printed, on Linux.
-  if (smokeTest) writeFileSync(join(root, 'smoke.json'), `${JSON.stringify({ ok: false, reason: message })}\n`)
-  else dialog.showErrorBox(s.errorTitle, message)
+async function refuseToStart(message: string): Promise<void> {
+  if (smokeTest) {
+    if (!rootProblem) writeFileSync(join(root, 'smoke.json'), `${JSON.stringify({ ok: false, reason: message })}\n`)
+  } else {
+    // Before the app is ready the box is only printed, on Linux.
+    process.stderr.write(`${message}\n`)
+    await app.whenReady()
+    dialog.showErrorBox(s.errorTitle, message)
+  }
   app.exit(1)
 }
 
 // An AppImage launcher adds --no-sandbox by itself where user namespaces are
 // restricted; the app does not run that way.
 if (app.isPackaged && sandboxOff) {
-  refuseToStart(s.noSandbox)
+  void refuseToStart(s.noSandbox)
+} else if (rootProblem) {
+  void refuseToStart(`${s.noData}\n\n${rootProblem}`)
 } else if (!app.requestSingleInstanceLock()) {
   app.exit(0)
 } else {
@@ -88,11 +108,20 @@ async function run(): Promise<void> {
     path,
   })
   const git = findGit(paths.git)
-  if (!git) return refuseToStart(s.noGit)
+  if (!git) return void refuseToStart(s.noGit)
 
   const settingsFile = join(root, 'app.json')
   const settings: Settings = loadSettings(settingsFile) ?? { v: 1, port: await choosePort() }
-  const save = () => saveSettings(settingsFile, settings)
+  // The port and the window's place. Not having them at the next start is a
+  // nuisance; it must never keep a window from closing or the engine from
+  // starting.
+  const save = () => {
+    try {
+      saveSettings(settingsFile, settings)
+    } catch (error) {
+      console.error('could not save app.json:', error instanceof Error ? error.message : error)
+    }
+  }
   save()
 
   const env = engineEnv(process.platform, process.env, lang, git)
@@ -102,8 +131,8 @@ async function run(): Promise<void> {
       current: () => settings.port,
       free: portFree,
       renew: async () => {
-        // A new port is a new origin: keep the old one, to find what the page
-        // stored under it.
+        // A new port is a new origin: the old one is kept until what the page
+        // stored under it has been moved.
         settings.previousPorts = [...(settings.previousPorts ?? []), settings.port].slice(-10)
         settings.port = await choosePort()
         save()
@@ -112,7 +141,7 @@ async function run(): Promise<void> {
     },
     onCrash: (reason) => {
       lastReason = reason
-      if (!quitting) crashView.show(false)
+      if (!quitting) crashView.show('crashed')
     },
   })
 
@@ -120,17 +149,22 @@ async function run(): Promise<void> {
   let engineVersion = ''
   let quitting = false
   let finished = false
+  // The app was started once more while this one was already on its way out.
+  let again = false
+  // The system is ending the session: nobody is asked, and the waits are short.
+  const hurry = new AbortController()
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
   const ses = session.fromPartition('persist:local')
-  const writes = configureSession(ses, origin, s)
+  // A link followed, or text sent, while the engine is down still belongs to
+  // this place.
+  const lastOrigin = () => (engine.address ? `http://${engine.address}` : null)
+  const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), s)
 
   const windows = new Windows({
     session: ses,
     strings: s,
-    // A link followed while the engine is down is still a link of this place,
-    // not one for the system's browser.
-    origin: () => (engine.address ? `http://${engine.address}` : null),
+    origin: lastOrigin,
     savedPlace: () => settings.window,
     savePlace: (place) => {
       settings.window = place
@@ -147,34 +181,55 @@ async function run(): Promise<void> {
         cancelId: 0,
         noLink: true,
       })
+      again = false
       return response === 1 ? 'quit' : 'keep'
     },
+    pageGone: async (window) => {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'error',
+        message: s.pageGoneMessage,
+        detail: s.pageGoneDetail,
+        buttons: [s.reload, s.closeWindow],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return response === 1 ? 'close' : 'reload'
+    },
+    // Windows lists an app that asks it to wait as one that holds up the
+    // shutdown, so only text the engine does not have yet is a reason to.
     sessionEnding: () => {
-      if (finished) return false
-      void quit({ ask: false, deadline: 3_000, stopTimeout: 5_000 })
+      if (finished || !windows.hasUnsent()) return false
+      void quit({ ask: false })
       return true
     },
+    sessionEnded: () => void quit({ ask: false }),
   })
 
   // Quit without losing the last words (§6.3): close the windows while the
   // engine still runs, wait for what is being written, then stop it. When the
   // web knows the shell, app.quitting and app.readyToQuit go before this.
-  async function quit(options: { ask: boolean; deadline?: number; stopTimeout?: number }): Promise<void> {
+  async function quit(options: { ask: boolean }): Promise<void> {
+    if (!options.ask) hurry.abort()
     if (quitting) return
     quitting = true
     const running = engine.state === 'ready'
     // With no engine nothing can be sent, so there is nothing to wait for.
-    const deadline = running ? options.deadline : 100
-    if (!(await windows.closeAll({ ask: options.ask, ...(deadline === undefined ? {} : { deadline }) }))) {
+    if (!(await windows.closeAll({ hurry: hurry.signal, ...(running ? {} : { deadline: 100 }) }))) {
       quitting = false
-      if (engine.state === 'crashed') crashView.show(false)
+      if (engine.state === 'crashed') crashView.show('crashed')
       return
     }
     if (running) await writes.idle(2_000)
     crashView.destroy()
-    await engine.stop(options.stopTimeout ?? times.stop)
+    await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
     ses.flushStorageData()
     finished = true
+    if (again && !hurry.signal.aborted) {
+      // An AppImage runs from a mount that goes with this process.
+      const appImage = process.env['APPIMAGE']
+      app.relaunch(appImage ? { execPath: appImage } : {})
+    }
     app.quit()
   }
 
@@ -183,10 +238,15 @@ async function run(): Promise<void> {
     event.preventDefault()
     void quit({ ask: true })
   })
-  app.on('second-instance', () => windows.focus())
+  app.on('second-instance', () => {
+    if (quitting) again = true
+    if (windows.list().length > 0) windows.focus()
+    else crashView.focus()
+  })
   powerMonitor.on('shutdown', (event?: Electron.Event) => {
+    if (finished) return
     event?.preventDefault()
-    void quit({ ask: false, deadline: 3_000, stopTimeout: 5_000 })
+    void quit({ ask: false })
   })
 
   const copyDiagnostics = () =>
@@ -214,17 +274,24 @@ async function run(): Promise<void> {
 
   // Starts the engine and shows the place; a failure shows the crash view.
   async function start(): Promise<void> {
+    // With nothing else on screen, a slow start says so.
+    const slow = setTimeout(() => {
+      if (windows.list().length === 0 && !quitting) crashView.show('starting')
+    }, 2_000)
     try {
       const ready = await engine.start()
       engineVersion = ready.version
       lastReason = ''
-      crashView.destroy()
+      clearTimeout(slow)
+      if (windows.list().length > 0) crashView.destroy()
       await showPlace()
+      crashView.destroy()
     } catch (error) {
+      clearTimeout(slow)
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
       if (smokeTest) return smokeFailed(lastReason)
-      crashView.show(true)
+      crashView.show('startFailed')
     }
   }
 
@@ -232,6 +299,29 @@ async function run(): Promise<void> {
     const ready = engine.ready
     if (!ready) return
     const open = windows.list()
+    const here = originOf(ready)
+    // A page of the old port can reach no engine any more. What it holds is in
+    // its storage, which it brings up to date as it goes, and moves along.
+    const stranded = new Map<BrowserWindow, string>()
+    for (const window of open) {
+      const url = new URL(window.webContents.getURL() || here)
+      if (url.origin === here) continue
+      stranded.set(window, new URL(url.pathname + url.search + url.hash, here).href)
+      const leave = (event: Electron.Event) => event.preventDefault()
+      window.webContents.once('will-prevent-unload', leave)
+      await windows.show('about:blank', window)
+      window.webContents.off('will-prevent-unload', leave)
+    }
+    if (settings.previousPorts?.length) {
+      try {
+        await moveStorage(ses, settings.previousPorts.toReversed().map((port) => `http://127.0.0.1:${port}`), here)
+        delete settings.previousPorts
+        save()
+      } catch (error) {
+        // Tried again at the next start.
+        console.error('could not move the page storage:', error instanceof Error ? error.message : error)
+      }
+    }
     if (open.length === 0) {
       await windows.show(await enterUrl(ready))
       return
@@ -241,8 +331,9 @@ async function run(): Promise<void> {
     // it is and sends the text.
     await ses.fetch(await enterUrl(ready))
     for (const window of open) {
-      const url = new URL(window.webContents.getURL() || originOf(ready))
-      if (url.origin === originOf(ready)) {
+      const moved = stranded.get(window)
+      if (moved) await windows.show(moved, window)
+      else {
         // A refused reload means unsent text. The page saves again when it
         // hears that the network is back; nothing else makes it try.
         const contents = window.webContents
@@ -251,8 +342,6 @@ async function run(): Promise<void> {
         contents.once('did-navigate', () => contents.off('will-prevent-unload', retry))
         contents.reload()
       }
-      // The port changed: the old origin is gone.
-      else await windows.show(new URL(url.pathname + url.search + url.hash, originOf(ready)).href, window)
     }
   }
 
@@ -283,6 +372,10 @@ async function run(): Promise<void> {
       name,
       payload,
     )
+  })
+
+  ipcMain.on(unsentChannel, (event, unsent: unknown) => {
+    if (event.senderFrame === event.sender.mainFrame) windows.setUnsent(event.sender, unsent === true)
   })
 
   const finder = new FindBars(s)

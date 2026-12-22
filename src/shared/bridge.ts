@@ -2,6 +2,9 @@
 // S1 implements it: only what is listed here exists.
 export const channel = 'petalbook:call'
 export const bridgeVersion = 1
+// The preload tells the shell whether its page holds unsent text; not a call the
+// page can make.
+export const unsentChannel = 'petalbook:unsent'
 
 export const calls = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list'] as const
 // menu.command, nav.open and app.focus come when the web listens to them.

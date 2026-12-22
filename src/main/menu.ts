@@ -76,7 +76,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
     role: 'windowMenu',
     submenu: [
       { role: 'minimize', label: s.minimize },
-      { role: 'zoom', label: s.zoomWindow },
+      // Does nothing on the other systems.
+      ...(mac ? [{ role: 'zoom' as const, label: s.zoomWindow }] : []),
     ],
   }
   const help: MenuItemConstructorOptions = {

@@ -97,7 +97,7 @@ npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
 npm run package -- --linux          # or --mac --arm64, --mac --x64, --win --x64
 npm run smoke        # check the packaged app of this system
-npm run icons        # redraw build/*.png from build/icon.svg
+npm run icons        # redraw build/*.png and build/icons from build/icon.svg
 ```
 
 为别的系统打包前先取它的引擎：`npm run fetch -- --os mac --arch arm64`。

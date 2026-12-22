@@ -192,3 +192,10 @@ test('a program that cannot be started is reported like an early exit', async ()
   await failed
   assert.match(s.supervisor.tail().join('\n'), /ENOENT/)
 })
+
+test('no port to be had: the start fails, and can be tried again', async () => {
+  const s = setup('ready', { spawn: () => { throw new Error('no process') } })
+  await assert.rejects(s.supervisor.start(), /no process/)
+  assert.equal(s.supervisor.state, 'crashed')
+  await assert.rejects(s.supervisor.start(), /no process/)
+})

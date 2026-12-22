@@ -9,7 +9,7 @@ export interface Closable {
   destroy(): void
 }
 
-export const closeTimes = { deadline: 5_000, interval: 100 }
+export const closeTimes = { deadline: 5_000, hurry: 3_000, interval: 100 }
 
 export async function closeWindows(
   windows: Closable[],
@@ -17,18 +17,25 @@ export async function closeWindows(
     // Asked when a window still refuses; 'quit' closes it all the same.
     ask: () => Promise<'keep' | 'quit'>
     deadline?: number
+    // The system is ending the session: wait less, and ask nobody. It may come
+    // while a question is already open, and answers it.
+    hurry?: AbortSignal
     clock?: Clock
   },
 ): Promise<boolean> {
-  const { ask, deadline = closeTimes.deadline } = options
+  const { ask, deadline = closeTimes.deadline, hurry } = options
+  const limit = () => (hurry?.aborted ? Math.min(deadline, closeTimes.hurry) : deadline)
   const clock: Clock = options.clock ?? { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: () => {} }
   const open = () => windows.filter((w) => !w.isDestroyed())
-  for (let waited = 0; open().length > 0 && waited < deadline; waited += closeTimes.interval) {
+  for (let waited = 0; open().length > 0 && waited < limit(); waited += closeTimes.interval) {
     for (const w of open()) w.close()
     await new Promise<void>((resolve) => clock.setTimeout(resolve, closeTimes.interval))
   }
   if (open().length === 0) return true
-  if ((await ask()) === 'keep') return false
+  if (!hurry?.aborted) {
+    const hurried = new Promise<'quit'>((resolve) => hurry?.addEventListener('abort', () => resolve('quit'), { once: true }))
+    if ((await Promise.race([ask(), hurried])) === 'keep') return false
+  }
   for (const w of open()) w.destroy()
   return true
 }

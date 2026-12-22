@@ -1,9 +1,11 @@
-// The native view of a stopped engine: Restart, Copy report, Quit. A page of
-// the shell's own, with a preload and channel the web content cannot reach.
+// The native view of an engine that is not there: slow to start, or stopped,
+// with Restart, Copy report and Quit. A page of the shell's own, with a preload and channel the web content cannot reach.
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { join } from 'node:path'
 import type { Lang, Strings } from './strings.ts'
 import { filledIn, webPreferences } from './windows.ts'
+
+export type CrashMode = 'starting' | 'startFailed' | 'crashed'
 
 export interface CrashHost {
   lang: Lang
@@ -16,7 +18,7 @@ export interface CrashHost {
 
 export class CrashView {
   private window: BrowserWindow | undefined
-  private startFailed = false
+  private mode: CrashMode = 'crashed'
   private readonly host: CrashHost
 
   constructor(host: CrashHost) {
@@ -27,11 +29,12 @@ export class CrashView {
       if (action === 'info')
         return {
           lang: this.host.lang === 'zh' ? 'zh-CN' : 'en',
-          title: this.startFailed ? s.startFailedTitle : s.crashTitle,
-          body: s.crashBody,
-          restart: s.restart,
+          title: this.mode === 'starting' ? s.startingTitle : this.mode === 'startFailed' ? s.startFailedTitle : s.crashTitle,
+          body: this.mode === 'starting' ? s.startingBody : s.crashBody,
+          // An empty label hides its button.
+          restart: this.mode === 'starting' ? '' : s.restart,
           restarting: s.restarting,
-          copy: s.copyReport,
+          copy: this.mode === 'starting' ? '' : s.copyReport,
           copied: s.copied,
           quit: s.quitButton,
         }
@@ -42,17 +45,24 @@ export class CrashView {
     })
   }
 
-  show(startFailed: boolean): void {
-    void this.load(startFailed)
+  show(mode: CrashMode): void {
+    void this.load(mode)
   }
 
-  private load(startFailed: boolean): Promise<void> {
-    this.startFailed = startFailed
-    if (this.window) {
+  focus(): void {
+    this.window?.show()
+  }
+
+  private load(mode: CrashMode): Promise<void> {
+    this.mode = mode
+    const parent = this.host.parent()
+    if (this.window && !this.window.isDestroyed() && this.window.getParentWindow() === (parent ?? null)) {
       this.window.webContents.reload()
+      // On macOS it is a sheet, which a try to close its parent takes away.
+      this.window.show()
       return Promise.resolve()
     }
-    const parent = this.host.parent()
+    this.destroy()
     const window = new BrowserWindow({
       width: 460,
       height: 280,
@@ -78,14 +88,14 @@ export class CrashView {
 
   // For the smoke test: shows the view and returns the label of Restart.
   async check(): Promise<string> {
-    await this.load(false)
+    await this.load('crashed')
     const label = await filledIn(this.window!.webContents, "document.getElementById('restart')?.textContent")
     this.destroy()
     return label
   }
 
   destroy(): void {
-    this.window?.destroy()
+    if (this.window && !this.window.isDestroyed()) this.window.destroy()
     this.window = undefined
   }
 }

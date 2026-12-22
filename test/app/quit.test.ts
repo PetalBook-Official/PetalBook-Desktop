@@ -1,7 +1,11 @@
 // Quit, a killed shell and a killed engine, with text just typed (apps.md §6.7).
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
 import { test } from 'node:test'
-import { editorText, enginePids, listening, newPage, port, skipWelcome, trial, type, until } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, listening, newPage, port, quit, skipWelcome, trial, type, until } from './helpers.ts'
 
 test('type and quit at once: the text is there at the next start, and no engine is left', async (t) => {
   const app = trial()
@@ -144,4 +148,153 @@ test('SIGTERM quits in the same orderly way', { skip: process.platform === 'win3
   run.electron.process().kill('SIGTERM')
   await run.exited
   assert.equal(await listening(port(app.data)), false)
+})
+
+test('app.json cannot be written: the window still closes, with the text', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  const path = new URL(await newPage(run.page, 'No settings')).pathname
+  // A folder in the way of the file: writing fails, also for root.
+  mkdirSync(join(app.data, 'app.json.tmp'))
+  await run.electron.evaluate(({ BrowserWindow, dialog }) => {
+    dialog.showErrorBox = () => ((globalThis as { boxes?: number }).boxes = ((globalThis as { boxes?: number }).boxes ?? 0) + 1)
+    BrowserWindow.getAllWindows()[0]?.setSize(1000, 700)
+  })
+  await run.page.waitForTimeout(1_000)
+  assert.equal(await run.electron.evaluate(() => (globalThis as { boxes?: number }).boxes ?? 0), 0)
+  await type(run.page, ' Typed on a full disk.')
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close()).catch(() => {})
+  await Promise.race([run.exited, new Promise((resolve) => setTimeout(resolve, 15_000))])
+  assert.equal(await listening(port(app.data)), false, 'the engine still runs')
+  await run.exited
+  rmSync(join(app.data, 'app.json.tmp'), { recursive: true })
+  run = await app.launch()
+  await run.page.goto(new URL(path, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('Typed on a full disk.'), 'the typed text')
+  await quit(run)
+})
+
+test('Quit, then Keep Open, with no engine: the crash view is shown again', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await newPage(run.page, 'Keep')
+  const [pid] = await enginePids(run.electron)
+  assert.ok(pid)
+  const crash = run.electron.waitForEvent('window')
+  process.kill(pid, 'SIGKILL')
+  await type(run.page, ' Unsent.')
+  const view = await crash
+  await view.locator('#restart').waitFor()
+  await run.electron.evaluate(({ BrowserWindow, dialog, app }) => {
+    const crash = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))
+    dialog.showMessageBox = (async () => {
+      // What macOS does to a sheet when its window is asked to close.
+      crash?.once('show', () => ((globalThis as { back?: boolean }).back = true))
+      crash?.hide()
+      return { response: 0, checkboxChecked: false }
+    }) as never
+    app.quit()
+  })
+  await until(() => run.electron.evaluate(() => (globalThis as { back?: boolean }).back === true), 'the crash view on screen again', 10_000)
+})
+
+test('the system shuts down while the question is open: nobody has to answer', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await run.page.evaluate(() => window.addEventListener('beforeunload', (e) => e.preventDefault()))
+  await run.page.locator('h1').first().click({ force: true })
+  await run.electron.evaluate(({ dialog, app }) => {
+    dialog.showMessageBox = (() => ((globalThis as { asked?: boolean }).asked = true, new Promise(() => {}))) as never
+    app.quit()
+  })
+  await until(() => run.electron.evaluate(() => (globalThis as { asked?: boolean }).asked === true), 'the question')
+  const before = Date.now()
+  const held = await run.electron.evaluate(({ powerMonitor }) => {
+    let held = false
+    powerMonitor.emit('shutdown', { preventDefault: () => (held = true) })
+    return held
+  })
+  assert.equal(held, true)
+  await Promise.race([run.exited, new Promise((_, no) => setTimeout(() => no(new Error('still running after 12 s')), 12_000))])
+  t.diagnostic(`ended ${Date.now() - before} ms after the shutdown`)
+  assert.equal(await listening(port(app.data)), false)
+})
+
+test('Windows is asked to wait only for text the engine does not have', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  const path = new URL(await newPage(run.page, 'Session end')).pathname
+  const ending = () =>
+    run.electron.evaluate(({ BrowserWindow }) => {
+      let waits = false
+      BrowserWindow.getAllWindows()[0]?.emit('query-session-end', { preventDefault: () => (waits = true) })
+      return waits
+    })
+  await type(run.page, ' Saved.')
+  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+  await run.page.waitForTimeout(2_500)
+  assert.equal(await ending(), false, 'all is saved')
+  // The app must still be there: another program may stop the shutdown.
+  await run.page.waitForTimeout(500)
+  assert.equal(await listening(port(app.data)), true)
+  await run.page.keyboard.type(' Not yet saved.')
+  await run.page.waitForTimeout(150)
+  assert.equal(await ending(), true, 'text is unsent')
+  await run.exited
+  run = await app.launch()
+  await run.page.goto(new URL(path, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('Not yet saved.'), 'the text')
+  await quit(run)
+})
+
+test('started again while a stuck engine holds up the quit: it comes back', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  const mark = join(app.dir, 'relaunched')
+  await run.electron.evaluate(({ app }, mark) => {
+    const { writeFileSync } = process.getBuiltinModule('node:fs')
+    app.relaunch = () => (writeFileSync(mark, ''), true)
+  }, mark)
+  const [pid] = await enginePids(run.electron)
+  assert.ok(pid)
+  process.kill(pid, 'SIGSTOP')
+  await run.electron.evaluate(({ app }) => app.quit())
+  await until(async () => (await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 0, 'the windows closed')
+  const second = spawn(createRequire(import.meta.url)('electron') as string, ['.', ...args(app.data)], { cwd: appRoot, stdio: 'ignore' })
+  assert.equal(await new Promise((resolve) => second.once('exit', resolve)), 0)
+  await run.exited
+  assert.equal(existsSync(mark), true)
+  assert.equal(await listening(port(app.data)), false)
+})
+
+test('a page whose process died is reloaded or closed, as the person says', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await run.electron.evaluate(({ BrowserWindow, dialog }) => {
+    dialog.showMessageBox = (async (_window: unknown, options: { message: string }) => {
+      ;(globalThis as { asked?: string }).asked = options.message
+      return { response: 0, checkboxChecked: false }
+    }) as never
+    BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer()
+  })
+  await until(() => run.electron.evaluate(() => (globalThis as { asked?: string }).asked === 'This page stopped working.'), 'the message')
+  await until(
+    () =>
+      run.electron.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents
+        return !!contents && !contents.isCrashed() && (await contents.executeJavaScript("document.querySelector('h1') !== null"))
+      }),
+    'the page back',
+  )
 })
