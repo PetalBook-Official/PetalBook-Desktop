@@ -16,7 +16,8 @@ const electronPath = createRequire(import.meta.url)('electron') as string
 export interface Trial {
   dir: string
   data: string
-  launch(env?: Record<string, string>, switches?: string[]): Promise<Run>
+  // first: a file that runs in the main process before the app's own code.
+  launch(env?: Record<string, string>, switches?: string[], first?: string): Promise<Run>
   clean(): void
 }
 
@@ -43,13 +44,13 @@ export function trial(): Trial {
   return {
     dir,
     data,
-    async launch(env = {}, switches = []) {
+    async launch(env = {}, switches = [], first) {
       const electron = await _electron.launch({
         executablePath: electronPath,
         // Playwright turns Chromium's sandbox off unless told otherwise.
         chromiumSandbox: true,
         cwd: appRoot,
-        args: ['.', ...args(data), ...switches],
+        args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
         env: {
           ...(process.env as Record<string, string>),
           ...(process.platform === 'linux'
@@ -109,6 +110,17 @@ export async function placePage(electron: ElectronApplication): Promise<Page> {
   const page = find()!
   await page.waitForSelector('h1')
   return page
+}
+
+// The errors nobody catches in the main process, from now on. Electron would
+// show each in a box, which on macOS holds up the app until a person answers.
+export async function uncaught(run: Run): Promise<string[]> {
+  const said: string[] = []
+  run.electron.process().stderr?.on('data', (chunk) => {
+    if (String(chunk).includes('uncaught:')) said.push(String(chunk))
+  })
+  await run.electron.evaluate(() => void process.on('uncaughtException', (error) => process.stderr.write(`uncaught: ${error.stack}\n`)))
+  return said
 }
 
 export async function quit(run: Run): Promise<void> {

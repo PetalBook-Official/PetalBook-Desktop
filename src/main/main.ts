@@ -5,8 +5,10 @@ import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
-import { bridgeVersion, channel, unsentChannel } from '../shared/bridge.ts'
+import core from '../../core.json'
+import { bridgeVersion, callsOf, channel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { CrashView } from './crashView.ts'
 import { Supervisor, times } from './engine.ts'
@@ -19,11 +21,18 @@ import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
+import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import { Windows } from './windows.ts'
 
+// Node makes the global one when it is first read. A client of the debugger that
+// reads it while Node loads it, as Playwright does, leaves it undefined for good,
+// and then fetch, Response and Headers do not load.
+Object.assign(globalThis, { performance })
+
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
 const smokeTest = app.commandLine.hasSwitch('smoke-test')
+const noFrame = integrated(core, { packaged: app.isPackaged, trial: app.commandLine.hasSwitch('integrated-title-bar') })
 
 let root = ''
 let rootProblem = ''
@@ -173,6 +182,8 @@ async function run(): Promise<void> {
   const windows = new Windows({
     session: ses,
     strings: s,
+    integrated: noFrame,
+    titleBarMoved: (window) => finder.place(window),
     origin: lastOrigin,
     savedPlace: () => settings.window,
     savePlace: (place) => {
@@ -382,15 +393,46 @@ async function run(): Promise<void> {
     setTitle: () => {},
     setTheme: (mode) => (nativeTheme.themeSource = mode),
     placeName: () => s.thisComputer,
+    setTitleBar: () => {},
+    pageSize: () => ({ width: 0, height: 0 }),
+    mayPopupMenu: () => false,
+    popupMenu: async () => {},
   }
+  // The windows whose menu is open.
+  const menuOpen = new WeakSet<BrowserWindow>()
+  // What a call can do to the window it came from.
+  const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
+    setTitle: (title) => window.setTitle(title || 'PetalBook'),
+    setTitleBar: (bar) => windows.setTitleBar(window, bar),
+    pageSize: () => {
+      const zoom = window.webContents.getZoomFactor()
+      const [width = 0, height = 0] = window.getContentSize()
+      return { width: width / zoom, height: height / zoom }
+    },
+    mayPopupMenu: () => window.isFocused() && !menuOpen.has(window),
+    popupMenu: ({ x, y }) =>
+      new Promise((resolve) => {
+        const menu = Menu.getApplicationMenu()
+        if (!menu) return resolve()
+        const zoom = window.webContents.getZoomFactor()
+        menuOpen.add(window)
+        const callback = () => {
+          menuOpen.delete(window)
+          resolve()
+        }
+        menu.popup({ window, x: Math.round(x * zoom), y: Math.round(y * zoom), callback })
+      }),
+  })
+  const calls = callsOf(process.platform, noFrame)
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     return handleCall(
-      { ...host, setTitle: (title) => window?.setTitle(title || 'PetalBook') },
+      { ...host, ...(window ? ofWindow(window) : {}) },
       {
         ownWindow: windows.owns(event.sender),
         topFrame: event.senderFrame !== null && event.senderFrame === event.sender.mainFrame,
         origin: event.senderFrame?.origin,
+        calls,
       },
       name,
       payload,
@@ -405,7 +447,7 @@ async function run(): Promise<void> {
     if (unsent === true) setTimeout(() => ses.flushStorageData(), 100)
   })
 
-  const finder = new FindBars(s)
+  const finder = new FindBars(s, (window) => windows.stripHeight(window))
   const history = () => windows.current()?.webContents.navigationHistory
   app.setAboutPanelOptions({ applicationName: 'PetalBook', applicationVersion: app.getVersion() })
   Menu.setApplicationMenu(

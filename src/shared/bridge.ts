@@ -6,11 +6,23 @@ export const bridgeVersion = 1
 // page can make.
 export const unsentChannel = 'petalbook:unsent'
 
-export const calls = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list'] as const
-// menu.command, nav.open and app.focus come when the web listens to them.
-export const events: readonly string[] = []
+const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list'] as const
+export type CallName = (typeof everywhere)[number] | 'titlebar.set' | 'menu.popup'
 
-export type CallName = (typeof calls)[number]
+// The calls of one window, the same for its preload and for the check of a
+// call. One with the system's frame has neither of the last two: that frame
+// holds the title bar and, but on macOS, the menu.
+export function callsOf(platform: NodeJS.Platform, integrated: boolean): CallName[] {
+  if (!integrated) return [...everywhere]
+  return [...everywhere, 'titlebar.set', ...(platform === 'darwin' ? [] : ['menu.popup' as const])]
+}
+// Tells the preload that its window has no frame.
+export const integratedArgument = '--petalbook-integrated-title-bar'
+
+// menu.command and nav.open come when the web listens to them.
+export const events: readonly string[] = ['app.focus']
+export const eventChannel = 'petalbook:event'
+
 export type ErrorCode = 'unsupported' | 'denied' | 'failed'
 // Electron's invoke drops the fields of an error, so it crosses as a value.
 export type Answer = { ok: true; value: unknown } | { ok: false; code: ErrorCode; message: string }

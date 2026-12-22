@@ -1,6 +1,7 @@
 {
   "core": "v0.3.0",
   "release": "https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v0.3.0",
+  "titleBar": false,
   "sha256": {
     "petalbook-engine-v0.3.0-darwin-amd64.tar.gz": "8d56030807cd56a5312291d1f93c67375069b052ac5ea46f53c054f313d41f2f",
     "petalbook-engine-v0.3.0-darwin-arm64.tar.gz": "4c4ea27252ea720e3263e0a8e9d9bb1ec78895696c1c46ab64e296f97aa9cd2b",

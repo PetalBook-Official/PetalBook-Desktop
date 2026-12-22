@@ -1,0 +1,76 @@
+// The window without a title bar of its own (Core's apps.md §7.5): the page
+// draws one row at the top and the system draws its controls over it. Pure
+// functions.
+import type { BrowserWindowConstructorOptions, Rectangle } from 'electron'
+
+export interface TitleBar {
+  // CSS px of the page.
+  height: number
+  // '#rrggbb', behind the controls and of their symbols.
+  color: string
+  symbolColor: string
+}
+
+// Until the page says otherwise.
+export const usualHeight = 55
+
+// Whether windows are made without a frame. Only a web that draws the row can
+// be used in one, as nothing else moves the window or opens the menu, so the
+// answer is core.json's. A run from the sources may try another engine.
+export function integrated(core: { titleBar: boolean }, run: { packaged: boolean; trial: boolean }): boolean {
+  return core.titleBar || (run.trial && !run.packaged)
+}
+
+// What the page's row needs free of the controls, in CSS px, and the most the
+// controls take, which does not change with the zoom (apps.md §7.5).
+const freeWidth = 380
+const controlsWidth = 140
+
+// The controls and the menu button need room beside the page's own, more of it
+// when the page is zoomed in, but no more than its screen has.
+export function minWidth(integrated: boolean, zoom = 1, screenWidth = Infinity): number {
+  if (!integrated) return 360
+  return Math.max(600, Math.min(Math.ceil(freeWidth * zoom + controlsWidth), screenWidth))
+}
+
+// A window made wider, moved to the left where it would leave its screen.
+export function widened(bounds: Rectangle, width: number, area: Rectangle): Rectangle {
+  const last = Math.max(area.x, area.x + area.width - width)
+  return { ...bounds, x: Math.min(bounds.x, last), width }
+}
+
+export function windowOptions(
+  platform: NodeJS.Platform,
+  how: { integrated: boolean; dark: boolean; headless: boolean },
+): BrowserWindowConstructorOptions {
+  const size = { minWidth: minWidth(how.integrated) }
+  if (!how.integrated) return size
+  if (platform === 'darwin') return { ...size, titleBarStyle: 'hidden', titleBarOverlay: true, trafficLightPosition: buttonPosition(usualHeight) }
+  // Electron 45 crashes when it draws the controls with no display.
+  if (how.headless) return { ...size, titleBarStyle: 'hidden' }
+  const colors = how.dark ? { color: '#0a0a0a', symbolColor: '#fafafa' } : { color: '#ffffff', symbolColor: '#0a0a0a' }
+  return { ...size, titleBarStyle: 'hidden', titleBarOverlay: overlay({ height: usualHeight, ...colors }, 1) }
+}
+
+// The controls keep their size when the page is zoomed; the row does not.
+export const stripHeight = (height: number, zoom: number): number => Math.round(height * zoom)
+
+// Nothing is painted behind the controls, so that the row shows. The color
+// still counts: on Linux the ground of a hovered control is made from it.
+export const overlay = (bar: TitleBar, zoom: number) => ({
+  height: stripHeight(bar.height, zoom),
+  color: `${bar.color}00`,
+  symbolColor: bar.symbolColor,
+})
+
+// macOS: its buttons are 16 px high.
+export const buttonPosition = (strip: number) => ({ x: 18, y: Math.round((strip - 16) / 2) })
+
+const findSize = { width: 360, height: 48 }
+
+// The find bar: at the right, below the title row where there is one.
+export const findPlace = (width: number, strip: number): Rectangle => ({
+  x: Math.max(0, width - findSize.width - 16),
+  y: strip + 8,
+  ...findSize,
+})

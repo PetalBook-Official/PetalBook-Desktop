@@ -44,6 +44,35 @@ said to be fixed was seen again with a build that holds the fix.
 Uninstalling on Windows removes the app, its shortcuts and its entry, and keeps the
 pages in `%APPDATA%\PetalBook`; the uninstaller says so.
 
+## The integrated title row
+
+Only with a Core release whose web draws the row (`titleBar` in `core.json` is
+`true`). Until then every window has the system's frame, and these rows do not
+apply. From the sources, `npx electron . --integrated-title-bar` tries it with
+the engine in `vendor-bin/`; with an older web such a window cannot be moved.
+
+| Check | macOS | Windows 11 | Linux (two distributions) |
+|---|---|---|---|
+| The window controls are centered in the row, with the sidebar open and closed; nothing of the page is under them | | | |
+| macOS: the three buttons are level with the row's text also after zooming to 125% and 80% and back | | | |
+| Drag by the empty part of the row, by the sidebar's head and beside the controls; buttons in the row do not drag | | | |
+| Double click on the row does what the system does with a title bar; right click on it | | | |
+| Drag by a trackpad with three fingers (macOS), by touch and by pen | | | |
+| Hover and press each control; on Windows, the snap layouts over Maximize | | | |
+| Light, dark and "Match system"; change it in Settings and in the system while the app is open | | | |
+| Another app in front: the row and the controls are muted; back: they are not | | | |
+| Full screen and back; the menu bar and the controls on macOS come down at the top edge | | | |
+| Maximize, snap to a half, restore; on macOS also tile and Stage Manager: each time the bell is beside the controls | | | |
+| The menu button and Alt open the menu; its shortcuts work; macOS has its menu bar and no such button | | | |
+| Linux: the menu has the colors of the desktop's theme, also when the app is set to the other mode | | | |
+| Find in page: the bar is below the row, also after zooming and in a second window | | | |
+| Settings, a dialog and the drawer of a narrow window: their close buttons are not under the controls, and over a long page the window is dimmed up to its right edge | | | |
+| The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
+| A second window: its own row, colors and controls | | | |
+| A text file opened in its own window has the system's frame: its name is shown and it can be moved | | | |
+| The stopped view and the starting view have the system's frame; on macOS the stopped view is a sheet | | | |
+| macOS: system language read from right to left, and "Reduce transparency" | | | |
+
 ## Measured so far
 
 Linux x64 (Ubuntu 26.04), without a display server, engine of Core v0.2.0, on a

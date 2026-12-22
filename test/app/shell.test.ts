@@ -36,7 +36,7 @@ test('first start: the home page, the bridge, and nothing of Node', async () => 
     }
   })
   assert.deepEqual(seen.node, ['undefined', 'undefined'])
-  assert.deepEqual(seen.shell, { bridge: 1, place: 'local', platform: 'desktop', events: [] })
+  assert.deepEqual(seen.shell, { bridge: 1, place: 'local', platform: 'desktop', events: ['app.focus'] })
   assert.equal((seen.info as { bridge: number }).bridge, 1)
   assert.deepEqual((seen.places as { id: string }[]).map((p) => p.id), ['local'])
   assert.equal((seen.refused as { code: string }).code, 'unsupported')

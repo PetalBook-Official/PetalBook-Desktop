@@ -30,6 +30,9 @@ repository takes Core's release artefacts and never its source.
   Pins the Core release and the SHA-256 of each artefact. The build downloads
   them and refuses any whose hash differs; raising Core is a pull request that
   changes this file.
+  其中 `titleBar` 表示这个发布的网页端会不会画窗口的标题行：为 `false` 时，窗口保留系统边框。
+  Its `titleBar` says whether that release's web app draws the window's title
+  row; with `false`, windows keep the system's frame.
 - 外壳和 Core 之间只有两条线：引擎的 `--app-launch` 启动协议，和网页端与外壳之间的桥。
   The only links to Core are the engine's `--app-launch` protocol and the
   bridge between the web app and the shell.

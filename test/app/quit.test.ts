@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { appRoot, args, editorText, enginePids, listening, newPage, port, quit, skipWelcome, trial, type, until } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, listening, newPage, port, quit, skipWelcome, trial, type, until, uncaught } from './helpers.ts'
 
 // A process and all that came from it.
 function tree(pid: number): number[] {
@@ -469,4 +469,19 @@ test('a page whose process died is reloaded or closed, as the person says', asyn
       }),
     'the page back',
   )
+})
+
+test('quit with the engine stopped: nothing is thrown as the windows go', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  const thrown = await uncaught(run)
+  const [pid] = await enginePids(run.electron)
+  assert.ok(pid)
+  const crash = run.electron.waitForEvent('window')
+  process.kill(pid, 'SIGKILL')
+  await (await crash).waitForSelector('#restart')
+  await quit(run)
+  assert.deepEqual(thrown, [])
 })
