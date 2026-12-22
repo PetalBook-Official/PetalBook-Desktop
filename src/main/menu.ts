@@ -5,6 +5,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import type { Strings } from './strings.ts'
 
 export interface MenuActions {
+  saveFile(): void
   find(): void
   back(): void
   forward(): void
@@ -33,7 +34,13 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   }
   const file: MenuItemConstructorOptions = {
     label: s.file,
-    submenu: [{ role: 'close', label: s.closeWindow }, ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }])],
+    submenu: [
+      // Turned on while the window shows a file.
+      { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
+      line,
+      { role: 'close', label: s.closeWindow },
+      ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }]),
+    ],
   }
   const edit: MenuItemConstructorOptions = {
     label: s.edit,

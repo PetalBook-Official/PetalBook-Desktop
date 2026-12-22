@@ -2,7 +2,7 @@
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
 import { closeWindows } from './closing.ts'
-import { classify } from './navigation.ts'
+import { classify, fileName } from './navigation.ts'
 import { placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
 
@@ -39,6 +39,8 @@ export interface WindowsHost {
   ask(window: BrowserWindow): Promise<'keep' | 'quit'>
   // The window's own process died.
   pageGone(window: BrowserWindow): Promise<'reload' | 'close'>
+  // A key was pressed in a page.
+  typed(): void
   // Windows is about to end the session; true asks it to wait.
   sessionEnding(): boolean
   sessionEnded(): void
@@ -80,6 +82,21 @@ export class Windows {
     return focused && this.all.has(focused) ? focused : (this.main ?? this.list()[0])
   }
 
+  // The name of the file a window shows, or null when it shows a page.
+  file(window: BrowserWindow | undefined): string | null {
+    if (!window || window.isDestroyed()) return null
+    // Windows closes the stopped view while the window under it is on its way
+    // out: not destroyed yet, but with no contents any more.
+    const contents = window.webContents as WebContents | null
+    return contents ? fileName(contents.getURL(), this.host.origin()) : null
+  }
+
+  // Asked of the session: the engine serves a file as a sandboxed document,
+  // which may not start a download itself.
+  saveFile(window = this.current()): void {
+    if (window && this.file(window)) this.host.session.downloadURL(window.webContents.getURL())
+  }
+
   // A window that cannot load stays as it is; a download is not a page.
   show(url: string, window = this.open()): Promise<void> {
     return window.loadURL(url).catch(() => {})
@@ -115,7 +132,14 @@ export class Windows {
     if (isMain) this.keepPlace(window)
 
     const contents = window.webContents
-    contents.on('did-navigate', () => this.unsent.delete(contents))
+    contents.on('did-navigate', () => {
+      this.unsent.delete(contents)
+      const file = this.file(window)
+      if (file) window.setTitle(file)
+    })
+    contents.on('before-input-event', (_event, input) => {
+      if (input.type === 'keyDown') this.host.typed()
+    })
     contents.on('render-process-gone', (_event, { reason }) => {
       this.unsent.delete(contents)
       if (reason !== 'clean-exit' && !this.closing.has(window)) void this.pageGone(window)
@@ -212,8 +236,12 @@ export class Windows {
     })
     contents.on('context-menu', (_event, params) => {
       const s = this.host.strings
-      if (!this.owns(contents) || (!params.isEditable && !params.selectionText)) return
+      // The window clicked: on macOS another one may keep the focus.
+      const window = BrowserWindow.fromWebContents(contents) ?? undefined
+      const isFile = this.file(window) !== null
+      if (!this.owns(contents) || (!params.isEditable && !params.selectionText && !isFile)) return
       Menu.buildFromTemplate([
+        { label: s.saveFile, visible: isFile, click: () => this.saveFile(window) },
         ...params.dictionarySuggestions.map((word) => ({ label: word, click: () => contents.replaceMisspelling(word) })),
         { role: 'cut', label: s.cut, visible: params.isEditable },
         { role: 'copy', label: s.copy },

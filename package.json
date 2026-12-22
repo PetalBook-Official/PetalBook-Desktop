@@ -3,7 +3,7 @@
   "productName": "PetalBook",
   "desktopName": "PetalBook.desktop",
   "version": "0.1.0",
-  "description": "PetalBook for macOS, Windows and Linux: a shell around the PetalBook engine.",
+  "description": "Notes kept in Git, on your own computer",
   "homepage": "https://github.com/PetalBook-Official/PetalBook-Desktop",
   "author": {
     "name": "PetalBook",

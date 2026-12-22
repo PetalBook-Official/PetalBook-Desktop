@@ -28,7 +28,8 @@ export function shippedGit(platform: 'darwin' | 'win32', arch: string, dir: stri
   return {
     program: path.join(bin, 'git.exe'),
     path: [bin, path.join(dir, 'usr', 'bin')],
-    env: { GIT_SSL_CAINFO: path.join(mingw, 'etc', 'ssl', 'certs', 'ca-bundle.crt') },
+    // It checks https against the system's certificates; a CA file would not be read.
+    env: {},
   }
 }
 

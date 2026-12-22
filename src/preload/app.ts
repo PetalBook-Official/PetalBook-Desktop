@@ -31,14 +31,29 @@ contextBridge.exposeInMainWorld('petalbookShell', {
 // copy and refuses while something is unsent. It is asked after an edit, and
 // then now and again until all is sent; an idle page is never asked.
 let unsent = false
+// Something was typed or clicked since the page was last asked.
+let touched = false
 let timer: ReturnType<typeof setTimeout> | undefined
 
 function ask(): void {
   timer = undefined
   const event = new Event('beforeunload', { cancelable: true })
   window.dispatchEvent(event)
-  if (event.defaultPrevented !== unsent) ipcRenderer.send(unsentChannel, (unsent = event.defaultPrevented))
+  // Said again after each edit, for the page has just renewed its copy of the
+  // text. Not while nobody types: every time has the whole copy written to disk.
+  if (event.defaultPrevented ? touched || !unsent : unsent) ipcRenderer.send(unsentChannel, event.defaultPrevented)
+  unsent = event.defaultPrevented
+  touched = false
   if (unsent) timer = setTimeout(ask, 2_000)
 }
 
-for (const name of ['input', 'keydown', 'click', 'paste', 'drop']) window.addEventListener(name, () => (timer ??= setTimeout(ask, 50)), true)
+for (const name of ['input', 'keydown', 'click', 'paste', 'drop']) {
+  window.addEventListener(
+    name,
+    () => {
+      touched = true
+      timer ??= setTimeout(ask, 50)
+    },
+    true,
+  )
+}

@@ -19,6 +19,8 @@ void petalbookCrash.info().then((s) => {
     void petalbookCrash.restart()
   })
   element('copy').addEventListener('click', () => {
+    // The shorter answer must not move the other buttons under the pointer.
+    element('copy').style.minWidth = `${element('copy').getBoundingClientRect().width}px`
     void petalbookCrash.copy().then(() => (element('copy').textContent = s.copied))
   })
   element('quit').addEventListener('click', () => void petalbookCrash.quit())

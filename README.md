@@ -5,13 +5,13 @@ PetalBook 的桌面应用：一个 Electron 外壳，在本机运行 PetalBook �
 The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
-**状态：S1 的本地模式已经写好，只在 Linux 上跑过。** 一个窗口、无需登录、引擎
-在本机运行。macOS 和 Windows 的安装包还没有在真机上运行过。没有签名，没有自动
+**状态：S1 的本地模式已经写好，在 Linux 和 Windows 11（虚拟机）上跑过。** 一个窗口、
+无需登录、引擎在本机运行。macOS 的安装包还没有在真机上检查过。没有签名，没有自动
 更新，还不能登录服务器账号。
 
-**Status: the local mode of S1 is written and has run on Linux only.** One
-window, no sign-in, the engine running on your computer. The macOS and Windows
-packages have not yet been run on those systems. No signing, no updates and no
+**Status: the local mode of S1 is written and has run on Linux and on Windows 11
+(a virtual machine).** One window, no sign-in, the engine running on your
+computer. The macOS packages have not yet been checked by hand. No signing, no updates and no
 server accounts yet.
 
 ## 这个仓库放什么 / What this repository holds
@@ -83,6 +83,8 @@ sandbox off.
 Git 仓库。菜单“帮助 > 打开数据文件夹”可以直接打开。
 Pages are Git repositories under `spaces/`. Help > Show Data Folder opens it.
 
+卸载应用不会删除这个文件夹。Uninstalling the app keeps this folder.
+
 ## 构建与运行 / Building and running
 
 需要 `.node-version` 指定的 Node；Linux 上还需要 git。
@@ -97,7 +99,7 @@ npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
 npm run package -- --linux          # or --mac --arm64, --mac --x64, --win --x64
 npm run smoke        # check the packaged app of this system
-npm run icons        # redraw build/*.png and build/icons from build/icon.svg
+npm run icons        # redraw the pictures in build/ from build/icon.svg
 ```
 
 为别的系统打包前先取它的引擎：`npm run fetch -- --os mac --arch arm64`。
@@ -118,6 +120,9 @@ then run the checks above.
   要等约两秒，让网页把草稿发给引擎。The pinned Core's web app does not know the
   shell yet: quitting right after typing takes about two seconds while the page
   sends its draft.
+- Windows 上还不能通过 ssh 同步（引擎传给 ssh 的 `NUL` 它打不开），要等 Core 修复；https 不受影响。
+  On Windows, syncing over ssh does not work until Core is fixed (the engine
+  names `NUL` to an ssh that cannot open it); https is not affected.
 - 第一个空间的名字可能是英文的（“My notes”），中文系统也一样，要等下一个 Core 版本。
   The first space may be named in English until the next Core release.
 - 网页端仍会显示管理入口（设计 §6.5 要求在应用里隐藏，需要 Core 改）。The web app

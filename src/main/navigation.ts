@@ -26,3 +26,16 @@ export function enginePath(path: string, origin: string): string | null {
   const url = new URL(path, origin)
   return url.origin === origin ? url.href : null
 }
+
+// fileName is the name of the space's file an address shows (an attachment
+// opened in a window), or null when it shows anything else.
+export function fileName(url: string, origin: string | null): string | null {
+  if (origin === null || !url.startsWith(`${origin}/`)) return null
+  const name = /^\/api\/spaces\/[^/]+\/files\/(?:.*\/)?([^/]+)$/.exec(new URL(url).pathname)?.[1]
+  if (name === undefined) return null
+  try {
+    return decodeURIComponent(name)
+  } catch {
+    return name
+  }
+}
