@@ -1,0 +1,86 @@
+// What core.json and git.json pin, and what of each archive is shipped. No
+// file name or version of Core is written anywhere else.
+import { readFileSync } from 'node:fs'
+
+export interface CorePin {
+  core: string
+  release: string
+  sha256: Record<string, string>
+}
+
+export interface GitPin {
+  dugiteNative: string
+  git: string
+  release: string
+  source: string[]
+  files: Record<string, { name: string; sha256: string }>
+}
+
+export interface Target {
+  os: 'mac' | 'win' | 'linux'
+  arch: 'x64' | 'arm64'
+  // The names Go gives them, used in the archives.
+  goos: 'darwin' | 'windows' | 'linux'
+  goarch: 'amd64' | 'arm64'
+}
+
+export interface Asset {
+  name: string
+  url: string
+  sha256: string
+}
+
+export function parseTarget(os: string, arch: string): Target {
+  if ((os !== 'mac' && os !== 'win' && os !== 'linux') || (arch !== 'x64' && arch !== 'arm64'))
+    throw new Error(`unknown target ${os}-${arch}; use --os mac|win|linux --arch x64|arm64`)
+  return { os, arch, goos: os === 'mac' ? 'darwin' : os === 'win' ? 'windows' : 'linux', goarch: arch === 'x64' ? 'amd64' : 'arm64' }
+}
+
+export function readPins(): { core: CorePin; git: GitPin } {
+  const read = (file: string) => JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'))
+  return { core: read('core.json'), git: read('git.json') }
+}
+
+function downloadBase(release: string): string {
+  if (!release.includes('/releases/tag/')) throw new Error(`${release}: not a release address`)
+  return release.replace('/releases/tag/', '/releases/download/')
+}
+
+export function engineAsset(core: CorePin, t: Target): Asset {
+  const name = `petalbook-engine-${core.core}-${t.goos}-${t.goarch}.tar.gz`
+  const sha256 = core.sha256[name]
+  if (!sha256) throw new Error(`core.json has no SHA-256 for ${name}`)
+  return { name, sha256, url: `${downloadBase(core.release)}/${name}` }
+}
+
+// Linux uses the system's git, so there is none to fetch.
+export function gitAsset(git: GitPin, t: Target): Asset | null {
+  if (t.os === 'linux') return null
+  const file = git.files[`${t.goos}-${t.goarch}`]
+  if (!file) throw new Error(`git.json has no build for ${t.goos}-${t.goarch}`)
+  return { ...file, url: `${downloadBase(git.release)}/${file.name}` }
+}
+
+export function keepEngine(name: string): string | null {
+  const rest = name.replace(/^\.\//, '').split('/').slice(1).join('/')
+  return rest === '' ? null : rest
+}
+
+const macGit = new Set(['libexec/git-core/git', 'libexec/git-core/git-remote-http', 'libexec/git-core/git-remote-https'])
+
+// On Windows the whole tree stays but for Git Credential Manager and its
+// libraries (the engine clears credential helpers), git-lfs and scalar.
+const windowsDropped = [
+  /(^|\/)git-credential-manager/i,
+  /(^|\/)git-credential-helper-selector/i,
+  /(^|\/)git-lfs/i,
+  /(^|\/)scalar\.exe$/i,
+  /\/bin\/(Atlassian\.|Avalonia|Microsoft\.|System\.|MicroCom\.|gcmcore|GitHub\.dll|GitLab\.dll|HarfBuzzSharp|libHarfBuzzSharp|SkiaSharp|libSkiaSharp|av_libglesv2|msalruntime)/i,
+]
+
+export function keepGit(name: string, t: Target): string | null {
+  const path = name.replace(/^\.\//, '')
+  if (path === '' || path.endsWith('/')) return null
+  if (t.os === 'mac') return macGit.has(path) ? path : null
+  return windowsDropped.some((r) => r.test(path)) ? null : path
+}

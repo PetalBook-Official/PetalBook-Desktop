@@ -1,0 +1,30 @@
+// Fetches the pinned engine and git for one target into vendor-bin/<os>-<arch>.
+//   node scripts/fetch.ts [--os mac|win|linux] [--arch x64|arm64]
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { download, unpack } from './archive.ts'
+import { engineAsset, gitAsset, keepEngine, keepGit, parseTarget, readPins } from './pins.ts'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const { values } = parseArgs({
+  options: {
+    os: { type: 'string', default: process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux' },
+    arch: { type: 'string', default: process.arch },
+  },
+})
+const target = parseTarget(values.os, values.arch)
+const { core, git } = readPins()
+const out = join(root, 'vendor-bin', `${target.os}-${target.arch}`)
+const cache = join(root, '.cache')
+
+const engine = engineAsset(core, target)
+const engineData = await download(engine.url, engine.sha256, cache)
+const gitPin = gitAsset(git, target)
+const gitData = gitPin && (await download(gitPin.url, gitPin.sha256, cache))
+
+rmSync(out, { recursive: true, force: true })
+unpack(engineData, engine.sha256, join(out, 'engine'), keepEngine)
+if (gitPin && gitData) unpack(gitData, gitPin.sha256, join(out, 'git'), (n) => keepGit(n, target))
+console.log(`${out}: ${engine.name}${gitPin ? `, ${gitPin.name}` : ''}`)

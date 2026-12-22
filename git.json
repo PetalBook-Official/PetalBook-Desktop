@@ -1,0 +1,28 @@
+{
+  "dugiteNative": "v2.56.1-1",
+  "git": "2.56.1",
+  "release": "https://github.com/desktop/dugite-native/releases/tag/v2.56.1-1",
+  "source": [
+    "https://github.com/desktop/dugite-native/tree/v2.56.1-1",
+    "https://github.com/git/git/tree/v2.56.1",
+    "https://github.com/git-for-windows/git/tree/v2.56.1.windows.1"
+  ],
+  "files": {
+    "darwin-arm64": {
+      "name": "dugite-native-v2.56.1-43cd244-macOS-arm64.tar.gz",
+      "sha256": "50d3cc0c2370304a137f52083912607b458fd05b2e1fed323379a8d264b5582a"
+    },
+    "darwin-amd64": {
+      "name": "dugite-native-v2.56.1-43cd244-macOS-x64.tar.gz",
+      "sha256": "4522e2bdcc52c8f205f5fe561d337a24fa0a16d190ac47eb85fcc09a5fdb9da4"
+    },
+    "windows-amd64": {
+      "name": "dugite-native-v2.56.1-43cd244-windows-x64.tar.gz",
+      "sha256": "1f5d4b9bea63233fdf76edd66b5b9555da12e5ca6769fc5bed2937a7d9bd4725"
+    },
+    "windows-arm64": {
+      "name": "dugite-native-v2.56.1-43cd244-windows-arm64.tar.gz",
+      "sha256": "81ca7b488dd09fa1a6d034130ed567f9ab59f3bfbf3006a0f383f43d37641a09"
+    }
+  }
+}
