@@ -10,7 +10,7 @@ function host() {
   const done: unknown[][] = []
   const h: BridgeHost = {
     origin: () => origin,
-    info: () => ({ app: '0.1.0', engine: 'v0.2.0', bridge: 1, os: 'linux', channel: 'stable' }),
+    info: () => ({ app: '0.1.0', engine: 'v0.0.0-test', bridge: 1, os: 'linux', channel: 'stable' }),
     openExternal: async (url) => void done.push(['external', url]),
     openWindow: (url) => void done.push(['window', url]),
     setTitle: (title) => void done.push(['title', title]),
