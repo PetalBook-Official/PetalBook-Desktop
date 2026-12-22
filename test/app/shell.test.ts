@@ -159,6 +159,43 @@ test('a failed download is told without holding up the app', async () => {
   assert.deepEqual(told.calls, ['The download did not finish: big.bin'])
 })
 
+test('only a download that takes a while shows its progress on the icon', async () => {
+  // On macOS drawing on the Dock icon waits for a service of the system, and the
+  // whole app with it; a small file must not depend on that.
+  const calls = await run.electron.evaluate(async ({ BrowserWindow, session }) => {
+    const window = BrowserWindow.getAllWindows()[0]!
+    const calls: string[] = []
+    const before = window.setProgressBar
+    let now = 'short'
+    window.setProgressBar = (value: number) => void calls.push(`${now} ${value}`)
+    const start = () => {
+      const handlers: Record<string, (event: unknown, state: string) => void> = {}
+      const item = {
+        getFilename: () => 'a.bin',
+        getTotalBytes: () => 100,
+        getReceivedBytes: () => 50,
+        setSaveDialogOptions: () => {},
+        on: (name: string, handler: (event: unknown, state: string) => void) => (handlers[name] = handler),
+        once: (name: string, handler: (event: unknown, state: string) => void) => (handlers[name] = handler),
+      }
+      session.fromPartition('persist:local').emit('will-download', {}, item, window.webContents)
+      return handlers
+    }
+    const short = start()
+    short['updated']!({}, 'progressing')
+    short['done']!({}, 'completed')
+    now = 'long'
+    const long = start()
+    long['updated']!({}, 'progressing')
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    long['updated']!({}, 'progressing')
+    long['done']!({}, 'completed')
+    window.setProgressBar = before
+    return calls
+  })
+  assert.deepEqual(calls, ['long 0.5', 'long -1'])
+})
+
 test('a download opened in a new window leaves no empty window behind', async () => {
   const target = join(app.dir, 'again.bin')
   await run.electron.evaluate(({ session }, target) => {

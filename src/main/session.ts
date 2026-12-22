@@ -49,12 +49,18 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
     // the download ends, and the progress is on another.
     const blank = contents.getURL() === ''
     const window = blank ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
+    // Only for a download that takes a while: on macOS each change waits for the
+    // system's icon service, and the whole app with it.
+    const started = Date.now()
+    let shown = false
     item.on('updated', () => {
+      if (Date.now() - started < 1_000 || !window || window.isDestroyed()) return
       const total = item.getTotalBytes()
-      if (window && !window.isDestroyed()) window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
+      window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
+      shown = true
     })
     item.once('done', (_done, state) => {
-      if (window && !window.isDestroyed()) window.setProgressBar(-1)
+      if (shown && window && !window.isDestroyed()) window.setProgressBar(-1)
       if (blank) opener?.destroy()
       if (state !== 'interrupted') return
       // Not showErrorBox: it stops this process, and the pages with it, until
