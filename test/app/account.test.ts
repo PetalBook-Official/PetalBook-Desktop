@@ -163,14 +163,15 @@ async function devApp(dir: string, origin: string): Promise<string> {
   return app
 }
 
-async function launch(dir: string, app: string, started: ChildProcess[]): Promise<Run> {
+// first: a file that runs in the main process before the app's own code.
+async function launch(dir: string, app: string, started: ChildProcess[], first?: string): Promise<Run> {
   const home = join(dir, 'home')
   mkdirSync(home, { recursive: true })
   const electron = await _electron.launch({
     executablePath: electronPath,
     chromiumSandbox: true,
     cwd: app,
-    args: ['.', ...args(join(dir, 'data'))],
+    args: [...(first ? ['-r', first] : []), '.', ...args(join(dir, 'data'))],
     env: {
       ...(process.env as Record<string, string>),
       ...(process.platform === 'linux'
@@ -385,10 +386,14 @@ test('what the carrier lets through and what not', async (t) => {
       for (let i = 0; i < 8; i++) answers.push(await post(size))
       assert.deepEqual(answers, answers.map(() => [413, size]))
     }
-    // Too large to be held whole: sent on as it is read, without its size.
+    // Too large to be held whole: sent on as it is read, without its size. Windows
+    // may drop the refusal with the connection (README, known limits); then the
+    // upload has failed, and is never taken for done.
+    const told: unknown[] = process.platform === 'win32' ? [413, 'failed'] : [413]
     const answers: unknown[] = []
     for (let i = 0; i < 4; i++) answers.push((await post(80 << 20))[0])
-    assert.deepEqual(answers, answers.map(() => 413))
+    t.diagnostic(`over 32 MiB: ${answers.join(', ')}`)
+    assert.deepEqual(answers.filter((answer) => !told.includes(answer)), [])
   })
 
   await t.test('pictures draw: the server’s, and another address’s without cookies', async () => {
@@ -527,6 +532,18 @@ test('unsent text of the server’s window is put on disk, also as the session e
   })
   assert.ok(held >= 10, `written ${held} times while the end was held up`)
   await run.exited
+})
+
+// As a client of the debugger can leave it (main.ts).
+test('the server’s window loads with no `performance` in the main process', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const first = join(own.dir, 'first.cjs')
+  writeFileSync(first, `Object.defineProperty(globalThis, 'performance', { configurable: true, enumerable: true, writable: true, value: undefined })`)
+  const run = await launch(own.dir, folder, started, first)
+  assert.equal(await run.page.title(), 'Stand-in')
+  await signIn(run.page)
+  await quit(run)
 })
 
 test('a certificate the system does not trust is not passed over', async (t) => {

@@ -331,10 +331,11 @@ async function run(): Promise<void> {
     quit: () => void quit({ ask: true }),
   })
 
-  // From the menu and from Restart: once at a time.
+  // From the menu and from Restart: once at a time. Also with the engine running
+  // already, as a later step may be what failed.
   let opening: Promise<void> | undefined
   function openLocal(): Promise<void> {
-    return (opening ??= (engine.ready ? showPlace() : start()).finally(() => (opening = undefined)))
+    return (opening ??= start().finally(() => (opening = undefined)))
   }
 
   // Starts the engine and shows the place; a failure shows the crash view.
