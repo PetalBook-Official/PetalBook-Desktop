@@ -5,10 +5,9 @@ import type { Ready } from './engine.ts'
 
 export const originOf = (ready: Ready): string => `http://${ready.address}`
 
-// Asked for with node:http and not with fetch, which in Electron's main process
-// has failed to load ("reading 'markResourceTiming'") with the engine ready. An
-// agent of its own takes no proxy from the environment, and no redirect is
-// followed: the secret goes to the engine's address alone.
+// Asked for with node:http and not with fetch: an agent of its own takes no
+// proxy from the environment, and no redirect is followed, so the secret goes to
+// the engine's address alone.
 function post(url: string, secret: string, signal: AbortSignal): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = request(url, { method: 'POST', agent: false, signal, headers: { authorization: `Bearer ${secret}` } }, (res) => {

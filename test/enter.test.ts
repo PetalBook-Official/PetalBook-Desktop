@@ -28,8 +28,7 @@ test('a ticket is asked for with the secret and put into the address to enter at
   )
 })
 
-// In Electron's main process Node's own fetch has thrown this, and the start
-// failed with the engine ready.
+// What Node's own fetch throws where `performance` is missing (main.ts).
 test("asking for a ticket does not depend on Node's fetch", async (t) => {
   const { address } = await engine(t)
   t.mock.method(globalThis, 'fetch', async () => {

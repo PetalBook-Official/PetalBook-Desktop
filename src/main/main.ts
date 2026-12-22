@@ -5,6 +5,7 @@ import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
 import { accountPlace } from './account.ts'
@@ -25,6 +26,11 @@ import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import { type Place, Windows } from './windows.ts'
+
+// Node makes the global one when it is first read. A client of the debugger that
+// reads it while Node loads it, as Playwright does, leaves it undefined for good,
+// and then fetch, Response and Headers do not load.
+Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
 const smokeTest = app.commandLine.hasSwitch('smoke-test')
@@ -407,7 +413,7 @@ async function run(): Promise<void> {
   function showAccount(server: Place): void {
     const [window] = windows.list('account')
     if (window) windows.focus(window)
-    else void windows.show(`${server.origin()}/`, windows.open(server))
+    else void windows.show(`${server.origin()}/`, windows.open(`${server.origin()}/`, server))
   }
   // The engine starts when this computer's pages are first asked for.
   function showLocalPages(): void {
@@ -441,7 +447,7 @@ async function run(): Promise<void> {
           origin: () => place.origin(),
           placeKind: () => 'account',
           placeName: () => s.yourAccount,
-          openWindow: (url) => void windows.show(url, windows.open(place)),
+          openWindow: (url) => void windows.show(url, windows.open(url, place)),
         }
       : {}
   // The windows whose menu is open.

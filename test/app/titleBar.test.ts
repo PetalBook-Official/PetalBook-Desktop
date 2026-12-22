@@ -174,6 +174,24 @@ test('a second window has a row of its own', async () => {
   await second.close()
 })
 
+// The file is the whole document, so nothing in it could draw a row.
+test('a text file opened in a window keeps the system’s frame', async () => {
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(async () => {
+    const space = location.pathname.split('/')[2]
+    const made = await (await fetch(`/api/spaces/${space}/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"meta":{"title":"Text"}}' })).json()
+    const asset = await (
+      await fetch(`/api/spaces/${space}/pages/${made.meta.id}/assets?name=words.txt`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'some words' })
+    ).json()
+    window.open(`/api/spaces/${space}/files${asset.path}`, '_blank', 'noopener')
+  })
+  const file = await opened
+  await until(async () => (await file.locator('body').innerText()) === 'some words', 'the text')
+  // The least width is that of a window with a frame, too.
+  assert.deepEqual((await smallest(run)).sort(), [360, 600])
+  await file.close()
+})
+
 test('with the pinned engine the window has the frame core.json says', async () => {
   const other = trial()
   try {

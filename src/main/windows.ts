@@ -153,7 +153,7 @@ export class Windows {
   }
 
   // A window that cannot load stays as it is; a download is not a page.
-  show(url: string, window = this.open()): Promise<void> {
+  show(url: string, window = this.open(url)): Promise<void> {
     return window.loadURL(url).catch(() => {})
   }
 
@@ -164,13 +164,15 @@ export class Windows {
     window.focus()
   }
 
-  open(place = this.host.place): BrowserWindow {
+  // url: what it is made for. A file is a bare document, which draws no title row,
+  // so its window keeps the system's frame.
+  open(url = '', place = this.host.place): BrowserWindow {
     const isMain = !this.main
     const spot = isMain
       ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
       : { width: 900, height: 700, maximized: false }
     const { maximized, ...bounds } = spot
-    const { integrated } = this.host
+    const integrated = this.host.integrated && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
       // It may have been saved narrower, with the system's frame.
@@ -317,7 +319,7 @@ export class Windows {
       // An answer of a server's API is a file, never a page (carrier.ts): it
       // is downloaded here, and no window is made that would stay empty.
       if (place?.id === 'account' && isApi(url)) contents.downloadURL(url)
-      else setImmediate(() => void this.show(url, this.open(place)))
+      else setImmediate(() => void this.show(url, this.open(url, place)))
       return { action: 'deny' }
     })
     contents.on('context-menu', (_event, params) => {

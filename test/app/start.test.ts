@@ -9,7 +9,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { _electron } from 'playwright-core'
-import { appRoot, args, editorText, enginePids, newPage, placePage, port, quit, skipWelcome, trial, type, until } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, newPage, placePage, port, quit, type Run, skipWelcome, trial, type, until } from './helpers.ts'
 
 const engine = join(
   appRoot,
@@ -71,6 +71,105 @@ test('an engine that cannot start: the crash view, a report without data paths, 
   await view.locator('#restart').click().catch(() => {})
   await placePage(electron)
   await electron.close()
+})
+
+// The stopped view as it stands, or null when there is none.
+const stoppedView = async (run: Pick<Run, 'electron'>) => {
+  const view = run.electron.windows().find((w) => w.url().endsWith('crash.html'))
+  if (!view) return null
+  const [title, button] = await Promise.all([view.locator('#title').innerText(), view.locator('#restart').innerText()]).catch(() => ['', ''])
+  return { view, title, button }
+}
+
+// A file that runs before the app's own code, in its main process.
+function first(dir: string, code: string): string {
+  const file = join(dir, 'first.cjs')
+  writeFileSync(file, code)
+  return file
+}
+
+test('Restart with the engine running: a step after it that failed is tried again, each time', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  // The way in fails twice.
+  await run.electron.evaluate(({ session }) => {
+    const pages = session.fromPartition('persist:local')
+    const fetch = pages.fetch.bind(pages)
+    let left = 2
+    pages.fetch = (...given) => (left-- > 0 ? Promise.reject(new Error('no way in')) : fetch(...given))
+  })
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGKILL')
+  await until(async () => (await stoppedView(run))?.title === 'The local engine stopped', 'the stopped view')
+  for (const time of ['first', 'second']) {
+    await (await stoppedView(run))!.view.locator('#restart').click().catch(() => {})
+    await until(async () => {
+      const now = await stoppedView(run)
+      return now?.title === 'The local engine could not start' && now.button === 'Restart'
+    }, `the ${time} failure told`)
+    assert.equal((await enginePids(run.electron)).length, 1)
+  }
+  await (await stoppedView(run))!.view.locator('#restart').click().catch(() => {})
+  await until(async () => (await stoppedView(run)) === null, 'the view gone')
+  assert.deepEqual(await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isEnabled())), [true])
+  await until(async () => (await run.page.evaluate(async () => (await fetch('/api/spaces')).status).catch(() => 0)) === 200, 'the page let in again')
+  await quit(run)
+})
+
+test('a first start that fails after the engine is ready: Restart opens the page and the view goes', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const code = first(
+    app.dir,
+    `const http = require('node:http')
+     const { request } = http
+     let left = 1
+     http.request = (url, ...rest) => {
+       if (left > 0 && String(url).endsWith('/app/ticket')) { left--; throw new Error('no ticket') }
+       return request(url, ...rest)
+     }`,
+  )
+  const electron = await _electron.launch({
+    executablePath: createRequire(import.meta.url)('electron') as string,
+    cwd: appRoot,
+    chromiumSandbox: true,
+    args: ['-r', code, '.', ...args(app.data)],
+  })
+  const child = electron.process()
+  t.after(() => child.kill('SIGKILL'))
+  await until(async () => (await stoppedView({ electron }))?.title === 'The local engine could not start', 'the failure told', 60_000)
+  await (await stoppedView({ electron }))!.view.locator('#restart').click().catch(() => {})
+  await placePage(electron)
+  await until(async () => (await stoppedView({ electron })) === null, 'the view gone')
+  await electron.close()
+})
+
+// Reading `performance` while Node loads it, which a debugger's client can do at
+// any moment, leaves it undefined for good; then nothing of fetch loads.
+test('the app starts, restarts and moves its storage with no `performance` in the main process', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const code = first(app.dir, `Object.defineProperty(globalThis, 'performance', { configurable: true, enumerable: true, writable: true, value: undefined })`)
+  const run = await app.launch({}, [], code)
+  await skipWelcome(run.page)
+  await run.page.evaluate(() => localStorage.setItem('pb.trial', 'kept'))
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGKILL')
+  await until(async () => (await stoppedView(run))?.title === 'The local engine stopped', 'the stopped view')
+  // Another program takes the port, so the page moves to a new one.
+  const old = port(app.data)
+  const other = createHttpServer((_req, res) => res.end())
+  await new Promise<void>((resolve) => other.listen(old, '127.0.0.1', resolve))
+  t.after(() => (other.closeAllConnections(), other.close()))
+  await (await stoppedView(run))!.view.locator('#restart').click().catch(() => {})
+  await until(async () => (await stoppedView(run))?.button !== 'Restarting…', 'an answer to Restart', 30_000)
+  await until(() => port(app.data) !== old && run.page.url().includes(`:${port(app.data)}/`), 'the page at the new port', 30_000)
+  await until(async () => (await stoppedView(run)) === null, 'the view gone')
+  assert.equal(await run.page.evaluate(() => localStorage.getItem('pb.trial')), 'kept')
+  assert.equal(JSON.parse(readFileSync(join(app.data, 'app.json'), 'utf8')).previousPorts, undefined)
+  await quit(run)
 })
 
 test('what the page kept under the old port is there under the new one', async (t) => {
