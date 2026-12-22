@@ -366,8 +366,11 @@ async function run(): Promise<void> {
     placeName: () => s.thisComputer,
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
+    mayPopupMenu: () => false,
     popupMenu: async () => {},
   }
+  // The windows whose menu is open.
+  const menuOpen = new WeakSet<BrowserWindow>()
   // What a call can do to the window it came from.
   const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
@@ -377,12 +380,18 @@ async function run(): Promise<void> {
       const [width = 0, height = 0] = window.getContentSize()
       return { width: width / zoom, height: height / zoom }
     },
+    mayPopupMenu: () => window.isFocused() && !menuOpen.has(window),
     popupMenu: ({ x, y }) =>
       new Promise((resolve) => {
-        const zoom = window.webContents.getZoomFactor()
         const menu = Menu.getApplicationMenu()
-        if (menu) menu.popup({ window, x: Math.round(x * zoom), y: Math.round(y * zoom), callback: resolve })
-        else resolve()
+        if (!menu) return resolve()
+        const zoom = window.webContents.getZoomFactor()
+        menuOpen.add(window)
+        const callback = () => {
+          menuOpen.delete(window)
+          resolve()
+        }
+        menu.popup({ window, x: Math.round(x * zoom), y: Math.round(y * zoom), callback })
       }),
   })
   const calls = callsOf(process.platform, noFrame)

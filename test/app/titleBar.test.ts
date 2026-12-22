@@ -69,13 +69,38 @@ test('the find bar is below the row and follows its height and the zoom', async 
   await until(async () => (await findBar()) === null, 'no find bar')
 })
 
+test('a narrow window gets wider when its page is zoomed in, and may be narrow again after', async () => {
+  const set = (zoom: number) =>
+    run.electron.evaluate(({ BrowserWindow }, zoom) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      if (zoom === 1) window.setSize(600, 600)
+      window.webContents.setZoomFactor(zoom)
+    }, zoom)
+  const width = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize()[0])
+  await set(1)
+  await until(async () => (await width()) === 600, 'the narrow window')
+  await set(2)
+  await call(run.page, 'titlebar.set', bar(55))
+  assert.deepEqual(await smallest(run), [900])
+  await until(async () => (await width()) === 900, 'the wider window')
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(1))
+  await call(run.page, 'titlebar.set', bar(55))
+  assert.deepEqual(await smallest(run), [600])
+  assert.equal(await width(), 900)
+})
+
 test('the menu opens at the point times the zoom, and the call answers when it closes', { skip: mac }, async () => {
   await run.electron.evaluate(({ BrowserWindow, Menu }) => {
-    BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(1.25)
+    const window = BrowserWindow.getAllWindows()[0]!
+    window.webContents.setZoomFactor(1.25)
+    // Whichever window the system has in front, on the test machine too.
+    window.isFocused = () => false
     const menu = Menu.getApplicationMenu()!
     // A real menu waits for a person.
     menu.popup = (options) => void ((globalThis as { popped?: unknown }).popped = options)
   })
+  assert.equal(await call(run.page, 'menu.popup', { x: 12, y: 46 }), 'denied')
+  await run.electron.evaluate(({ BrowserWindow }) => void (BrowserWindow.getAllWindows()[0]!.isFocused = () => true))
   const answer = call(run.page, 'menu.popup', { x: 12, y: 46 })
   const popped = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
@@ -85,11 +110,18 @@ test('the menu opens at the point times the zoom, and the call answers when it c
   await until(async () => (await popped()) !== null, 'the menu')
   assert.deepEqual(await popped(), { x: 15, y: 58, own: true })
   assert.equal(await Promise.race([answer, new Promise((r) => setTimeout(() => r('waits'), 300))]), 'waits')
+  // While it is open there is no second one, which would leave the first call without its answer.
+  assert.equal(await call(run.page, 'menu.popup', { x: 20, y: 46 }), 'denied')
+  assert.deepEqual(await popped(), { x: 15, y: 58, own: true })
   await run.electron.evaluate(({ BrowserWindow }) => {
     ;(globalThis as { popped?: Electron.PopupOptions }).popped!.callback!()
     BrowserWindow.getAllWindows()[0]!.webContents.setZoomFactor(1)
   })
   assert.equal(await answer, 'ok')
+  const again = call(run.page, 'menu.popup', { x: 20, y: 50 })
+  await until(async () => (await popped())?.x === 20, 'the menu again')
+  await run.electron.evaluate(() => (globalThis as { popped?: Electron.PopupOptions }).popped!.callback!())
+  assert.equal(await again, 'ok')
 })
 
 test('app.focus is heard until it is unsubscribed, and only it', async () => {

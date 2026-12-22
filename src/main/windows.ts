@@ -6,7 +6,9 @@ import { closeWindows } from './closing.ts'
 import { classify } from './navigation.ts'
 import { placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
-import { buttonPosition, minWidth, overlay, stripHeight, type TitleBar, usualHeight, windowOptions } from './titleBar.ts'
+import { buttonPosition, minWidth, overlay, stripHeight, type TitleBar, usualHeight, widened, windowOptions } from './titleBar.ts'
+
+const minHeight = 480
 
 export function webPreferences(preload: string): WebPreferences {
   return {
@@ -96,9 +98,20 @@ export class Windows {
     const strip = stripHeight(bar.height, zoom)
     if (process.platform === 'darwin') window.setWindowButtonPosition(buttonPosition(strip))
     else if (!this.headless) window.setTitleBarOverlay(overlay(bar, zoom))
+    this.keepWide(window, zoom)
     if (strip === this.strips.get(window)) return
     this.strips.set(window, strip)
     this.host.titleBarMoved(window)
+  }
+
+  // A zoomed page needs a wider window for its row.
+  private keepWide(window: BrowserWindow, zoom: number): void {
+    const bounds = window.getBounds()
+    const area = screen.getDisplayMatching(bounds).workArea
+    const width = minWidth(true, zoom, area.width)
+    if (width === window.getMinimumSize()[0]) return
+    window.setMinimumSize(width, minHeight)
+    if (bounds.width < width && !window.isMaximized() && !window.isFullScreen()) window.setBounds(widened(bounds, width, area))
   }
 
   // The window a menu command is meant for.
@@ -132,7 +145,7 @@ export class Windows {
       // It may have been saved narrower, with the system's frame.
       width: Math.max(bounds.width, minWidth(integrated)),
       ...windowOptions(process.platform, { integrated, dark: nativeTheme.shouldUseDarkColors, headless: this.headless }),
-      minHeight: 480,
+      minHeight,
       show: false,
       title: 'PetalBook',
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff',

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { readPins } from '../scripts/pins.ts'
-import { findPlace, integrated, minWidth, stripHeight, windowOptions } from '../src/main/titleBar.ts'
+import { findPlace, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
 import { callsOf, events } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
@@ -60,6 +60,22 @@ test('the frame of a window', () => {
 
 test('the height of the controls follows the zoom', () => {
   assert.deepEqual([1, 1.25, 1.5, 0.8].map((zoom) => stripHeight(55, zoom)), [55, 69, 83, 44])
+})
+
+test('a page zoomed in keeps the width its row needs, as far as the screen has it', () => {
+  // At every zoom at least 380 CSS px stay beside controls of 140 px, which keep their size.
+  assert.deepEqual([0.5, 1, 1.25, 1.5, 1.75, 2, 3].map((zoom) => minWidth(true, zoom)), [600, 600, 615, 710, 805, 900, 1280])
+  assert.equal(minWidth(true, 3, 1024), 1024)
+  assert.equal(minWidth(true, 2, 500), 600)
+  assert.equal(minWidth(false, 3), 360)
+})
+
+test('a window made wider stays on its screen', () => {
+  const area = { x: 100, y: 0, width: 1200, height: 800 }
+  assert.deepEqual(widened({ x: 150, y: 20, width: 600, height: 500 }, 900, area), { x: 150, y: 20, width: 900, height: 500 })
+  assert.deepEqual(widened({ x: 700, y: 20, width: 600, height: 500 }, 900, area), { x: 400, y: 20, width: 900, height: 500 })
+  // One that already hangs over the left edge is not moved further out.
+  assert.deepEqual(widened({ x: 40, y: 20, width: 600, height: 500 }, 1200, area), { x: 40, y: 20, width: 1200, height: 500 })
 })
 
 test('the find bar is below the title row and stays in the window', () => {

@@ -21,8 +21,23 @@ export function integrated(core: { titleBar: boolean }, run: { packaged: boolean
   return core.titleBar || (run.trial && !run.packaged)
 }
 
-// The controls and the menu button need room beside the page's own.
-export const minWidth = (integrated: boolean): number => (integrated ? 600 : 360)
+// What the page's row needs free of the controls, in CSS px, and the most the
+// controls take, which does not change with the zoom (apps.md §7.5).
+const freeWidth = 380
+const controlsWidth = 140
+
+// The controls and the menu button need room beside the page's own, more of it
+// when the page is zoomed in, but no more than its screen has.
+export function minWidth(integrated: boolean, zoom = 1, screenWidth = Infinity): number {
+  if (!integrated) return 360
+  return Math.max(600, Math.min(Math.ceil(freeWidth * zoom + controlsWidth), screenWidth))
+}
+
+// A window made wider, moved to the left where it would leave its screen.
+export function widened(bounds: Rectangle, width: number, area: Rectangle): Rectangle {
+  const last = Math.max(area.x, area.x + area.width - width)
+  return { ...bounds, x: Math.min(bounds.x, last), width }
+}
 
 export function windowOptions(
   platform: NodeJS.Platform,

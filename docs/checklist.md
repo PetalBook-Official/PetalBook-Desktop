@@ -55,11 +55,12 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | Light, dark and "Match system"; change it in Settings and in the system while the app is open | | | |
 | Another app in front: the row and the controls are muted; back: they are not | | | |
 | Full screen and back; the menu bar and the controls on macOS come down at the top edge | | | |
-| Maximize, snap to a half, restore; on macOS also tile and Stage Manager | | | |
+| Maximize, snap to a half, restore; on macOS also tile and Stage Manager: each time the bell is beside the controls | | | |
 | The menu button and Alt open the menu; its shortcuts work; macOS has its menu bar and no such button | | | |
+| Linux: the menu has the colors of the desktop's theme, also when the app is set to the other mode | | | |
 | Find in page: the bar is below the row, also after zooming and in a second window | | | |
-| Settings, a dialog and the drawer of a narrow window: their close buttons are not under the controls | | | |
-| The narrowest window (600): no control of the page is under the window's | | | |
+| Settings, a dialog and the drawer of a narrow window: their close buttons are not under the controls, and over a long page the window is dimmed up to its right edge | | | |
+| The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
 | A second window: its own row, colors and controls | | | |
 | The stopped view and the starting view have the system's frame; on macOS the stopped view is a sheet | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |

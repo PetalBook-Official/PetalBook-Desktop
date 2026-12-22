@@ -18,6 +18,7 @@ function host() {
     placeName: () => 'This computer',
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
     pageSize: () => ({ width: 960, height: 640 }),
+    mayPopupMenu: () => true,
     popupMenu: async (at) => void done.push(['menu', at]),
   }
   return { h, done }
@@ -129,6 +130,13 @@ test('the menu opens at a point of the page only', async () => {
     undefined,
   ])
     assert.equal(await code('menu.popup', wrong), 'denied', JSON.stringify(wrong))
+})
+
+test('the menu does not open over another window, nor a second time', async () => {
+  const { h, done } = host()
+  const answer = await handleCall({ ...h, mayPopupMenu: () => false }, good, 'menu.popup', { x: 1, y: 1 })
+  assert.equal(answer.ok ? 'ok' : answer.code, 'denied')
+  assert.deepEqual(done, [])
 })
 
 test('a call the window does not list is unsupported', async () => {

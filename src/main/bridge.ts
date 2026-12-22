@@ -32,9 +32,11 @@ export interface BridgeHost {
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
   placeName(): string
-  // These three are of the calling window; lengths are CSS px of its page.
+  // The rest is of the calling window; lengths are CSS px of its page.
   setTitleBar(bar: TitleBar): void
   pageSize(): { width: number; height: number }
+  // Whether the window is in front and its menu closed.
+  mayPopupMenu(): boolean
   // Resolves when the menu closes.
   popupMenu(at: { x: number; y: number }): Promise<void>
 }
@@ -115,6 +117,9 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     const { x, y } = exactly(payload, ['x', 'y'])
     const page = host.pageSize()
     if (!within(x, page.width) || !within(y, page.height)) throw new Denied('x and y must be a point of the page.')
+    // It would take the mouse and the keys from the window the person is in; and
+    // of two menus at once only the last tells when it closes.
+    if (!host.mayPopupMenu()) throw new Denied('The window is not in front, or its menu is open.')
     await host.popupMenu({ x, y })
   },
 }
