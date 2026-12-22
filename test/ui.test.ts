@@ -211,6 +211,11 @@ test('the installer: words for both languages, and the kept copy of it goes', ()
   for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
   // At the end of installing, and when a copy an older version left is uninstalled.
   assert.equal(script.match(/insertmacro removeInstallerCopy/g)?.length, 2)
+  // That copy and its folder once it is empty, and nothing else of the person's.
+  assert.deepEqual(script.split('\n').map((line) => line.trim()).filter((line) => /delete|rmdir/i.test(line) && !/^(;|LangString)/.test(line)), [
+    'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
+    'RMDir "$LOCALAPPDATA\\petalbook-desktop-updater"',
+  ])
   const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
   assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])
 })

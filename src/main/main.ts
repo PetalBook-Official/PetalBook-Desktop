@@ -153,6 +153,8 @@ async function run(): Promise<void> {
   let engineVersion = ''
   let quitting = false
   let finished = false
+  // The end of the session was held up for unsent text.
+  let held = false
   // The app was started once more while this one was already on its way out.
   let again = false
   // The system is ending the session: nobody is asked, and the waits are short.
@@ -214,11 +216,13 @@ async function run(): Promise<void> {
     // Windows ends the app when this returns; after a forced shutdown, where it
     // does not wait for sessionEnding, that is at once. quit() has asked the
     // page to close, and with it to renew its copy of the text; the page and
-    // the storage go on while this process stands still.
+    // the storage go on while this process stands still. Each window is told, and
+    // the first time serves them all.
     sessionEnded: () => {
-      const unsent = windows.hasUnsent()
+      const hold = !held && windows.hasUnsent()
+      held ||= hold
       void quit({ ask: false })
-      for (let i = 0; unsent && i < 10; i++) {
+      for (let i = 0; hold && i < 10; i++) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
         ses.flushStorageData()
       }

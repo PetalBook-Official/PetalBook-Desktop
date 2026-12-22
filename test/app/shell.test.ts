@@ -138,7 +138,7 @@ test('a file download from the engine is saved where the dialog says', async () 
   assert.equal(await run.electron.evaluate(() => (globalThis as { dialogTitle?: string }).dialogTitle), 'Save As')
 })
 
-test('a text file opened in a window has its name as title, and File > Save File As saves it', async () => {
+test('a text file opened in a window has its name as title, and Save File As saves it from both menus', async () => {
   const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('saveFile')?.enabled)
   assert.equal(await item(), false)
   const opened = run.electron.waitForEvent('window')
@@ -165,6 +165,25 @@ test('a text file opened in a window has its name as title, and File > Save File
   }, target)
   assert.equal(await item(), true)
   await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'some words', 'the saved file')
+  // A right click on a window behind: macOS leaves the focus where it was.
+  const clicked = join(app.dir, 'clicked.txt')
+  const visible = await run.electron.evaluate(({ BrowserWindow, Menu, session }, clicked) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => item.setSavePath(clicked))
+    const window = BrowserWindow.getAllWindows().find((w) => w.getTitle().endsWith('.txt'))!
+    BrowserWindow.getFocusedWindow = () => BrowserWindow.getAllWindows().find((w) => w !== window)!
+    const popup = Menu.prototype.popup
+    let shown: Electron.Menu | undefined
+    Menu.prototype.popup = function () {
+      shown = this
+    }
+    window.webContents.emit('context-menu', {}, { isEditable: false, selectionText: '', dictionarySuggestions: [] })
+    Menu.prototype.popup = popup
+    const save = shown?.items[0]
+    save?.click()
+    return save?.visible
+  }, clicked)
+  assert.equal(visible, true)
+  await until(() => existsSync(clicked) && readFileSync(clicked, 'utf8') === 'some words', 'the file of the clicked window saved', 5_000)
   await run.electron.evaluate(({ BrowserWindow }) => {
     BrowserWindow.getFocusedWindow = () => null
   })

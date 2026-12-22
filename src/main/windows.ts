@@ -89,8 +89,7 @@ export class Windows {
 
   // Asked of the session: the engine serves a file as a sandboxed document,
   // which may not start a download itself.
-  saveFile(): void {
-    const window = this.current()
+  saveFile(window = this.current()): void {
     if (window && this.file(window)) this.host.session.downloadURL(window.webContents.getURL())
   }
 
@@ -233,10 +232,12 @@ export class Windows {
     })
     contents.on('context-menu', (_event, params) => {
       const s = this.host.strings
-      const isFile = this.file(BrowserWindow.fromWebContents(contents) ?? undefined) !== null
+      // The window clicked: on macOS another one may keep the focus.
+      const window = BrowserWindow.fromWebContents(contents) ?? undefined
+      const isFile = this.file(window) !== null
       if (!this.owns(contents) || (!params.isEditable && !params.selectionText && !isFile)) return
       Menu.buildFromTemplate([
-        { label: s.saveFile, visible: isFile, click: () => this.saveFile() },
+        { label: s.saveFile, visible: isFile, click: () => this.saveFile(window) },
         ...params.dictionarySuggestions.map((word) => ({ label: word, click: () => contents.replaceMisspelling(word) })),
         { role: 'cut', label: s.cut, visible: params.isEditable },
         { role: 'copy', label: s.copy },

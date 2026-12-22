@@ -188,6 +188,72 @@ test('everything ends at once in the middle of typing: all but the last seconds 
   await quit(run)
 })
 
+test('text that stays unsent is put on disk once after the last key, not over and over', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  const path = new URL(await newPage(run.page, 'Left alone')).pathname
+  await run.electron.evaluate(({ session }) => {
+    const places = session.fromPartition('persist:local')
+    const flush = places.flushStorageData.bind(places)
+    places.flushStorageData = () => {
+      ;(globalThis as { flushes?: number }).flushes = ((globalThis as { flushes?: number }).flushes ?? 0) + 1
+      flush()
+    }
+  })
+  const flushes = () => run.electron.evaluate(() => (globalThis as { flushes?: number }).flushes ?? 0)
+  const [pid] = await enginePids(run.electron)
+  assert.ok(pid)
+  process.kill(pid, 'SIGKILL')
+  let before = 0
+  for (const words of [' Nobody sends this.', ' Nor these last words.']) {
+    await type(run.page, words)
+    await until(async () => (await flushes()) > before, `written after "${words}"`)
+    // The page is asked every two seconds; the last key may be told of only then.
+    await run.page.waitForTimeout(2_500)
+    before = await flushes()
+    await run.page.waitForTimeout(5_000)
+    assert.equal(await flushes(), before, 'written again with nobody typing')
+  }
+  if (process.platform !== 'linux') return
+  // That one time was enough.
+  const all = tree(run.electron.process().pid!)
+  for (const pid of all) process.kill(pid, 'SIGSTOP')
+  for (const pid of all) process.kill(pid, 'SIGKILL')
+  await run.exited
+  run = await app.launch()
+  await run.page.goto(new URL(path, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('Nor these last words.'), 'the typed text')
+  await quit(run)
+})
+
+test('the session ends with several windows open: the app holds it up once, not once for each', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await newPage(run.page, 'Many windows')
+  for (let i = 0; i < 2; i++) {
+    const opened = run.electron.waitForEvent('window')
+    await run.page.evaluate(() => void window.open('/', '_blank', 'noopener'))
+    await (await opened).waitForSelector('h1')
+  }
+  await type(run.page, ' Typed just before.')
+  await run.page.waitForTimeout(100)
+  const held = await run.electron.evaluate(({ BrowserWindow }) => {
+    const windows = BrowserWindow.getAllWindows()
+    const start = Date.now()
+    for (const window of windows) window.emit('session-end', { reasons: ['critical'] })
+    return { windows: windows.length, ms: Date.now() - start }
+  })
+  t.diagnostic(`held up for ${held.ms} ms`)
+  assert.equal(held.windows, 3)
+  assert.ok(held.ms >= 900 && held.ms < 2_000, `${held.ms} ms`)
+  await run.exited
+})
+
 test('quit anyway with no engine: the text is offered at the next start, as the question says', async (t) => {
   const app = trial()
   t.after(app.clean)
