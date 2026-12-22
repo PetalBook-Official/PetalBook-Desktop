@@ -244,13 +244,16 @@ test('the session ends with several windows open: the app holds it up once, not 
   await run.page.waitForTimeout(100)
   const held = await run.electron.evaluate(({ BrowserWindow }) => {
     const windows = BrowserWindow.getAllWindows()
-    const start = Date.now()
-    for (const window of windows) window.emit('session-end', { reasons: ['critical'] })
-    return { windows: windows.length, ms: Date.now() - start }
+    return windows.map((window) => {
+      const start = Date.now()
+      window.emit('session-end', { reasons: ['critical'] })
+      return Date.now() - start
+    })
   })
-  t.diagnostic(`held up for ${held.ms} ms`)
-  assert.equal(held.windows, 3)
-  assert.ok(held.ms >= 900 && held.ms < 2_000, `${held.ms} ms`)
+  t.diagnostic(`held up for ${held.join(', ')} ms`)
+  assert.equal(held.length, 3)
+  // The first takes more than its second on a slow machine.
+  assert.ok(held[0]! >= 900 && held[1]! + held[2]! < 900, `${held.join(', ')} ms`)
   await run.exited
 })
 

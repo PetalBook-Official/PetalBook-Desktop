@@ -84,7 +84,11 @@ export class Windows {
 
   // The name of the file a window shows, or null when it shows a page.
   file(window: BrowserWindow | undefined): string | null {
-    return window && !window.isDestroyed() ? fileName(window.webContents.getURL(), this.host.origin()) : null
+    if (!window || window.isDestroyed()) return null
+    // Windows closes the stopped view while the window under it is on its way
+    // out: not destroyed yet, but with no contents any more.
+    const contents = window.webContents as WebContents | null
+    return contents ? fileName(contents.getURL(), this.host.origin()) : null
   }
 
   // Asked of the session: the engine serves a file as a sandboxed document,
