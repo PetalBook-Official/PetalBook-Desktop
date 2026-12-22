@@ -117,6 +117,47 @@ For trials, `--data-root=/absolute/path` uses another data directory.
 上面的检查。Change `core.json` only (the version and each artefact's SHA-256),
 then run the checks above.
 
+## 开发版（连接服务器） / The development app (with a server)
+
+“PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
+数据来自服务器），用户名和密码登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
+PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
+server (the interface from this computer, the data from the server), signed in
+by username and password; this computer's pages stay in the File menu. The
+ordinary build has none of this.
+
+在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器：
+On a Mac, after `npm ci`, one command with your server's address:
+
+```sh
+PETALBOOK_DEV_SERVER=http://petalbook.example:8090 npm run start:dev
+```
+
+要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
+结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
+该文件不提交）。地址会编进构建里，不要把这样的包发给别人。只有开发版允许 http；这样连接时
+通行密钥不可用，复制按钮也可能无效。目前只能用用户名和密码登录。
+For a package with its own name and icon, `npm run package:dev -- --mac --arm64`
+(`--x64` on Intel) writes to `out/dev/`. The address may also be written to
+`build/dev-server.json` (as `build/dev-server.example.json` shows; it is never
+committed). It is compiled into the build, so do not pass such a package on.
+Only a development build may use http; over it passkeys are missing and copy
+buttons may not work. Username and password are the only way to sign in yet.
+
+开发版的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
+服务器恢复后用“显示 > 重新载入”。服务器关闭时，页面会说明无法连接并提供重试。上传的进度不显示；
+超过 32 MiB 的文件要等服务器读到它的上限才会被拒绝，提示里也没有文件大小；在 Windows 上，这样的拒绝
+可能随连接一起丢失，页面只会说明上传失败。网页端会在上传前按服务器的上限检查附件，所以平时不会遇到。
+Known limits of the development app: when a server takes the connection but
+never answers (a stuck server or proxy, for example), the window stays empty
+and says nothing; use View > Reload once the server is back. With the server
+down, the page says that it cannot be reached and offers Retry. Uploads show no
+progress. A file over 32 MiB is refused only once the server has read up to its
+limit, and the message then lacks the file's size. On Windows that refusal can be
+lost with the connection, and the page then says only that the upload failed. The
+web app checks an attachment against the server's limit before it sends it, so
+this is rarely met.
+
 ## 已知限制 / Known limits
 
 - `core.json` 固定的 Core 版本还不认识外壳（网页端不读 `window.petalbookShell`）：刚打完字就退出

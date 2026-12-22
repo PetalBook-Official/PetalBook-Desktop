@@ -28,15 +28,9 @@ export interface Place {
   running: boolean
 }
 
-export function configureSession(ses: Session, place: () => Place, s: Strings): { idle(limit: number): Promise<void> } {
-  const origin = () => (place().running ? place().origin : null)
-  const ours = (url: string | undefined) => {
-    try {
-      return url !== undefined && new URL(url).origin === origin()
-    } catch {
-      return false
-    }
-  }
+// What every place's session has: permissions denied but for copying, and
+// downloads through the save dialog.
+export function configurePlace(ses: Session, ours: (url: string | undefined) => boolean, s: Strings): void {
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => callback(permission === allowed && ours(details.requestingUrl)))
   ses.setPermissionCheckHandler((_contents, permission, requesting) => permission === allowed && ours(requesting))
   ses.setDevicePermissionHandler(() => false)
@@ -80,6 +74,18 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
     })
     item.once('done', (_done, state) => end(state === 'interrupted'))
   })
+}
+
+export function configureSession(ses: Session, place: () => Place, s: Strings): { idle(limit: number): Promise<void> } {
+  const origin = () => (place().running ? place().origin : null)
+  const ours = (url: string | undefined) => {
+    try {
+      return url !== undefined && new URL(url).origin === origin()
+    } catch {
+      return false
+    }
+  }
+  configurePlace(ses, ours, s)
 
   // The origins this place had since the app started. With no engine behind one
   // of them, whatever program takes its port next must not get the page's text.

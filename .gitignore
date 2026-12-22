@@ -4,3 +4,5 @@ out/
 # The engine and git builds the build fetches (see core.json and git.json).
 vendor-bin/
 .cache/
+# The server of a development build (see build/dev-server.example.json).
+build/dev-server.json

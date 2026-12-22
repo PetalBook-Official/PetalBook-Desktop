@@ -1,6 +1,6 @@
 // window.petalbookShell (apps.md §7.1), and nothing else of Electron.
 import { contextBridge, ipcRenderer } from 'electron'
-import { type Answer, bridgeVersion, callsOf, channel, eventChannel, events, integratedArgument, unsentChannel } from '../shared/bridge.ts'
+import { accountArgument, type Answer, bridgeVersion, callsOf, channel, eventChannel, events, integratedArgument, unsentChannel } from '../shared/bridge.ts'
 
 async function call(name: string, payload?: unknown): Promise<unknown> {
   let answer: Answer
@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld('petalbookShell', {
   bridge: bridgeVersion,
   platform: 'desktop',
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
-  place: 'local',
+  place: process.argv.includes(accountArgument) ? 'account' : 'local',
   calls: callsOf(process.platform, process.argv.includes(integratedArgument)),
   events: [...events],
   call,

@@ -88,3 +88,18 @@ busy machine:
 | Memory with the home page open (PSS, all processes) | about 300 MiB, of it the engine 27 MiB |
 | Quit just after typing | about 1.8 s |
 | Engine gone after the app is killed | under 60 ms |
+
+## The development app (PetalBook Dev)
+
+Built as the README says, against a test server.
+
+- Sign in by username and password, edit a page, quit at once, start again:
+  still signed in, the text is there.
+- File > Pages on This Computer opens the local pages; File > Your Account comes
+  back. Quitting with both open ends the app and the engine.
+- With the server unreachable, the app starts and quits normally.
+- With a local engine that cannot start (rename `petalbook-engine`), File >
+  Pages on This Computer opens a small window that says so; the account window
+  can be used meanwhile, and closing the small one does not quit the app.
+- A file over the server's size limit: the page says that it is too large.
+- An attachment opened from a page is downloaded; a picture in a page is shown.

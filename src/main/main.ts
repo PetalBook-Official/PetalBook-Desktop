@@ -8,6 +8,8 @@ import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
+import { accountPlace } from './account.ts'
+import { isApi } from './carrierRules.ts'
 import { bridgeVersion, callsOf, channel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { CrashView } from './crashView.ts'
@@ -23,7 +25,7 @@ import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
-import { Windows } from './windows.ts'
+import { type Place, Windows } from './windows.ts'
 
 // Node makes the global one when it is first read. A client of the debugger that
 // reads it while Node loads it, as Playwright does, leaves it undefined for good,
@@ -43,6 +45,7 @@ try {
     home: app.getPath('home'),
     env: process.env,
     override: app.commandLine.getSwitchValue('data-root'),
+    ...(__DEV_SERVER__ ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
   })
   // Chromium's profile is kept apart from the person's pages; it also holds the
   // single-instance lock, so it is set before that is asked for.
@@ -56,7 +59,7 @@ try {
   app.setPath('userData', profile)
   app.on('quit', () => rmSync(profile, { recursive: true, force: true }))
 }
-if (process.platform === 'win32') app.setAppUserModelId('app.petalbook.desktop')
+if (process.platform === 'win32') app.setAppUserModelId(__DEV_SERVER__ ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
 noDictionaryDownloads()
 
 const lang = pickLanguage(app.getPreferredSystemLanguages())
@@ -152,11 +155,15 @@ async function run(): Promise<void> {
     onCrash: (reason) => {
       lastReason = reason
       void typing.paused().then(() => {
-        if (!quitting && engine.state === 'crashed') crashView.show('crashed')
+        if (!quitting && engine.state === 'crashed' && localShown()) crashView.show('crashed')
       })
     },
   })
   const typing = new Typing()
+
+  // Without a server's place there is only this computer's, and its views
+  // are shown whatever windows there are.
+  const localShown = () => !account || windows.list('local').length > 0
 
   let lastReason = ''
   let engineVersion = ''
@@ -170,7 +177,7 @@ async function run(): Promise<void> {
   const hurry = new AbortController()
   // The page keeps a copy of its unsent text when it is asked to close, which
   // Chromium writes to disk only later; the system may not wait for that.
-  hurry.signal.addEventListener('abort', () => setInterval(() => ses.flushStorageData(), 100).unref())
+  hurry.signal.addEventListener('abort', () => setInterval(flushPages, 100).unref())
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
   const ses = session.fromPartition('persist:local')
@@ -178,13 +185,21 @@ async function run(): Promise<void> {
   // this place.
   const lastOrigin = () => (engine.address ? `http://${engine.address}` : null)
   const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), s)
+  const local: Place = { id: 'local', session: ses, origin: lastOrigin }
+  // A development build alone has a server.
+  const account = __DEV_SERVER__
+    ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), s)
+    : null
+  // Every place keeps its pages' copies of unsent text in a session of its own.
+  const flushPages = () => {
+    for (const { session } of account ? [local, account.place] : [local]) session.flushStorageData()
+  }
 
   const windows = new Windows({
-    session: ses,
+    place: local,
     strings: s,
     integrated: noFrame,
     titleBarMoved: (window) => finder.place(window),
-    origin: lastOrigin,
     savedPlace: () => settings.window,
     savePlace: (place) => {
       settings.window = place
@@ -235,7 +250,7 @@ async function run(): Promise<void> {
       void quit({ ask: false })
       for (let i = 0; hold && i < 10; i++) {
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
-        ses.flushStorageData()
+        flushPages()
       }
     },
   })
@@ -248,13 +263,17 @@ async function run(): Promise<void> {
     if (quitting) return
     quitting = true
     const running = engine.state === 'ready'
-    // With no engine nothing can be sent, so there is nothing to wait for.
-    if (!(await windows.closeAll({ hurry: hurry.signal, ...(running ? {} : { deadline: 100 }) }))) {
+    // With no engine and no server nothing can be sent, so there is nothing to
+    // wait for.
+    const sending = running || (account !== null && windows.list('account').length > 0)
+    if (!(await windows.closeAll({ hurry: hurry.signal, ...(sending ? {} : { deadline: 100 }) }))) {
       quitting = false
-      if (engine.state === 'crashed') crashView.show('crashed')
+      if (engine.state === 'crashed' && localShown()) crashView.show('crashed')
       return
     }
     if (running) await writes.idle(2_000)
+    await account?.idle(2_000)
+    await account?.flush().catch(() => {})
     crashView.destroy()
     await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
     ses.flushStorageData()
@@ -300,24 +319,37 @@ async function run(): Promise<void> {
   const crashView = new CrashView({
     lang,
     strings: s,
-    parent: () => windows.current(),
-    restart: () => start(),
+    // Never the server's window: it works without the engine.
+    parent: () => {
+      const window = windows.current()
+      const open = windows.list('local')
+      return window && open.includes(window) ? window : open[0]
+    },
+    closable: () => windows.list('account').length > 0 && windows.list('local').length === 0,
+    restart: openLocal,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
   })
+
+  // From the menu and from Restart: once at a time. Also with the engine running
+  // already, as a later step may be what failed.
+  let opening: Promise<void> | undefined
+  function openLocal(): Promise<void> {
+    return (opening ??= start().finally(() => (opening = undefined)))
+  }
 
   // Starts the engine and shows the place; a failure shows the crash view.
   async function start(): Promise<void> {
     // With nothing else on screen, a slow start says so.
     const slow = setTimeout(() => {
-      if (windows.list().length === 0 && !quitting) crashView.show('starting')
+      if (windows.list('local').length === 0 && !quitting) crashView.show('starting')
     }, 2_000)
     try {
       const ready = await engine.start()
       engineVersion = ready.version
       lastReason = ''
       clearTimeout(slow)
-      if (windows.list().length > 0) crashView.destroy()
+      if (windows.list('local').length > 0) crashView.destroy()
       await showPlace()
       crashView.destroy()
     } catch (error) {
@@ -332,7 +364,7 @@ async function run(): Promise<void> {
   async function showPlace(): Promise<void> {
     const ready = engine.ready
     if (!ready) return
-    const open = windows.list()
+    const open = windows.list('local')
     const here = originOf(ready)
     // A page of the old port can reach no engine any more. What it holds is in
     // its storage, which it brings up to date as it goes, and moves along.
@@ -379,6 +411,18 @@ async function run(): Promise<void> {
     }
   }
 
+  function showAccount(server: Place): void {
+    const [window] = windows.list('account')
+    if (window) windows.focus(window)
+    else void windows.show(`${server.origin()}/`, windows.open(`${server.origin()}/`, server))
+  }
+  // The engine starts when this computer's pages are first asked for.
+  function showLocalPages(): void {
+    const [window] = windows.list('local')
+    if (window) return windows.focus(window)
+    void openLocal()
+  }
+
   const host: BridgeHost = {
     origin,
     info: () => ({
@@ -398,10 +442,20 @@ async function run(): Promise<void> {
     mayPopupMenu: () => false,
     popupMenu: async () => {},
   }
+  const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
+    place?.id === 'account'
+      ? {
+          origin: () => place.origin(),
+          placeKind: () => 'account',
+          placeName: () => s.yourAccount,
+          openWindow: (url) => void windows.show(url, windows.open(url, place)),
+        }
+      : {}
   // The windows whose menu is open.
   const menuOpen = new WeakSet<BrowserWindow>()
   // What a call can do to the window it came from.
   const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
+    ...ofPlace(windows.placeOf(window.webContents)),
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
     setTitleBar: (bar) => windows.setTitleBar(window, bar),
     pageSize: () => {
@@ -432,6 +486,7 @@ async function run(): Promise<void> {
         ownWindow: windows.owns(event.sender),
         topFrame: event.senderFrame !== null && event.senderFrame === event.sender.mainFrame,
         origin: event.senderFrame?.origin,
+        underApi: isApi(event.senderFrame?.url ?? ''),
         calls,
       },
       name,
@@ -444,7 +499,8 @@ async function run(): Promise<void> {
     windows.setUnsent(event.sender, unsent === true)
     // The page keeps a copy of unsent text, which Chromium may leave in memory
     // for a minute; Windows can end the app without a word before that.
-    if (unsent === true) setTimeout(() => ses.flushStorageData(), 100)
+    const { session: pages } = event.sender
+    if (unsent === true) setTimeout(() => pages.flushStorageData(), 100)
   })
 
   const finder = new FindBars(s, (window) => windows.stripHeight(window))
@@ -464,13 +520,15 @@ async function run(): Promise<void> {
           back: () => history()?.goBack(),
           forward: () => history()?.goForward(),
           home: () => {
-            const at = origin()
             const window = windows.current()
+            const place = window && windows.placeOf(window.webContents)
+            const at = place?.id === 'account' ? place.origin() : origin()
             if (at && window) void windows.show(`${at}/`, window)
           },
           showData: () => void shell.openPath(root),
           copyDiagnostics,
           projectPage: () => void shell.openExternal(projectPage),
+          ...(account ? { account: () => showAccount(account.place), localPages: showLocalPages } : {}),
         },
         !app.isPackaged,
       ),
@@ -514,6 +572,8 @@ async function run(): Promise<void> {
   }
 
   if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time'), 60_000).unref()
+  // The server's window never waits for the engine.
+  if (account && !smokeTest) return showAccount(account.place)
   await start()
   if (smokeTest && engine.ready) await smoke()
 }

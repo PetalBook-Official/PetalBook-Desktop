@@ -1,8 +1,9 @@
 // The app's windows: how they are made, where they may go and how they close.
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
-import { eventChannel, integratedArgument } from '../shared/bridge.ts'
+import { accountArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
 import { closeWindows } from './closing.ts'
+import { isApi } from './carrierRules.ts'
 import { classify, fileName } from './navigation.ts'
 import { placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
@@ -31,15 +32,22 @@ export function filledIn(contents: WebContents, expression: string): Promise<str
   })`)
 }
 
-export interface WindowsHost {
+// Whose pages a window shows: this computer's, or those of a server.
+export interface Place {
+  id: 'local' | 'account'
   session: Session
+  // Also while what serves it is down.
+  origin(): string | null
+}
+
+export interface WindowsHost {
+  // The place of a window when none is named.
+  place: Place
   strings: Strings
   // Whether the page draws the title row (titleBar.ts).
   integrated: boolean
   // A window's title row became higher or lower.
   titleBarMoved(window: BrowserWindow): void
-  // The place's origin, also while its engine is down.
-  origin(): string | null
   savedPlace(): SavedWindow | undefined
   savePlace(place: SavedWindow): void
   // The last window is being closed: the whole app quits.
@@ -57,6 +65,7 @@ export interface WindowsHost {
 export class Windows {
   private readonly host: WindowsHost
   private readonly all = new Set<BrowserWindow>()
+  private readonly places = new Map<BrowserWindow, Place>()
   private readonly closing = new Set<BrowserWindow>()
   // The pages that said they hold text the engine does not have yet.
   private readonly unsent = new Set<WebContents>()
@@ -71,8 +80,13 @@ export class Windows {
     app.on('web-contents-created', (_event, contents) => this.guard(contents))
   }
 
-  list(): BrowserWindow[] {
-    return [...this.all]
+  list(place?: Place['id']): BrowserWindow[] {
+    return [...this.all].filter((w) => place === undefined || this.places.get(w)?.id === place)
+  }
+
+  placeOf(contents: WebContents): Place | undefined {
+    const window = this.list().find((w) => w.webContents === contents)
+    return window && this.places.get(window)
   }
 
   owns(contents: WebContents): boolean {
@@ -128,13 +142,14 @@ export class Windows {
     // The stopped view closes while the window under it is on its way out: not
     // destroyed yet, but its contents gone or destroyed.
     const contents = window.webContents as WebContents | null
-    return contents && !contents.isDestroyed() ? fileName(contents.getURL(), this.host.origin()) : null
+    const place = this.places.get(window)
+    return contents && !contents.isDestroyed() && place ? fileName(contents.getURL(), place.origin()) : null
   }
 
   // Asked of the session: the engine serves a file as a sandboxed document,
   // which may not start a download itself.
   saveFile(window = this.current()): void {
-    if (window && this.file(window)) this.host.session.downloadURL(window.webContents.getURL())
+    if (window && this.file(window)) this.places.get(window)?.session.downloadURL(window.webContents.getURL())
   }
 
   // A window that cannot load stays as it is; a download is not a page.
@@ -142,8 +157,7 @@ export class Windows {
     return window.loadURL(url).catch(() => {})
   }
 
-  focus(): void {
-    const window = this.current()
+  focus(window = this.current()): void {
     if (!window) return
     if (window.isMinimized()) window.restore()
     window.show()
@@ -152,13 +166,13 @@ export class Windows {
 
   // url: what it is made for. A file is a bare document, which draws no title row,
   // so its window keeps the system's frame.
-  open(url = ''): BrowserWindow {
+  open(url = '', place = this.host.place): BrowserWindow {
     const isMain = !this.main
-    const place = isMain
+    const spot = isMain
       ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
       : { width: 900, height: 700, maximized: false }
-    const { maximized, ...bounds } = place
-    const integrated = this.host.integrated && fileName(url, this.host.origin()) === null
+    const { maximized, ...bounds } = spot
+    const integrated = this.host.integrated && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
       // It may have been saved narrower, with the system's frame.
@@ -170,11 +184,12 @@ export class Windows {
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff',
       webPreferences: {
         ...webPreferences('app.cjs'),
-        session: this.host.session,
-        ...(integrated ? { additionalArguments: [integratedArgument] } : {}),
+        session: place.session,
+        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : [])],
       },
     })
     this.all.add(window)
+    this.places.set(window, place)
     if (integrated) this.strips.set(window, usualHeight)
     if (isMain) this.main = window
     if (maximized) window.maximize()
@@ -212,6 +227,7 @@ export class Windows {
     })
     window.on('closed', () => {
       this.all.delete(window)
+      this.places.delete(window)
       this.closing.delete(window)
       this.strips.delete(window)
       this.unsent.delete(contents)
@@ -277,10 +293,17 @@ export class Windows {
   // nowhere.
   private guard(contents: WebContents): void {
     const go = (url: string): boolean => {
-      if (!this.owns(contents)) return false
-      const destination = classify(url, this.host.origin())
+      const place = this.placeOf(contents)
+      if (!place) return false
+      const destination = classify(url, place.origin())
       if (destination === 'external') void shell.openExternal(url)
-      return destination === 'inside'
+      if (destination !== 'inside') return false
+      // A published page is for anyone: it is not shown in the app.
+      if (place.id === 'account' && new URL(url).pathname.startsWith('/p/')) {
+        void shell.openExternal(url)
+        return false
+      }
+      return true
     }
     contents.on('will-navigate', (event) => {
       if (!go(event.url)) event.preventDefault()
@@ -291,7 +314,12 @@ export class Windows {
     contents.on('will-attach-webview', (event) => event.preventDefault())
     contents.setWindowOpenHandler(({ url }) => {
       // Deferred, so that no window is made inside the handler.
-      if (go(url)) setImmediate(() => void this.show(url))
+      const place = this.placeOf(contents)
+      if (!go(url)) return { action: 'deny' }
+      // An answer of a server's API is a file, never a page (carrier.ts): it
+      // is downloaded here, and no window is made that would stay empty.
+      if (place?.id === 'account' && isApi(url)) contents.downloadURL(url)
+      else setImmediate(() => void this.show(url, this.open(url, place)))
       return { action: 'deny' }
     })
     contents.on('context-menu', (_event, params) => {

@@ -15,6 +15,8 @@
   "main": "dist/main.cjs",
   "scripts": {
     "check": "tsc -p tsconfig.json",
+    "start:dev": "npm run electron && npm run fetch && npm run fetch -- --web && node scripts/build.ts --dev && electron .",
+    "package:dev": "npm run electron && npm run fetch && npm run fetch -- --web && node scripts/build.ts --dev && electron-builder --config electron-builder.dev.json --publish never",
     "test": "node --test \"test/*.test.ts\"",
     "electron": "node node_modules/electron/install.js",
     "fetch": "node scripts/fetch.ts",
@@ -23,7 +25,8 @@
     "start": "npm run electron && npm run build && electron .",
     "package": "npm run electron && npm run build && electron-builder --config electron-builder.json --publish never",
     "smoke": "node scripts/smoke.ts",
-    "icons": "npm run electron && electron --ozone-platform=headless scripts/icons.cjs"
+    "icons": "npm run electron && electron --ozone-platform=headless scripts/icons.cjs",
+    "icons:dev": "npm run electron && electron --ozone-platform=headless scripts/icons-dev.cjs"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

@@ -13,6 +13,9 @@ export interface MenuActions {
   showData(): void
   copyDiagnostics(): void
   projectPage(): void
+  // Both only where there is a server's place beside this computer's.
+  account?(): void
+  localPages?(): void
 }
 
 export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: MenuActions, developer: boolean): MenuItemConstructorOptions[] {
@@ -35,6 +38,9 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   const file: MenuItemConstructorOptions = {
     label: s.file,
     submenu: [
+      ...(actions.account && actions.localPages
+        ? [{ label: s.yourAccount, click: () => actions.account?.() }, { label: s.localPages, click: () => actions.localPages?.() }, line]
+        : []),
       // Turned on while the window shows a file.
       { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
       line,

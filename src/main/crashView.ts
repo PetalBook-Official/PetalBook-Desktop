@@ -10,7 +10,11 @@ export type CrashMode = 'starting' | 'startFailed' | 'crashed'
 export interface CrashHost {
   lang: Lang
   strings: Strings
+  // The window it belongs to, and which waits for it.
   parent(): BrowserWindow | undefined
+  // The app has something else to show: the view is closed by itself, and
+  // closing it does not quit.
+  closable(): boolean
   restart(): Promise<void>
   copyDiagnostics(): void
   quit(): void
@@ -36,10 +40,11 @@ export class CrashView {
           restarting: s.restarting,
           copy: this.mode === 'starting' ? '' : s.copyReport,
           copied: s.copied,
-          quit: s.quitButton,
+          quit: this.host.closable() ? s.findClose : s.quitButton,
         }
       if (action === 'restart') await this.host.restart()
       else if (action === 'copy') this.host.copyDiagnostics()
+      else if (action === 'quit' && this.host.closable()) this.window?.close()
       else if (action === 'quit') this.host.quit()
       return null
     })
@@ -80,8 +85,12 @@ export class CrashView {
     this.window = window
     window.once('ready-to-show', () => window.show())
     window.on('close', (event) => {
+      if (this.host.closable()) return
       event.preventDefault()
       this.host.quit()
+    })
+    window.on('closed', () => {
+      if (this.window === window) this.window = undefined
     })
     return window.loadFile(join(__dirname, 'pages', 'crash.html'))
   }
