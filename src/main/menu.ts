@@ -12,6 +12,9 @@ export interface MenuActions {
   showData(): void
   copyDiagnostics(): void
   projectPage(): void
+  // Both only where there is a server's place beside this computer's.
+  account?(): void
+  localPages?(): void
 }
 
 export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: MenuActions, developer: boolean): MenuItemConstructorOptions[] {
@@ -33,7 +36,13 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   }
   const file: MenuItemConstructorOptions = {
     label: s.file,
-    submenu: [{ role: 'close', label: s.closeWindow }, ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }])],
+    submenu: [
+      ...(actions.account && actions.localPages
+        ? [{ label: s.yourAccount, click: () => actions.account?.() }, { label: s.localPages, click: () => actions.localPages?.() }, line]
+        : []),
+      { role: 'close', label: s.closeWindow },
+      ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }]),
+    ],
   }
   const edit: MenuItemConstructorOptions = {
     label: s.edit,

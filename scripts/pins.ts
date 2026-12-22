@@ -49,6 +49,14 @@ function downloadBase(release: string): string {
   return release.replace('/releases/tag/', '/releases/download/')
 }
 
+// The interface, for the development build.
+export function webAsset(core: CorePin): Asset {
+  const name = `petalbook-web-${core.core}.tar.gz`
+  const sha256 = core.sha256[name]
+  if (!sha256) throw new Error(`core.json has no SHA-256 for ${name}`)
+  return { name, sha256, url: `${downloadBase(core.release)}/${name}` }
+}
+
 export function engineAsset(core: CorePin, t: Target): Asset {
   const name = `petalbook-engine-${core.core}-${t.goos}-${t.goarch}.tar.gz`
   const sha256 = core.sha256[name]

@@ -31,14 +31,17 @@ export function dataRoot(where: {
   home: string
   env: Record<string, string | undefined>
   override: string
+  // A development build keeps its data apart.
+  names?: { folder: string; linux: string }
 }): string {
   if (where.override) {
     if (!isAbsolute(where.override)) throw new Error('--data-root must be an absolute path')
     return where.override
   }
-  if (where.platform !== 'linux') return join(where.appData, 'PetalBook')
+  const names = where.names ?? { folder: 'PetalBook', linux: 'petalbook' }
+  if (where.platform !== 'linux') return join(where.appData, names.folder)
   const xdg = where.env['XDG_DATA_HOME']
-  return join(xdg && isAbsolute(xdg) ? xdg : join(where.home, '.local', 'share'), 'petalbook')
+  return join(xdg && isAbsolute(xdg) ? xdg : join(where.home, '.local', 'share'), names.linux)
 }
 
 const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535

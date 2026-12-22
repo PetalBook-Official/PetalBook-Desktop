@@ -44,7 +44,14 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run fetch -- --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+      # A release is never a development build, and names no other server.
+      - name: Check what the release is made from
+        if: github.ref_type == 'tag'
+        run: node scripts/releaseCheck.ts before
       - run: npm run package -- --${{ matrix.os }} --${{ matrix.arch }}
+      - name: Check what was packaged
+        if: github.ref_type == 'tag'
+        run: node scripts/releaseCheck.ts after
       # Before the checks, so that the packages can be tried by hand even when
       # one of them fails.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

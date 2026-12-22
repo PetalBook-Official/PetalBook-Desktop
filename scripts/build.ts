@@ -1,33 +1,18 @@
-// Bundles the shell into dist/. A sandboxed preload can load no other file, so
-// each is one file.
-import { cpSync, rmSync } from 'node:fs'
+// Builds dist/. With --dev, the development app for the server named by
+// PETALBOOK_DEV_SERVER or build/dev-server.json; without it neither is read.
 import { fileURLToPath } from 'node:url'
-import { build, type BuildOptions } from 'esbuild'
+import { parseArgs } from 'node:util'
+import { bundle } from './bundle.ts'
+import { devServer } from './server.ts'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
-const common: BuildOptions = { absWorkingDir: root, bundle: true, external: ['electron'], logLevel: 'warning' }
-
-rmSync(new URL('../dist', import.meta.url), { recursive: true, force: true })
-await build({
-  ...common,
-  entryPoints: { main: 'src/main/main.ts' },
-  outdir: 'dist',
-  outExtension: { '.js': '.cjs' },
-  platform: 'node',
-  format: 'cjs',
-  target: 'node24',
-})
-await build({
-  ...common,
-  entryPoints: ['src/preload/app.ts', 'src/preload/crash.ts', 'src/preload/find.ts'],
-  outdir: 'dist/preload',
-  outExtension: { '.js': '.cjs' },
-  platform: 'node',
-  format: 'cjs',
-  target: 'chrome140',
-})
-await build({ ...common, entryPoints: ['src/pages/crash.ts', 'src/pages/find.ts'], outdir: 'dist/pages', format: 'iife', target: 'chrome140' })
-cpSync(new URL('../src/pages', import.meta.url), new URL('../dist/pages', import.meta.url), {
-  recursive: true,
-  filter: (from) => !from.endsWith('.ts'),
-})
+const { values } = parseArgs({ options: { dev: { type: 'boolean', default: false } } })
+let server: string | null = null
+if (values.dev) {
+  try {
+    server = devServer(process.env, new URL('../build/dev-server.json', import.meta.url))
+  } catch (error) {
+    console.error((error as Error).message)
+    process.exit(1)
+  }
+}
+await bundle({ server, out: fileURLToPath(new URL('../dist', import.meta.url)) })

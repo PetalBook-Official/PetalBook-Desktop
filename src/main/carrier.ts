@@ -1,0 +1,201 @@
+// The server's window (apps design 6.1): its pages are at the server's own
+// address, the interface comes from this device, /api goes to the server and
+// /device/api is kept for the engine. No redirect is followed and no
+// certificate error is passed over.
+import { net, type Session } from 'electron'
+import { readdirSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
+import { answerHeaders, fileFor, fileHeaders, httpOnly, mayCall, route } from './carrierRules.ts'
+import { type Asked, Requests } from './requests.ts'
+
+// The release check looks for this name in a packaged app.
+const name = 'petalbook-carrier'
+// A request body up to this size is sent in one piece.
+const held = 1 << 20
+
+const bodiless = new Set([101, 204, 205, 304])
+const reading = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function filesBelow(root: string): Set<string> {
+  const entries = readdirSync(root, { recursive: true, withFileTypes: true })
+  return new Set(entries.filter((e) => e.isFile()).map((e) => relative(root, join(e.parentPath, e.name)).split(sep).join('/')))
+}
+
+const answer = (status: number, statusText: string, headers: Headers, body: BodyInit | null) =>
+  new Response(bodiless.has(status) ? null : body, { status, statusText, headers: answerHeaders(headers) })
+
+// What the server is told of the kind of request; the origin is its own.
+function fetchHeaders(type: string | undefined): [mode: string, dest: string] {
+  if (type === 'mainFrame') return ['navigate', 'document']
+  if (type === 'subFrame') return ['navigate', 'iframe']
+  return type === 'image' ? ['no-cors', 'image'] : ['cors', 'empty']
+}
+
+export function carry(ses: Session, { origin, webRoot }: { origin: string; webRoot: string }): { idle(limit: number): Promise<void> } {
+  const scheme = new URL(origin).protocol.slice(0, -1)
+  // Read once: no path of a request can name a file outside this list.
+  const files = filesBelow(webRoot)
+  if (!files.has('index.html')) throw new Error(`${name}: ${webRoot} holds no interface`)
+  const requests = new Requests()
+  const writes = new Set<Promise<unknown>>()
+
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    // The page's own requests, not those the carrier makes for them.
+    if (details.webContentsId !== undefined && details.url.startsWith(`${scheme}:`))
+      requests.began(details.id, details.method, details.url, details.resourceType)
+    callback({})
+  })
+  ses.webRequest.onCompleted((details) => requests.ended(details.id, false))
+  ses.webRequest.onErrorOccurred((details) => requests.ended(details.id, true))
+  ses.webRequest.onHeadersReceived((details, callback) =>
+    callback(details.responseHeaders ? { responseHeaders: httpOnly(details.responseHeaders) } : {}),
+  )
+
+  // A body of any length, sent on as it is read. The answer to an upload is
+  // small, and is read whole.
+  async function upload(url: string, method: string, headers: Headers, first: Uint8Array[], rest: ReadableStreamDefaultReader<Uint8Array>, signal?: AbortSignal): Promise<Response> {
+    // It may have been canceled while its start was read.
+    signal?.throwIfAborted()
+    const request = net.request({ method, url, session: ses, redirect: 'error', useSessionCookies: true, bypassCustomProtocolHandlers: true })
+    for (const [key, value] of headers) if (key !== 'content-length' && key !== 'host') request.setHeader(key, value)
+    request.chunkedEncoding = true
+    let over = false
+    const answered = new Promise<Response>((resolve, reject) => {
+      request.on('response', (response) => {
+        const parts: Buffer[] = []
+        response.on('data', (part: Buffer) => parts.push(part))
+        response.on('error', reject)
+        response.on('aborted', reject)
+        response.on('end', () => {
+          const given = new Headers()
+          for (const [key, value] of Object.entries(response.headers)) for (const v of [value].flat()) given.append(key, v)
+          resolve(answer(response.statusCode, response.statusMessage, given, Buffer.concat(parts)))
+        })
+      })
+      request.on('error', reject)
+      request.on('abort', () => reject(new Error('aborted')))
+    })
+    const settled = answered.then(
+      () => void (over = true),
+      () => void (over = true),
+    )
+    const abort = () => request.abort()
+    signal?.addEventListener('abort', abort)
+    // Waits for each piece to be taken, unless the server answered early.
+    const write = (part: Uint8Array) =>
+      Promise.race([settled, new Promise<void>((resolve) => request.write(Buffer.from(part), undefined, () => resolve()))])
+    try {
+      for (const part of first) if (!over) await write(part)
+      while (!over) {
+        const { done, value } = await rest.read()
+        if (done) break
+        await write(value)
+      }
+      if (!over) request.end()
+      return await answered
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
+  }
+
+  async function forward(request: Request, asked: Asked | undefined): Promise<Response> {
+    const signal = asked?.signal
+    signal?.throwIfAborted()
+    const headers = new Headers(request.headers)
+    const [mode, dest] = fetchHeaders(asked?.type)
+    headers.set('origin', origin)
+    headers.set('sec-fetch-mode', mode)
+    headers.set('sec-fetch-dest', dest)
+    let body: Buffer<ArrayBuffer> | undefined
+    const reader = request.body?.getReader()
+    if (reader) {
+      const parts: Uint8Array[] = []
+      for (let size = 0; size <= held; ) {
+        const { done, value } = await reader.read()
+        if (done) {
+          body = Buffer.concat(parts)
+          break
+        }
+        parts.push(value)
+        size += value.length
+      }
+      if (!body) return upload(request.url, request.method, headers, parts, reader, signal)
+    }
+    const response = await ses.fetch(request.url, {
+      method: request.method,
+      headers,
+      redirect: 'error',
+      credentials: request.credentials === 'omit' ? 'omit' : 'include',
+      bypassCustomProtocolHandlers: true,
+      ...(body ? { body } : {}),
+      ...(signal ? { signal } : {}),
+    })
+    return answer(response.status, response.statusText, response.headers, request.method === 'HEAD' ? null : response.body)
+  }
+
+  async function server(request: Request, asked: Asked | undefined): Promise<Response> {
+    // A request nothing is known of is taken for a page.
+    const page = !asked || asked.type === 'mainFrame' || asked.type === 'subFrame'
+    const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
+    if (!mayCall(initiator, origin)) return new Response(null, { status: 403 })
+    const sent = forward(request, asked)
+    if (!reading.has(request.method)) {
+      writes.add(sent)
+      void sent.finally(() => writes.delete(sent)).catch(() => {})
+    }
+    try {
+      return await sent
+    } catch {
+      // A page that cannot be had leaves the one that is there.
+      return page ? new Response(null, { status: 204 }) : Response.error()
+    }
+  }
+
+  async function file(request: Request): Promise<Response> {
+    if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
+    const found = fileFor(new URL(request.url).pathname, files)
+    if (found === null) return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain', 'cache-control': 'no-store' } })
+    const body = request.method === 'HEAD' ? null : await readFile(join(webRoot, found))
+    return new Response(body, { headers: fileHeaders(found) })
+  }
+
+  // Another address of the server's scheme: a picture in a page, and nothing
+  // else, asked for without cookies.
+  async function picture(request: Request, asked: Asked | undefined): Promise<Response> {
+    if (asked?.type !== 'image' || request.method !== 'GET') return Response.error()
+    try {
+      const response = await ses.fetch(request.url, {
+        credentials: 'omit',
+        redirect: 'error',
+        signal: asked.signal,
+        bypassCustomProtocolHandlers: true,
+      })
+      return answer(response.status, response.statusText, response.headers, response.body)
+    } catch {
+      return Response.error()
+    }
+  }
+
+  ses.protocol.handle(scheme, (request) => {
+    const asked = requests.take(request.method, request.url)
+    // A service worker would answer in the carrier's place.
+    if (request.headers.get('service-worker') === 'script') return new Response(null, { status: 403 })
+    switch (route(request.url, origin)) {
+      case 'server':
+        return server(request, asked)
+      case 'device':
+        return Response.json({ error: 'not_available' }, { status: 503, headers: { 'content-disposition': 'attachment' } })
+      case 'file':
+        return file(request)
+      case 'foreign':
+        return picture(request, asked)
+    }
+  })
+
+  return {
+    async idle(limit) {
+      for (let waited = 0; writes.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
+    },
+  }
+}

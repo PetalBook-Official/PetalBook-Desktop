@@ -115,6 +115,33 @@ For trials, `--data-root=/absolute/path` uses another data directory.
 上面的检查。Change `core.json` only (the version and each artefact's SHA-256),
 then run the checks above.
 
+## 开发版（连接服务器） / The development app (with a server)
+
+“PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
+数据来自服务器），用户名和密码登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
+PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
+server (the interface from this computer, the data from the server), signed in
+by username and password; this computer's pages stay in the File menu. The
+ordinary build has none of this.
+
+在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器：
+On a Mac, after `npm ci`, one command with your server's address:
+
+```sh
+PETALBOOK_DEV_SERVER=http://petalbook.example:8090 npm run start:dev
+```
+
+要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
+结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
+该文件不提交）。地址会编进构建里，不要把这样的包发给别人。只有开发版允许 http；这样连接时
+通行密钥不可用，复制按钮也可能无效。目前只能用用户名和密码登录。
+For a package with its own name and icon, `npm run package:dev -- --mac --arm64`
+(`--x64` on Intel) writes to `out/dev/`. The address may also be written to
+`build/dev-server.json` (as `build/dev-server.example.json` shows; it is never
+committed). It is compiled into the build, so do not pass such a package on.
+Only a development build may use http; over it passkeys are missing and copy
+buttons may not work. Username and password are the only way to sign in yet.
+
 ## 已知限制 / Known limits
 
 - `core.json` 固定的 Core 版本还不认识外壳（网页端不读 `window.petalbookShell`）：刚打完字就退出

@@ -11,6 +11,8 @@ export interface Sender {
   topFrame: boolean
   // ...which shows this origin.
   origin: string | undefined
+  // ...and whether the frame's address is one of the API.
+  underApi?: boolean
   // What that window lists.
   calls: readonly CallName[]
 }
@@ -32,6 +34,8 @@ export interface BridgeHost {
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
   placeName(): string
+  // Of the calling window; this computer's when not said.
+  placeKind?(): 'local' | 'account'
   // The rest is of the calling window; lengths are CSS px of its page.
   setTitleBar(bar: TitleBar): void
   pageSize(): { width: number; height: number }
@@ -87,7 +91,8 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
   },
   'places.list': (host, payload) => {
     nothing(payload)
-    return [{ id: 'local', kind: 'local', name: host.placeName() }]
+    const kind = host.placeKind?.() ?? 'local'
+    return [{ id: kind, kind, name: host.placeName() }]
   },
   'link.openExternal': async (host, payload, origin) => {
     const { url } = fields(payload, { url: maxPath })
@@ -126,7 +131,7 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
 
 export async function handleCall(host: BridgeHost, sender: Sender, name: unknown, payload: unknown): Promise<Answer> {
   const origin = host.origin()
-  if (!sender.ownWindow || !sender.topFrame || origin === null || sender.origin !== origin)
+  if (!sender.ownWindow || !sender.topFrame || sender.underApi || origin === null || sender.origin !== origin)
     return refuse('denied', 'This page may not call the app.')
   if (!(sender.calls as readonly unknown[]).includes(name)) return refuse('unsupported', 'This app does not have this call.')
   try {
