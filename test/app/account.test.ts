@@ -55,6 +55,9 @@ function refuseLarge(req: IncomingMessage, res: ServerResponse): void {
   let come = 0
   const refuse = () => {
     req.pause()
+    // Go ends its side and closes a while later. Node would close at once, and
+    // Windows then drops the answer that has not been read yet.
+    ;(req.socket as typeof req.socket & { destroySoon(): void }).destroySoon = () => req.socket.end()
     res.writeHead(413, { 'content-type': 'application/json', connection: 'close' }).end(JSON.stringify({ error: 'too_large', size }))
     setTimeout(() => req.socket.destroy(), 500)
   }
