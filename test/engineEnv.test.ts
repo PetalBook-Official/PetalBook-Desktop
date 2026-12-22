@@ -23,7 +23,7 @@ test('macOS: the folder of the shipped git comes first in PATH', () => {
   assert.equal(engineEnv('darwin', { PATH: '/usr/bin:/bin' }, 'en', git)['PATH'], '/R/git/libexec/git-core:/usr/bin:/bin')
 })
 
-test('Windows: names in capitals, HOME from USERPROFILE, a PATH of our own, the CA bundle', () => {
+test('Windows: names in capitals, HOME from USERPROFILE, a PATH of our own, no CA file: git uses the system\'s certificates', () => {
   const git = shippedGit('win32', 'x64', 'C:\\R\\git', win32)
   assert.equal(git.program, 'C:\\R\\git\\ucrt64\\bin\\git.exe')
   const env = engineEnv('win32', { Path: 'C:\\evil', SystemRoot: 'C:\\Windows', UserProfile: 'C:\\Users\\a', Temp: 'C:\\t', GIT_SSL_CAINFO: 'mine' }, 'en', git)
@@ -31,7 +31,7 @@ test('Windows: names in capitals, HOME from USERPROFILE, a PATH of our own, the 
   assert.equal(env['SYSTEMROOT'], 'C:\\Windows')
   assert.equal(env['HOME'], 'C:\\Users\\a')
   assert.equal(env['TEMP'], 'C:\\t')
-  assert.equal(env['GIT_SSL_CAINFO'], 'C:\\R\\git\\ucrt64\\etc\\ssl\\certs\\ca-bundle.crt')
+  assert.equal('GIT_SSL_CAINFO' in env, false)
   assert.equal(Object.keys(env).some((k) => k !== k.toUpperCase()), false)
   assert.equal(shippedGit('win32', 'arm64', 'C:\\g', win32).program, 'C:\\g\\clangarm64\\bin\\git.exe')
 })

@@ -107,6 +107,7 @@ test('a file download from the engine is saved where the dialog says', async () 
   await run.electron.evaluate(({ session }, target) => {
     session.fromPartition('persist:local').once('will-download', (_event, item) => {
       ;(globalThis as { suggested?: string | undefined }).suggested = item.getSaveDialogOptions().defaultPath
+      ;(globalThis as { dialogTitle?: string | undefined }).dialogTitle = item.getSaveDialogOptions().title
       item.setSavePath(target)
       const seen = ((globalThis as { downloads?: string[] }).downloads = [`started ${item.getURL().split('/').at(-1)}`])
       item.once('done', (_done, state) => seen.push(`${state} ${item.getReceivedBytes()}/${item.getTotalBytes()} ${item.getLastModifiedTime()}`))
@@ -133,6 +134,61 @@ test('a file download from the engine is saved where the dialog says', async () 
     throw new Error(`${error.message}; ${JSON.stringify(await run.electron.evaluate(() => (globalThis as { downloads?: string[] }).downloads ?? 'no download'))}`)
   })
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
+  // Without one, Windows shows the engine's address.
+  assert.equal(await run.electron.evaluate(() => (globalThis as { dialogTitle?: string }).dialogTitle), 'Save As')
+})
+
+test('a text file opened in a window has its name as title, and Save File As saves it from both menus', async () => {
+  const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('saveFile')?.enabled)
+  assert.equal(await item(), false)
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(async () => {
+    const space = location.pathname.split('/')[2]
+    const made = await (await fetch(`/api/spaces/${space}/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"meta":{"title":"Text"}}' })).json()
+    const asset = await (
+      await fetch(`/api/spaces/${space}/pages/${made.meta.id}/assets?name=words.txt`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'some words' })
+    ).json()
+    window.open(`/api/spaces/${space}/files${asset.path}`, '_blank', 'noopener')
+  })
+  const second = await opened
+  await until(async () => (await second.locator('body').innerText()) === 'some words', 'the text')
+  const titles = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.getTitle()))
+  await until(async () => (await titles()).some((t) => /^words-[0-9a-f]{8}\.txt$/.test(t)), 'the title')
+  const target = join(app.dir, 'words.txt')
+  await run.electron.evaluate(({ BrowserWindow, Menu, session }, target) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => item.setSavePath(target))
+    // No window has the focus without a display.
+    const window = BrowserWindow.getAllWindows().find((w) => w.getTitle().endsWith('.txt'))!
+    BrowserWindow.getFocusedWindow = () => window
+    window.emit('focus')
+    Menu.getApplicationMenu()?.getMenuItemById('saveFile')?.click()
+  }, target)
+  assert.equal(await item(), true)
+  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'some words', 'the saved file')
+  // A right click on a window behind: macOS leaves the focus where it was.
+  const clicked = join(app.dir, 'clicked.txt')
+  const visible = await run.electron.evaluate(({ BrowserWindow, Menu, session }, clicked) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => item.setSavePath(clicked))
+    const window = BrowserWindow.getAllWindows().find((w) => w.getTitle().endsWith('.txt'))!
+    BrowserWindow.getFocusedWindow = () => BrowserWindow.getAllWindows().find((w) => w !== window)!
+    const popup = Menu.prototype.popup
+    let shown: Electron.Menu | undefined
+    Menu.prototype.popup = function () {
+      shown = this
+    }
+    window.webContents.emit('context-menu', {}, { isEditable: false, selectionText: '', dictionarySuggestions: [] })
+    Menu.prototype.popup = popup
+    const save = shown?.items[0]
+    save?.click()
+    return save?.visible
+  }, clicked)
+  assert.equal(visible, true)
+  await until(() => existsSync(clicked) && readFileSync(clicked, 'utf8') === 'some words', 'the file of the clicked window saved', 5_000)
+  await run.electron.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getFocusedWindow = () => null
+  })
+  await second.close()
+  await until(async () => (await item()) === false, 'the item off again')
 })
 
 for (const [how, broken] of [
