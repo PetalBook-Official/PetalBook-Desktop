@@ -1,0 +1,92 @@
+// The application menu. Labels are set on the roles too, so that both
+// languages are right on Windows and Linux. No accelerator takes a key the
+// page handles itself.
+import type { MenuItemConstructorOptions } from 'electron'
+import type { Strings } from './strings.ts'
+
+export interface MenuActions {
+  find(): void
+  back(): void
+  forward(): void
+  home(): void
+  showData(): void
+  copyDiagnostics(): void
+  projectPage(): void
+}
+
+export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: MenuActions, developer: boolean): MenuItemConstructorOptions[] {
+  const mac = platform === 'darwin'
+  const line: MenuItemConstructorOptions = { type: 'separator' }
+  const appMenu: MenuItemConstructorOptions = {
+    label: 'PetalBook',
+    submenu: [
+      { role: 'about', label: s.about },
+      line,
+      { role: 'services', label: s.services },
+      line,
+      { role: 'hide', label: s.hide },
+      { role: 'hideOthers', label: s.hideOthers },
+      { role: 'unhide', label: s.showAll },
+      line,
+      { role: 'quit', label: s.quit },
+    ],
+  }
+  const file: MenuItemConstructorOptions = {
+    label: s.file,
+    submenu: [{ role: 'close', label: s.closeWindow }, ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }])],
+  }
+  const edit: MenuItemConstructorOptions = {
+    label: s.edit,
+    submenu: [
+      { role: 'undo', label: s.undo },
+      { role: 'redo', label: s.redo },
+      line,
+      { role: 'cut', label: s.cut },
+      { role: 'copy', label: s.copy },
+      { role: 'paste', label: s.paste },
+      { role: 'pasteAndMatchStyle', label: s.pasteAndMatch },
+      { role: 'selectAll', label: s.selectAll },
+      line,
+      { label: s.find, accelerator: 'CmdOrCtrl+F', click: () => actions.find() },
+    ],
+  }
+  const view: MenuItemConstructorOptions = {
+    label: s.view,
+    submenu: [
+      { role: 'reload', label: s.reload },
+      line,
+      { role: 'resetZoom', label: s.actualSize },
+      { role: 'zoomIn', label: s.zoomIn },
+      { role: 'zoomOut', label: s.zoomOut },
+      line,
+      { role: 'togglefullscreen', label: s.fullScreen },
+      ...(developer ? [line, { role: 'toggleDevTools' as const, label: s.devTools }] : []),
+    ],
+  }
+  const go: MenuItemConstructorOptions = {
+    label: s.go,
+    submenu: [
+      { label: s.back, accelerator: mac ? 'Cmd+[' : 'Alt+Left', click: () => actions.back() },
+      { label: s.forward, accelerator: mac ? 'Cmd+]' : 'Alt+Right', click: () => actions.forward() },
+      { label: s.home, accelerator: mac ? 'Cmd+Shift+H' : 'Alt+Home', click: () => actions.home() },
+    ],
+  }
+  const window: MenuItemConstructorOptions = {
+    label: s.window,
+    role: 'windowMenu',
+    submenu: [
+      { role: 'minimize', label: s.minimize },
+      { role: 'zoom', label: s.zoomWindow },
+    ],
+  }
+  const help: MenuItemConstructorOptions = {
+    label: s.help,
+    role: 'help',
+    submenu: [
+      { label: s.showData, click: () => actions.showData() },
+      { label: s.copyDiagnostics, click: () => actions.copyDiagnostics() },
+      { label: s.projectPage, click: () => actions.projectPage() },
+    ],
+  }
+  return [...(mac ? [appMenu] : []), file, edit, view, go, window, help]
+}

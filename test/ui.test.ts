@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { MenuItemConstructorOptions } from 'electron'
+import { cleanFileName } from '../src/main/downloadName.ts'
+import { menuTemplate, type MenuActions } from '../src/main/menu.ts'
+import { closeWindows } from '../src/main/closing.ts'
+import { buildReport, redact } from '../src/main/report.ts'
+import { pickLanguage, strings } from '../src/main/strings.ts'
+import { ManualClock } from './clock.ts'
+
+test('the language follows the first Chinese or English system language', () => {
+  assert.equal(pickLanguage(['zh-CN', 'en-US']), 'zh')
+  assert.equal(pickLanguage(['zh-Hant-TW']), 'zh')
+  assert.equal(pickLanguage(['en-GB', 'zh-CN']), 'en')
+  assert.equal(pickLanguage(['fr-FR', 'zh-Hans-CN']), 'zh')
+  assert.equal(pickLanguage(['fr-FR']), 'en')
+  assert.equal(pickLanguage([]), 'en')
+})
+
+test('both tables have the same keys and no empty string', () => {
+  assert.deepEqual(Object.keys(strings.zh).sort(), Object.keys(strings.en).sort())
+  for (const table of Object.values(strings)) for (const [key, value] of Object.entries(table)) assert.notEqual(value, '', key)
+})
+
+const actions = new Proxy({}, { get: () => () => {} }) as MenuActions
+
+// What Electron gives a role when no accelerator is named.
+const roleKeys: Record<string, string> = {
+  quit: 'CmdOrCtrl+Q', close: 'CmdOrCtrl+W', undo: 'CmdOrCtrl+Z', redo: 'Shift+CmdOrCtrl+Z', cut: 'CmdOrCtrl+X', copy: 'CmdOrCtrl+C',
+  paste: 'CmdOrCtrl+V', pasteandmatchstyle: 'Shift+CmdOrCtrl+V', selectall: 'CmdOrCtrl+A', reload: 'CmdOrCtrl+R', zoomin: 'CmdOrCtrl+Plus',
+  zoomout: 'CmdOrCtrl+-', resetzoom: 'CmdOrCtrl+0', minimize: 'CmdOrCtrl+M', hide: 'Cmd+H', hideothers: 'Cmd+Alt+H', toggledevtools: 'Alt+Cmd+I',
+}
+const flat = (items: MenuItemConstructorOptions[]): MenuItemConstructorOptions[] =>
+  items.flatMap((i) => [i, ...(Array.isArray(i.submenu) ? flat(i.submenu) : [])])
+const normal = (k: string) => k.replace(/CmdOrCtrl|Cmd|Command|Control|Ctrl/g, 'Mod').split('+').sort().join('+').toLowerCase()
+
+test("no menu shortcut takes a key the page uses", () => {
+  // Undo and redo are the same action in the page.
+  const pageKeys = ['Mod+K', 'Mod+B', 'Mod+I', 'Mod+E', 'Mod+S', 'Mod+Shift+S', 'Mod+Shift+7', 'Mod+Shift+8', 'Mod+Shift+9', 'Mod+Shift+Up',
+    'Mod+Shift+Down', 'Mod+/', 'Alt+Shift+N'].map(normal)
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const keys = flat(menuTemplate(platform, strings.en, actions, true))
+      .map((i) => i.accelerator ?? (i.role ? roleKeys[i.role.toLowerCase()] : undefined))
+      .filter((k): k is string => k !== undefined)
+      .map(normal)
+    assert.deepEqual(keys.filter((k) => pageKeys.includes(k)), [], platform)
+    assert.deepEqual(keys.filter((k, i) => keys.indexOf(k) !== i), [], `twice on ${platform}`)
+  }
+})
+
+test('every item has a label in the language; developer tools only when not packaged', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    for (const item of flat(menuTemplate(platform, strings.zh, actions, false))) {
+      if (item.type !== 'separator') assert.ok(item.label, `${platform} ${item.role}`)
+      assert.notEqual(item.role, 'toggleDevTools')
+    }
+  }
+  assert.ok(flat(menuTemplate('linux', strings.en, actions, true)).some((i) => i.role === 'toggleDevTools'))
+})
+
+function fakeWindow(closesAfter: number) {
+  let tries = 0
+  let destroyed = false
+  return {
+    isDestroyed: () => destroyed,
+    close: () => void (++tries >= closesAfter && (destroyed = true)),
+    destroy: () => void (destroyed = true),
+    tries: () => tries,
+  }
+}
+
+async function drive(clock: ManualClock, promise: Promise<boolean>): Promise<boolean> {
+  let result: boolean | undefined
+  void promise.then((r) => (result = r))
+  for (let i = 0; i < 200 && result === undefined; i++) {
+    await new Promise((r) => setImmediate(r))
+    clock.advance(100)
+  }
+  assert.notEqual(result, undefined)
+  return result as boolean
+}
+
+test('a window is asked to close again until the page lets it', async () => {
+  const clock = new ManualClock()
+  const window = fakeWindow(22)
+  assert.equal(await drive(clock, closeWindows([window], { ask: async () => assert.fail('asked'), clock })), true)
+  assert.equal(window.tries(), 22)
+})
+
+test('a window that still refuses after 5 s is asked about', async () => {
+  for (const [answer, closed] of [['keep', false], ['quit', true]] as const) {
+    const clock = new ManualClock()
+    const window = fakeWindow(Infinity)
+    let asked = 0
+    const result = await drive(clock, closeWindows([window], { ask: async () => (asked++, answer), clock }))
+    assert.equal(result, closed)
+    assert.equal(asked, 1)
+    assert.equal(window.tries(), 50)
+    assert.equal(window.isDestroyed(), closed)
+  }
+})
+
+test('a download name cannot leave its folder or be refused by a system', () => {
+  assert.equal(cleanFileName('notes.zip'), 'notes.zip')
+  assert.equal(cleanFileName('我的笔记.md'), '我的笔记.md')
+  assert.equal(cleanFileName('../../etc/passwd'), '_.._etc_passwd')
+  assert.equal(cleanFileName('a<b>:c"d|e?f*g\u0001.txt'), 'a_b__c_d_e_f_g_.txt')
+  assert.equal(cleanFileName('...'), 'download')
+  assert.equal(cleanFileName('CON.txt'), '_CON.txt')
+  assert.equal(cleanFileName('name. '), 'name')
+  const long = cleanFileName(`${'长'.repeat(300)}.tar.gz`)
+  assert.ok(Buffer.byteLength(long) <= 240 && long.endsWith('.gz'))
+})
+
+test('a report holds no data path, home, page name, query or token', () => {
+  const places = { root: '/home/ada/.local/share/petalbook', home: '/home/ada' }
+  const line = redact(
+    'level=ERROR msg="write failed" path="Inbox/Secret plan.md" err="open /home/ada/.local/share/petalbook/spaces/a/Inbox/Secret plan.md: denied" url=/app/enter?ticket=abc x=/home/ada/Documents token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    places,
+  )
+  for (const secret of ['Secret', 'plan', '/home/ada', 'ticket=abc', 'AAAAAAAAAA']) assert.equal(line.includes(secret), false, `${secret} in ${line}`)
+  assert.ok(line.includes('write failed'))
+  const windows = redact('open C:\\\\Users\\\\Ada\\\\AppData\\\\Roaming\\\\PetalBook\\\\local.db', { root: 'C:\\Users\\Ada\\AppData\\Roaming\\PetalBook', home: 'C:\\Users\\Ada' })
+  assert.equal(windows.includes('Ada'), false, windows)
+  const report = buildReport({ app: '0.1.0', engine: 'v0.2.0', electron: '45', system: 'linux 7 x64', state: 'crashed', reason: 'signal SIGKILL', lines: ['in /home/ada/x'], places })
+  assert.ok(report.includes('PetalBook 0.1.0') && report.includes('SIGKILL') && !report.includes('/home/ada'))
+})
