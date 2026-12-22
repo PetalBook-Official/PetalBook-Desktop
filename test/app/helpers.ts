@@ -24,6 +24,8 @@ export interface Run {
   electron: ElectronApplication
   page: Page
   exited: Promise<void>
+  // The app's own process: on Windows electron.process() is a command shell around it.
+  pid: number
 }
 
 export function args(data: string): string[] {
@@ -38,6 +40,7 @@ export function trial(): Trial {
   const home = join(dir, 'home')
   mkdirSync(home)
   const children: ChildProcess[] = []
+  const pids: number[] = []
   return {
     dir,
     data,
@@ -59,14 +62,16 @@ export function trial(): Trial {
       const child = electron.process()
       children.push(child)
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+      const pid = await electron.evaluate(() => process.pid)
+      pids.push(pid)
       const page = await placePage(electron)
-      return { electron, page, exited }
+      return { electron, page, exited, pid }
     },
     clean() {
       for (const child of children) {
         if (child.exitCode !== null || child.signalCode !== null) continue
         // On Windows a killed process leaves its children, which hold the folder.
-        if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' })
+        if (process.platform === 'win32') for (const pid of [child.pid, ...pids]) spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' })
         else child.kill('SIGKILL')
       }
       try {
@@ -93,7 +98,7 @@ export async function standing(run: Run): Promise<string> {
   ])
   if (answers) return 'the main process answers'
   if (process.platform !== 'darwin') return 'the main process does not answer'
-  const sample = spawnSync('/usr/bin/sample', [String(run.electron.process().pid), '2'], { encoding: 'utf8', timeout: 60_000 })
+  const sample = spawnSync('/usr/bin/sample', [String(run.pid), '2'], { encoding: 'utf8', timeout: 60_000 })
   return `the main process does not answer\n${sample.stdout.split('\n').slice(0, 120).join('\n')}`
 }
 

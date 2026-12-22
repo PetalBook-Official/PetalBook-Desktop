@@ -40,7 +40,7 @@ test('the shell killed while typing: the engine is gone within a second', async 
   await newPage(run.page, 'Killed shell')
   await type(run.page, ' Typing when the shell dies.')
   assert.equal(await listening(port(app.data)), true)
-  run.electron.process().kill('SIGKILL')
+  process.kill(run.pid, 'SIGKILL')
   const ms = await until(async () => !(await listening(port(app.data))), 'the engine gone', 5_000)
   t.diagnostic(`the engine was gone after ${ms} ms`)
   assert.ok(ms < 1_000, `${ms} ms`)

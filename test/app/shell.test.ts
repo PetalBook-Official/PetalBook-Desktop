@@ -125,7 +125,7 @@ test('a file download from the engine is saved where the dialog says', async () 
     const state = await standing(run)
     if (state !== 'the main process answers') {
       // Nothing after this can work, and nothing would end.
-      run.electron.process().kill('SIGKILL')
+      process.kill(run.pid, 'SIGKILL')
       throw new Error(`${error.message}; ${state}`)
     }
     throw new Error(`${error.message}; ${JSON.stringify(await run.electron.evaluate(() => (globalThis as { downloads?: string[] }).downloads ?? 'no download'))}`)
