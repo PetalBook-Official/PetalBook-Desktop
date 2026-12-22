@@ -19,7 +19,7 @@
     "electron": "node node_modules/electron/install.js",
     "fetch": "node scripts/fetch.ts",
     "build": "node scripts/build.ts",
-    "test:app": "npm run electron && npm run build && node --test --test-concurrency=1 \"test/app/*.test.ts\"",
+    "test:app": "npm run electron && npm run build && node --test --test-concurrency=1 --test-timeout=600000 \"test/app/*.test.ts\"",
     "start": "npm run electron && npm run build && electron .",
     "package": "npm run electron && npm run build && electron-builder --config electron-builder.json --publish never",
     "smoke": "node scripts/smoke.ts",
