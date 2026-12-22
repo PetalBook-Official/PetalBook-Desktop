@@ -30,6 +30,7 @@ export function filledIn(contents: WebContents, expression: string): Promise<str
 export interface WindowsHost {
   session: Session
   strings: Strings
+  // The place's origin, also while its engine is down.
   origin(): string | null
   savedPlace(): SavedWindow | undefined
   savePlace(place: SavedWindow): void
@@ -62,6 +63,11 @@ export class Windows {
   current(): BrowserWindow | undefined {
     const focused = BrowserWindow.getFocusedWindow()
     return focused && this.all.has(focused) ? focused : (this.main ?? this.list()[0])
+  }
+
+  // A window that cannot load stays as it is; a download is not a page.
+  show(url: string, window = this.open()): Promise<void> {
+    return window.loadURL(url).catch(() => {})
   }
 
   focus(): void {
@@ -103,6 +109,8 @@ export class Windows {
       this.all.delete(window)
       this.closing.delete(window)
       if (this.main === window) this.main = undefined
+      // Not reached by closing the last window, which quits first.
+      if (this.all.size === 0) this.host.quit()
     })
     // Windows: the person logs out or shuts down.
     window.on('query-session-end', (event) => {
@@ -166,7 +174,7 @@ export class Windows {
     contents.on('will-attach-webview', (event) => event.preventDefault())
     contents.setWindowOpenHandler(({ url }) => {
       // Deferred, so that no window is made inside the handler.
-      if (go(url)) setImmediate(() => void this.open().loadURL(url))
+      if (go(url)) setImmediate(() => void this.show(url))
       return { action: 'deny' }
     })
     contents.on('context-menu', (_event, params) => {

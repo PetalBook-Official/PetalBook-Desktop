@@ -48,7 +48,13 @@ export class FindBars {
       window.off('resize', place)
       window.webContents.off('found-in-page', result)
     })
-    window.once('closed', () => this.bars.delete(window))
+    // A window that closes does not end a view's contents. After close() the
+    // view has none left, and asking it throws.
+    window.once('closed', () => {
+      if (this.bars.get(window) !== view) return
+      this.bars.delete(window)
+      view.webContents.close()
+    })
     void view.webContents.loadFile(join(__dirname, 'pages', 'find.html')).then(() => view.webContents.focus())
   }
 

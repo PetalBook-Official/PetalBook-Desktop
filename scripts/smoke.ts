@@ -1,5 +1,5 @@
 // Checks the packaged app where it was built:
-//   node scripts/smoke.ts [--arch x64|arm64]
+//   node scripts/smoke.ts [--arch x64|arm64] [--exe an installed app]
 // It starts with --smoke-test and a data root of its own, loads the engine's
 // page, quits and leaves no engine; it refuses to run without the sandbox; the
 // git it uses clones over https with the environment the engine would give it;
@@ -15,11 +15,13 @@ import { parseArgs } from 'node:util'
 import { engineEnv, enginePaths, shippedGit, systemGit } from '../src/main/engineEnv.ts'
 import { readPins } from './pins.ts'
 
-const { values } = parseArgs({ options: { arch: { type: 'string', default: process.arch } } })
+const { values } = parseArgs({ options: { arch: { type: 'string', default: process.arch }, exe: { type: 'string' } } })
 const out = fileURLToPath(new URL('../out', import.meta.url))
 const platform = process.platform
 
 function packaged(): { exe: string; resources: string; bundle?: string } {
+  // An installed app, elsewhere than where it was built.
+  if (values.exe) return { exe: values.exe, resources: path.join(path.dirname(values.exe), 'resources') }
   if (platform === 'darwin') {
     const bundle = path.join(out, values.arch === 'x64' ? 'mac' : `mac-${values.arch}`, 'PetalBook.app')
     return { bundle, exe: path.join(bundle, 'Contents/MacOS/PetalBook'), resources: path.join(bundle, 'Contents/Resources') }
@@ -58,7 +60,7 @@ try {
 
   const refused = start('nosandbox', ['--no-sandbox'])
   assert.notEqual(refused.status, 0)
-  assert.match(refused.stderr, /sandbox/i)
+  assert.match(readFileSync(path.join(temp, 'nosandbox', 'smoke.json'), 'utf8'), /sandbox/i)
   console.log('refuses to run without the sandbox')
 
   const where = enginePaths({ packaged: true, resources: app.resources, appRoot: '', platform, arch: values.arch, path })

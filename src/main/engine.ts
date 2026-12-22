@@ -83,6 +83,11 @@ export class Supervisor {
     return this.state === 'ready' ? this.current : undefined
   }
 
+  // Where the engine listens, or listened last: the origin of the pages shown.
+  get address(): string | undefined {
+    return this.current?.address
+  }
+
   // The last lines the engine wrote to stderr, without query strings.
   tail(): string[] {
     return [...this.lines]

@@ -45,8 +45,8 @@ const sandboxOff = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.en
 app.enableSandbox()
 
 function refuseToStart(message: string): void {
-  // Before the app is ready this prints; afterwards it is a dialog.
-  if (smokeTest) process.stderr.write(`${message}\n`)
+  // Before the app is ready the box is only printed, on Linux.
+  if (smokeTest) writeFileSync(join(root, 'smoke.json'), `${JSON.stringify({ ok: false, reason: message })}\n`)
   else dialog.showErrorBox(s.errorTitle, message)
   app.exit(1)
 }
@@ -128,7 +128,9 @@ async function run(): Promise<void> {
   const windows = new Windows({
     session: ses,
     strings: s,
-    origin,
+    // A link followed while the engine is down is still a link of this place,
+    // not one for the system's browser.
+    origin: () => (engine.address ? `http://${engine.address}` : null),
     savedPlace: () => settings.window,
     savePlace: (place) => {
       settings.window = place
@@ -231,7 +233,7 @@ async function run(): Promise<void> {
     if (!ready) return
     const open = windows.list()
     if (open.length === 0) {
-      await windows.open().loadURL(await enterUrl(ready))
+      await windows.show(await enterUrl(ready))
       return
     }
     // After a restart. A new cookie first; then each window loads its path
@@ -250,7 +252,7 @@ async function run(): Promise<void> {
         contents.reload()
       }
       // The port changed: the old origin is gone.
-      else await window.loadURL(new URL(url.pathname + url.search + url.hash, originOf(ready)).href)
+      else await windows.show(new URL(url.pathname + url.search + url.hash, originOf(ready)).href, window)
     }
   }
 
@@ -264,7 +266,7 @@ async function run(): Promise<void> {
       channel: app.isPackaged ? 'stable' : 'dev',
     }),
     openExternal: (url) => shell.openExternal(url),
-    openWindow: (url) => void windows.open().loadURL(url),
+    openWindow: (url) => void windows.show(url),
     setTitle: () => {},
     setTheme: (mode) => (nativeTheme.themeSource = mode),
     placeName: () => s.thisComputer,
@@ -300,7 +302,8 @@ async function run(): Promise<void> {
           forward: () => history()?.goForward(),
           home: () => {
             const at = origin()
-            if (at) void windows.current()?.loadURL(`${at}/`).catch(() => {})
+            const window = windows.current()
+            if (at && window) void windows.show(`${at}/`, window)
           },
           showData: () => void shell.openPath(root),
           copyDiagnostics,

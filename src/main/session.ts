@@ -27,15 +27,17 @@ export function configureSession(ses: Session, origin: () => string | null, s: S
     const name = cleanFileName(item.getFilename())
     item.setSaveDialogOptions({ defaultPath: join(app.getPath('downloads'), name) })
     const opener = BrowserWindow.fromWebContents(contents)
-    // A window opened only for the download has nothing to show.
-    const window = contents.getURL() === '' ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
-    if (contents.getURL() === '') opener?.destroy()
+    // A window opened only for the download has nothing to show; it goes when
+    // the download ends, and the progress is on another.
+    const blank = contents.getURL() === ''
+    const window = blank ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
     item.on('updated', () => {
       const total = item.getTotalBytes()
       if (window && !window.isDestroyed()) window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
     })
     item.once('done', (_done, state) => {
       if (window && !window.isDestroyed()) window.setProgressBar(-1)
+      if (blank) opener?.destroy()
       if (state === 'interrupted') dialog.showErrorBox(s.downloadFailed, name)
     })
   })

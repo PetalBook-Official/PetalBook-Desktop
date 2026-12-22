@@ -77,10 +77,11 @@ test('portFree sees a listener', async () => {
 
 test('the data root of each system, and the override for trials', () => {
   const base = { appData: '/Users/a/Library/Application Support', home: '/home/a', env: {}, override: '' }
-  assert.equal(dataRoot({ ...base, platform: 'darwin' }), '/Users/a/Library/Application Support/PetalBook')
-  assert.equal(dataRoot({ ...base, platform: 'linux' }), '/home/a/.local/share/petalbook')
-  assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: '/x' } }), '/x/petalbook')
-  assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: 'rel' } }), '/home/a/.local/share/petalbook')
+  // join and isAbsolute are those of the system the tests run on.
+  assert.equal(dataRoot({ ...base, platform: 'darwin' }), join(base.appData, 'PetalBook'))
+  assert.equal(dataRoot({ ...base, platform: 'linux' }), join('/home/a', '.local', 'share', 'petalbook'))
+  assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: '/x' } }), join('/x', 'petalbook'))
+  assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: 'rel' } }), join('/home/a', '.local', 'share', 'petalbook'))
   assert.equal(dataRoot({ ...base, platform: 'linux', override: '/tmp/t' }), '/tmp/t')
   assert.throws(() => dataRoot({ ...base, platform: 'linux', override: 'rel' }), /absolute/)
 })

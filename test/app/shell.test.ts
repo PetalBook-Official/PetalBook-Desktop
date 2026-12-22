@@ -123,8 +123,26 @@ test('a file download from the engine is saved where the dialog says', async () 
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
 })
 
+test('a download opened in a new window leaves no empty window behind', async () => {
+  const target = join(app.dir, 'again.bin')
+  await run.electron.evaluate(({ session }, target) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => item.setSavePath(target))
+  }, target)
+  await run.page.evaluate(async () => {
+    const space = location.pathname.split('/')[2]
+    const made = await (await fetch(`/api/spaces/${space}/pages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"meta":{"title":"Another"}}' })).json()
+    const asset = await (
+      await fetch(`/api/spaces/${space}/pages/${made.meta.id}/assets?name=more.bin`, { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'more bytes' })
+    ).json()
+    window.open(`/api/spaces/${space}/files${asset.path}`, '_blank', 'noopener')
+  })
+  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'more bytes', 'the saved file')
+  await until(async () => (await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 1, 'the empty window gone')
+})
+
 test('find in page counts the matches', async () => {
-  const opened = run.electron.waitForEvent('window')
+  // Named, as the report of an earlier window may still be on its way.
+  const opened = run.electron.waitForEvent('window', (w) => w.url().endsWith('find.html'))
   await run.electron.evaluate(({ Menu }) => {
     const edit = Menu.getApplicationMenu()?.items.find((i) => i.label === 'Edit')
     edit?.submenu?.items.find((i) => i.label.startsWith('Find'))?.click()
@@ -151,8 +169,11 @@ test('a second start focuses the first and starts no engine', async () => {
 
 test('what the page stores survives a restart of the app', async () => {
   await run.page.evaluate(() => localStorage.setItem('pb.trial', 'kept'))
+  const child = run.electron.process()
   await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
   await run.exited
+  // A crash on the way out would lose what was not yet on disk.
+  assert.deepEqual([child.exitCode, child.signalCode], [0, null])
   run = await app.launch()
   assert.equal(await run.page.evaluate(() => localStorage.getItem('pb.trial')), 'kept')
 })
