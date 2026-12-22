@@ -56,7 +56,11 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
     item.once('done', (_done, state) => {
       if (window && !window.isDestroyed()) window.setProgressBar(-1)
       if (blank) opener?.destroy()
-      if (state === 'interrupted') dialog.showErrorBox(s.downloadFailed, name)
+      if (state !== 'interrupted') return
+      // Not showErrorBox: it stops this process, and the pages with it, until
+      // somebody answers.
+      const box = { type: 'error', message: s.downloadFailed, detail: name } as const
+      void (window && !window.isDestroyed() ? dialog.showMessageBox(window, box) : dialog.showMessageBox(box))
     })
   })
 

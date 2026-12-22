@@ -66,6 +66,7 @@ jobs:
           npm run smoke -- --exe /opt/PetalBook/petalbook
       - name: Test the running app
         if: matrix.os != 'linux'
+        timeout-minutes: 15
         run: npm run test:app
 
   release:

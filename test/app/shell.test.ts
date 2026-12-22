@@ -106,6 +106,8 @@ test('a file download from the engine is saved where the dialog says', async () 
     session.fromPartition('persist:local').once('will-download', (_event, item) => {
       ;(globalThis as { suggested?: string | undefined }).suggested = item.getSaveDialogOptions().defaultPath
       item.setSavePath(target)
+      const seen = ((globalThis as { downloads?: string[] }).downloads = [`started ${item.getURL().split('/').at(-1)}`])
+      item.once('done', (_done, state) => seen.push(`${state} ${item.getReceivedBytes()}/${item.getTotalBytes()} ${item.getLastModifiedTime()}`))
     })
   }, target)
   const url = await run.page.evaluate(async () => {
@@ -119,8 +121,36 @@ test('a file download from the engine is saved where the dialog says', async () 
   await run.page.evaluate((url) => {
     location.href = url
   }, url)
-  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file')
+  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file').catch(async (error: Error) => {
+    throw new Error(`${error.message}; ${JSON.stringify(await run.electron.evaluate(() => (globalThis as { downloads?: string[] }).downloads ?? 'no download'))}`)
+  })
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
+})
+
+test('a failed download is told without holding up the app', async () => {
+  const told = await run.electron.evaluate(async ({ app, BrowserWindow, dialog, session }) => {
+    const calls: string[] = []
+    const before = { box: dialog.showMessageBox, error: dialog.showErrorBox }
+    // The blocking box would stop the main process, and with it the page.
+    dialog.showErrorBox = (title) => void calls.push(`blocking: ${title}`)
+    dialog.showMessageBox = ((...given: unknown[]) => {
+      const options = given.at(-1) as { message: string; detail?: string }
+      calls.push(`${options.message}: ${options.detail}`)
+      return Promise.resolve({ response: 0, checkboxChecked: false })
+    }) as typeof dialog.showMessageBox
+    const done: ((event: unknown, state: string) => void)[] = []
+    const item = {
+      getFilename: () => 'big.bin',
+      setSaveDialogOptions: () => {},
+      on: () => {},
+      once: (_name: string, handler: (event: unknown, state: string) => void) => done.push(handler),
+    }
+    session.fromPartition('persist:local').emit('will-download', {}, item, BrowserWindow.getAllWindows()[0]!.webContents)
+    for (const handler of done) handler({}, 'interrupted')
+    Object.assign(dialog, { showMessageBox: before.box, showErrorBox: before.error })
+    return { calls, ready: app.isReady() }
+  })
+  assert.deepEqual(told.calls, ['The download did not finish: big.bin'])
 })
 
 test('a download opened in a new window leaves no empty window behind', async () => {
