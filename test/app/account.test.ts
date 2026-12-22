@@ -186,7 +186,12 @@ async function launch(dir: string, app: string, started: ChildProcess[]): Promis
   // Downloads go to a folder of the trial, without a dialog, and are listed.
   await electron.evaluate(({ dialog, session }, folder) => {
     // A message box needs a display.
-    dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox
+    const asked: string[] = []
+    ;(globalThis as { asked?: string[] }).asked = asked
+    dialog.showMessageBox = (async (...given: unknown[]) => {
+      asked.push((given.at(-1) as { message: string }).message)
+      return { response: 0, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
     const saved: string[] = []
     ;(globalThis as { saved?: string[] }).saved = saved
     session.fromPartition('persist:account').prependListener('will-download', (_event, item) => {
@@ -439,7 +444,11 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   holder.stdin.write(`${randomBytes(32).toString('base64url')}\n`)
   await new Promise((resolve) => holder.stdout.once('data', resolve))
 
+  // Said at once, so that a step that never ends can be told.
+  const step = (what: string) => console.error(`step: ${what}`)
+  step('the engine is held')
   const run = await launch(own.dir, folder, started)
+  step('launched')
   // The windows as they stand: the account's, and the engine's view if any.
   const state = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
@@ -455,6 +464,7 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   const openLocal = () => menu(run, ['Pages on This Computer', '本机页面'])
 
   await openLocal()
+  step('this computer’s pages asked for')
   await until(async () => /^(Starting PetalBook…|正在启动 PetalBook…)$/.test(await title()), 'the starting view')
   assert.deepEqual(await state(), alone)
   await until(async () => /could not start|无法启动/.test(await title()), 'the failure', 60_000)
@@ -462,6 +472,7 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   assert.match(await view()!.locator('#quit').innerText(), /^(Close|关闭)$/)
   await view()!.locator('#quit').click().catch(() => {})
   await until(async () => !(await state()).view, 'the view closed')
+  step('the view closed')
   // The app goes on, and so does the account.
   assert.equal((await state()).account, true)
   assert.equal(await run.page.title(), 'Stand-in')
@@ -473,6 +484,7 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await until(async () => !(await state()).view, 'the view closed by its frame')
   assert.equal((await state()).account, true)
 
+  step('the view closed by its frame')
   // The folder is free again: Restart in the view opens the pages.
   await openLocal()
   await until(async () => /could not start|无法启动/.test(await title()), 'the failure once more', 60_000)
@@ -483,6 +495,7 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await until(() => run.electron.windows().some((w) => isLocal(w.url())), 'this computer’s page', 60_000)
   await until(async () => !(await state()).view, 'the view gone')
 
+  step('restarted')
   // An engine that stops is told of on this computer's window only.
   await menu(run, ['Your Account', '你的账号'])
   process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
@@ -490,7 +503,15 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   const stopped = await state()
   assert.equal(stopped.account, true)
   assert.ok(stopped.parent && isLocal(stopped.parent), `on ${stopped.parent}`)
-  await quit(run)
+  step('the stopped view; quitting')
+  await run.electron.evaluate(({ app }) => void setImmediate(() => app.quit()))
+  const ended = await Promise.race([run.exited.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 30_000).unref())])
+  if (ended) return
+  const left = await run.electron.evaluate(({ BrowserWindow }) => ({
+    asked: (globalThis as { asked?: string[] }).asked,
+    windows: BrowserWindow.getAllWindows().map((w) => ({ url: w.webContents.getURL(), modal: w.isModal(), visible: w.isVisible() })),
+  }))
+  assert.fail(`the app did not end: ${JSON.stringify(left)}`)
 })
 
 test('unsent text of the server’s window is put on disk, also as the session ends', async (t) => {
