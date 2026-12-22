@@ -1,7 +1,7 @@
 // Runs the unpackaged app with the real pinned engine (npm run fetch first).
 // Every run has its own data root and home, never the account's.
 import assert from 'node:assert/strict'
-import type { ChildProcess } from 'node:child_process'
+import { spawnSync, type ChildProcess } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
@@ -24,6 +24,8 @@ export interface Run {
   electron: ElectronApplication
   page: Page
   exited: Promise<void>
+  // The app's own process: on Windows electron.process() is a command shell around it.
+  pid: number
 }
 
 export function args(data: string): string[] {
@@ -37,7 +39,7 @@ export function trial(): Trial {
   const data = join(dir, 'data')
   const home = join(dir, 'home')
   mkdirSync(home)
-  const children: ChildProcess[] = []
+  const children: { child: ChildProcess; pid?: number }[] = []
   return {
     dir,
     data,
@@ -57,18 +59,47 @@ export function trial(): Trial {
         },
       })
       const child = electron.process()
-      children.push(child)
+      const started: { child: ChildProcess; pid?: number } = { child }
+      children.push(started)
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+      const pid = await electron.evaluate(() => process.pid)
+      started.pid = pid
       const page = await placePage(electron)
-      return { electron, page, exited }
+      return { electron, page, exited, pid }
     },
     clean() {
-      for (const child of children) {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      for (const { child, pid } of children) {
+        if (child.exitCode !== null || child.signalCode !== null) continue
+        // On Windows a killed process leaves its children, which hold the folder.
+        if (process.platform === 'win32') for (const id of [child.pid, pid ?? child.pid]) spawnSync('taskkill', ['/T', '/F', '/PID', String(id)], { stdio: 'ignore' })
+        else child.kill('SIGKILL')
       }
-      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+      try {
+        rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+      } catch (error) {
+        throw new Error(`${(error as Error).message}\n${processes()}`)
+      }
     },
   }
+}
+
+// What still runs, for a folder that cannot be removed.
+function processes(): string {
+  if (process.platform !== 'win32') return ''
+  const ask = "Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'electron|petalbook|git' } | Select-Object ProcessId, ParentProcessId, CommandLine | Format-List | Out-String -Width 300"
+  return spawnSync('powershell', ['-NoProfile', '-Command', ask], { encoding: 'utf8', timeout: 30_000 }).stdout
+}
+
+// Where the app's main process stands, for one that no longer answers.
+export async function standing(run: Run): Promise<string> {
+  const answers = await Promise.race([
+    run.electron.evaluate(() => true).catch(() => false),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000)),
+  ])
+  if (answers) return 'the main process answers'
+  if (process.platform !== 'darwin') return 'the main process does not answer'
+  const sample = spawnSync('/usr/bin/sample', [String(run.pid), '2'], { encoding: 'utf8', timeout: 60_000 })
+  return `the main process does not answer\n${sample.stdout.split('\n').slice(0, 120).join('\n')}`
 }
 
 // The window on the place; a slow start shows a view of the shell's own first.

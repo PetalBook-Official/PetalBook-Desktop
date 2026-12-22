@@ -115,7 +115,7 @@ test('what the page kept under the old port is there under the new one', async (
   await quit(run)
 })
 
-test('a data folder that cannot be made: the message, and no process left', { skip: process.platform === 'win32' }, async (t) => {
+test('a data folder that cannot be made: the message, and no process left (Linux)', { skip: process.platform === 'win32' }, async (t) => {
   const app = trial()
   t.after(app.clean)
   // A file where the folder should be.
@@ -127,11 +127,17 @@ test('a data folder that cannot be made: the message, and no process left', { sk
   t.after(() => child.kill('SIGKILL'))
   let said = ''
   child.stderr.on('data', (chunk) => (said += chunk))
-  const code = await new Promise((resolve, reject) => {
-    child.once('exit', (code, signal) => resolve(code ?? signal))
-    setTimeout(() => reject(new Error(`still running after 15 s: ${said}`)), 15_000).unref()
-  })
-  t.diagnostic(`ended with ${code}`)
+  if (process.platform === 'linux') {
+    const code = await new Promise((resolve, reject) => {
+      child.once('exit', (code, signal) => resolve(code ?? signal))
+      setTimeout(() => reject(new Error(`still running after 15 s: ${said}`)), 15_000).unref()
+    })
+    t.diagnostic(`ended with ${code}`)
+  } else {
+    // The box waits for a person, whom there is none of here: that the app ends
+    // after it is in docs/checklist.md.
+    await until(() => said.includes('cannot use its data folder'), 'the message')
+  }
   assert.match(said, /cannot use its data folder/)
   assert.equal(said.includes('JavaScript error'), false)
 })

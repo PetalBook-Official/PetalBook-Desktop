@@ -3,9 +3,11 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFileSync, existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
-import { appRoot, args, enginePids, port, type Run, skipWelcome, trial, until } from './helpers.ts'
+import { appRoot, args, enginePids, port, type Run, skipWelcome, standing, trial, until } from './helpers.ts'
 
 const app = trial()
 let run: Run
@@ -106,6 +108,8 @@ test('a file download from the engine is saved where the dialog says', async () 
     session.fromPartition('persist:local').once('will-download', (_event, item) => {
       ;(globalThis as { suggested?: string | undefined }).suggested = item.getSaveDialogOptions().defaultPath
       item.setSavePath(target)
+      const seen = ((globalThis as { downloads?: string[] }).downloads = [`started ${item.getURL().split('/').at(-1)}`])
+      item.once('done', (_done, state) => seen.push(`${state} ${item.getReceivedBytes()}/${item.getTotalBytes()} ${item.getLastModifiedTime()}`))
     })
   }, target)
   const url = await run.page.evaluate(async () => {
@@ -119,8 +123,125 @@ test('a file download from the engine is saved where the dialog says', async () 
   await run.page.evaluate((url) => {
     location.href = url
   }, url)
-  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file')
+  await until(() => existsSync(target) && readFileSync(target, 'utf8') === 'the bytes', 'the saved file').catch(async (error: Error) => {
+    const state = await standing(run)
+    if (state !== 'the main process answers') {
+      // Nothing after this can work, and nothing would end.
+      process.kill(run.pid, 'SIGKILL')
+      throw new Error(`${error.message}; ${state}`)
+    }
+    throw new Error(`${error.message}; ${JSON.stringify(await run.electron.evaluate(() => (globalThis as { downloads?: string[] }).downloads ?? 'no download'))}`)
+  })
   assert.match((await run.electron.evaluate(() => (globalThis as { suggested?: string }).suggested)) ?? '', /data-[0-9a-f]{8}\.bin$/)
+})
+
+for (const [how, broken] of [
+  ['the connection drops', true],
+  ['the server refuses', false],
+] as const) {
+  test(`a download that fails is told once, without holding up the app: ${how}`, async (t) => {
+    const server = createServer((_request, response) => {
+      if (!broken) return void response.writeHead(403).end()
+      response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="big.bin"', 'content-length': '1000000' })
+      response.write('x'.repeat(1000), () => response.destroy())
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => server.close())
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/big.bin`
+    await run.electron.evaluate(({ BrowserWindow, dialog, session }, { url, target }) => {
+      const seen = { told: [] as string[], progress: [] as number[], ended: 0 }
+      Object.assign(globalThis, { seen, before: { box: dialog.showMessageBox, error: dialog.showErrorBox } })
+      // The blocking box would stop the main process, and with it the page.
+      dialog.showErrorBox = (title) => void seen.told.push(`blocking: ${title}`)
+      dialog.showMessageBox = ((...given: unknown[]) => {
+        const options = given.at(-1) as { message: string; detail?: string }
+        seen.told.push(`${options.message}: ${options.detail}`)
+        return Promise.resolve({ response: 0, checkboxChecked: false })
+      }) as typeof dialog.showMessageBox
+      BrowserWindow.getAllWindows()[0]!.setProgressBar = (value) => void seen.progress.push(value)
+      const places = session.fromPartition('persist:local')
+      places.once('will-download', (_event, item) => {
+        item.setSavePath(target)
+        item.once('done', () => seen.ended++)
+      })
+      BrowserWindow.getAllWindows()[0]!.webContents.downloadURL(url)
+    }, { url, target: join(app.dir, `failed-${broken}.bin`) })
+    const seen = () => run.electron.evaluate(() => (globalThis as unknown as { seen: { told: string[]; progress: number[]; ended: number } }).seen)
+    await until(async () => (await seen()).told.length > 0, 'the message')
+    await until(async () => (await seen()).ended === 1, 'the end of the download')
+    const { told, progress } = await seen()
+    await run.electron.evaluate(({ dialog }) => {
+      const { box, error } = (globalThis as unknown as { before: { box: typeof dialog.showMessageBox; error: typeof dialog.showErrorBox } }).before
+      Object.assign(dialog, { showMessageBox: box, showErrorBox: error })
+    })
+    assert.deepEqual(told, ['The download did not finish: big.bin'])
+    // Whatever was drawn on the icon is taken away again.
+    if (progress.length > 0) assert.equal(progress.at(-1), -1)
+  })
+}
+
+test('a download that drops once and goes on is not given up', async (t) => {
+  const whole = 'x'.repeat(200_000)
+  let requests = 0
+  const server = createServer((request, response) => {
+    const from = Number(/bytes=(\d+)-/.exec(request.headers.range ?? '')?.[1] ?? 0)
+    const headers = { 'content-type': 'application/octet-stream', 'accept-ranges': 'bytes', etag: '"1"', 'content-length': String(whole.length - from) }
+    response.writeHead(from ? 206 : 200, from ? { ...headers, 'content-range': `bytes ${from}-${whole.length - 1}/${whole.length}` } : headers)
+    if (requests++ > 0) return void response.end(whole.slice(from))
+    response.write(whole.slice(0, 100_000), () => setTimeout(() => response.destroy(), 200))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const target = join(app.dir, 'resumed.bin')
+  await run.electron.evaluate(({ BrowserWindow, session }, { url, target }) => {
+    session.fromPartition('persist:local').once('will-download', (_event, item) => {
+      item.setSavePath(target)
+      item.once('done', (_done, state) => ((globalThis as { resumed?: string }).resumed = state))
+    })
+    BrowserWindow.getAllWindows()[0]!.webContents.downloadURL(url)
+  }, { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/resumed.bin`, target })
+  const state = () => run.electron.evaluate(() => (globalThis as { resumed?: string }).resumed)
+  await until(async () => (await state()) !== undefined, 'the end of the download')
+  assert.equal(await state(), 'completed')
+  assert.equal(readFileSync(target, 'utf8') === whole, true)
+  assert.ok(requests > 1)
+})
+
+test('only a download that takes a while shows its progress on the icon', async () => {
+  // On macOS drawing on the Dock icon waits for a service of the system, and the
+  // whole app with it; a small file must not depend on that.
+  const calls = await run.electron.evaluate(async ({ BrowserWindow, session }) => {
+    const window = BrowserWindow.getAllWindows()[0]!
+    const calls: string[] = []
+    const before = window.setProgressBar
+    let now = 'short'
+    window.setProgressBar = (value: number) => void calls.push(`${now} ${value}`)
+    const start = () => {
+      const handlers: Record<string, (event: unknown, state: string) => void> = {}
+      const item = {
+        getFilename: () => 'a.bin',
+        getTotalBytes: () => 100,
+        getReceivedBytes: () => 50,
+        setSaveDialogOptions: () => {},
+        on: (name: string, handler: (event: unknown, state: string) => void) => (handlers[name] = handler),
+        once: (name: string, handler: (event: unknown, state: string) => void) => (handlers[name] = handler),
+      }
+      session.fromPartition('persist:local').emit('will-download', {}, item, window.webContents)
+      return handlers
+    }
+    const short = start()
+    short['updated']!({}, 'progressing')
+    short['done']!({}, 'completed')
+    now = 'long'
+    const long = start()
+    long['updated']!({}, 'progressing')
+    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    long['updated']!({}, 'progressing')
+    long['done']!({}, 'completed')
+    window.setProgressBar = before
+    return calls
+  })
+  assert.deepEqual(calls, ['long 0.5', 'long -1'])
 })
 
 test('a download opened in a new window leaves no empty window behind', async () => {

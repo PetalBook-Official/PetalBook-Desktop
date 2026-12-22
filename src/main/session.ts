@@ -49,15 +49,35 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
     // the download ends, and the progress is on another.
     const blank = contents.getURL() === ''
     const window = blank ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
-    item.on('updated', () => {
-      const total = item.getTotalBytes()
-      if (window && !window.isDestroyed()) window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
-    })
-    item.once('done', (_done, state) => {
-      if (window && !window.isDestroyed()) window.setProgressBar(-1)
+    // Only for a download that takes a while: on macOS each change waits for the
+    // system's icon service, and the whole app with it.
+    const started = Date.now()
+    let shown = false
+    let ended = false
+    const end = (failed: boolean) => {
+      if (ended) return
+      ended = true
+      if (shown && window && !window.isDestroyed()) window.setProgressBar(-1)
       if (blank) opener?.destroy()
-      if (state === 'interrupted') dialog.showErrorBox(s.downloadFailed, name)
+      if (!failed) return
+      // Not showErrorBox: it stops this process, and the pages with it, until
+      // somebody answers.
+      const box = { type: 'error', message: s.downloadFailed, detail: name } as const
+      void (window && !window.isDestroyed() ? dialog.showMessageBox(window, box) : dialog.showMessageBox(box))
+    }
+    item.on('updated', (_updated, state) => {
+      // A dropped connection or a full disk: Chromium has tried again by itself
+      // and waits to be told to resume, which nothing here offers.
+      if (state === 'interrupted') {
+        end(true)
+        return item.cancel()
+      }
+      if (ended || Date.now() - started < 1_000 || !window || window.isDestroyed()) return
+      const total = item.getTotalBytes()
+      window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
+      shown = true
     })
+    item.once('done', (_done, state) => end(state === 'interrupted'))
   })
 
   // The origins this place had since the app started. With no engine behind one
