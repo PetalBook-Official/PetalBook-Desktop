@@ -38,7 +38,8 @@
   "nsis": {
     "oneClick": false,
     "perMachine": false,
-    "allowToChangeInstallationDirectory": true
+    "allowToChangeInstallationDirectory": true,
+    "installerLanguages": ["en_US", "zh_CN"]
   },
   "linux": {
     "target": ["AppImage", "deb"],

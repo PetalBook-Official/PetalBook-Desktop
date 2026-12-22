@@ -23,6 +23,7 @@ import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settin
 import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
+import { Typing } from './typing.ts'
 import { type Place, Windows } from './windows.ts'
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
@@ -147,9 +148,12 @@ async function run(): Promise<void> {
     },
     onCrash: (reason) => {
       lastReason = reason
-      if (!quitting && localShown()) crashView.show('crashed')
+      void typing.paused().then(() => {
+        if (!quitting && engine.state === 'crashed' && localShown()) crashView.show('crashed')
+      })
     },
   })
+  const typing = new Typing()
 
   // Without a server's place there is only this computer's, and its views
   // are shown whatever windows there are.
@@ -159,10 +163,15 @@ async function run(): Promise<void> {
   let engineVersion = ''
   let quitting = false
   let finished = false
+  // The end of the session was held up for unsent text.
+  let held = false
   // The app was started once more while this one was already on its way out.
   let again = false
   // The system is ending the session: nobody is asked, and the waits are short.
   const hurry = new AbortController()
+  // The page keeps a copy of its unsent text when it is asked to close, which
+  // Chromium writes to disk only later; the system may not wait for that.
+  hurry.signal.addEventListener('abort', () => setInterval(flushPages, 100).unref())
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
   const ses = session.fromPartition('persist:local')
@@ -175,6 +184,10 @@ async function run(): Promise<void> {
   const account = __DEV_SERVER__
     ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), s)
     : null
+  // Every place keeps its pages' copies of unsent text in a session of its own.
+  const flushPages = () => {
+    for (const { session } of account ? [local, account.place] : [local]) session.flushStorageData()
+  }
 
   const windows = new Windows({
     place: local,
@@ -212,6 +225,7 @@ async function run(): Promise<void> {
       })
       return response === 1 ? 'close' : 'reload'
     },
+    typed: () => typing.key(),
     // Windows lists an app that asks it to wait as one that holds up the
     // shutdown, so only text the engine does not have yet is a reason to.
     sessionEnding: () => {
@@ -219,7 +233,20 @@ async function run(): Promise<void> {
       void quit({ ask: false })
       return true
     },
-    sessionEnded: () => void quit({ ask: false }),
+    // Windows ends the app when this returns; after a forced shutdown, where it
+    // does not wait for sessionEnding, that is at once. quit() has asked the
+    // page to close, and with it to renew its copy of the text; the page and
+    // the storage go on while this process stands still. Each window is told, and
+    // the first time serves them all.
+    sessionEnded: () => {
+      const hold = !held && windows.hasUnsent()
+      held ||= hold
+      void quit({ ask: false })
+      for (let i = 0; hold && i < 10; i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100)
+        flushPages()
+      }
+    },
   })
 
   // Quit without losing the last words (§6.3): close the windows while the
@@ -461,7 +488,12 @@ async function run(): Promise<void> {
   })
 
   ipcMain.on(unsentChannel, (event, unsent: unknown) => {
-    if (event.senderFrame === event.sender.mainFrame) windows.setUnsent(event.sender, unsent === true)
+    if (event.senderFrame !== event.sender.mainFrame) return
+    windows.setUnsent(event.sender, unsent === true)
+    // The page keeps a copy of unsent text, which Chromium may leave in memory
+    // for a minute; Windows can end the app without a word before that.
+    const { session: pages } = event.sender
+    if (unsent === true) setTimeout(() => pages.flushStorageData(), 100)
   })
 
   const finder = new FindBars(s, (window) => windows.stripHeight(window))
@@ -473,6 +505,7 @@ async function run(): Promise<void> {
         process.platform,
         s,
         {
+          saveFile: () => windows.saveFile(),
           find: () => {
             const window = windows.current()
             if (window) finder.open(window)
@@ -494,6 +527,16 @@ async function run(): Promise<void> {
       ),
     ),
   )
+
+  const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
+  const canSave = () => {
+    if (saveFile) saveFile.enabled = windows.file(windows.current()) !== null
+  }
+  app.on('browser-window-created', (_event, window) => {
+    window.on('focus', canSave)
+    window.on('closed', canSave)
+    window.webContents.on('did-navigate', canSave)
+  })
 
   // --smoke-test: load the app, say so in one line, quit.
   function smokeFailed(reason: string): void {

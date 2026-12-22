@@ -490,6 +490,37 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await quit(run)
 })
 
+test('unsent text of the server’s window is put on disk, also as the session ends', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  // The new cookie is written by itself a second later.
+  await run.page.waitForTimeout(2_000)
+  await run.electron.evaluate(({ session }) => {
+    const place = session.fromPartition('persist:account')
+    const flush = place.flushStorageData.bind(place)
+    place.flushStorageData = () => {
+      ;(globalThis as { flushes?: number }).flushes = ((globalThis as { flushes?: number }).flushes ?? 0) + 1
+      flush()
+    }
+  })
+  const flushes = () => run.electron.evaluate(() => (globalThis as { flushes?: number }).flushes ?? 0)
+  // As the web app: it asks to stay while something is unsent.
+  await run.page.evaluate(() => addEventListener('beforeunload', (event) => event.preventDefault()))
+  await run.page.locator('#text').pressSequentially('Not sent yet.')
+  await until(async () => (await flushes()) > 0, 'written while unsent')
+  // Windows ends the app when this returns.
+  const held = await run.electron.evaluate(({ BrowserWindow }) => {
+    const count = () => (globalThis as { flushes?: number }).flushes ?? 0
+    const before = count()
+    BrowserWindow.getAllWindows()[0]!.emit('session-end', { reasons: ['critical'] })
+    return count() - before
+  })
+  assert.ok(held >= 10, `written ${held} times while the end was held up`)
+  await run.exited
+})
+
 test('a certificate the system does not trust is not passed over', async (t) => {
   const dir = trial()
   t.after(dir.clean)

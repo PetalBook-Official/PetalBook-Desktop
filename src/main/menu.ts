@@ -5,6 +5,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import type { Strings } from './strings.ts'
 
 export interface MenuActions {
+  saveFile(): void
   find(): void
   back(): void
   forward(): void
@@ -40,6 +41,9 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       ...(actions.account && actions.localPages
         ? [{ label: s.yourAccount, click: () => actions.account?.() }, { label: s.localPages, click: () => actions.localPages?.() }, line]
         : []),
+      // Turned on while the window shows a file.
+      { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
+      line,
       { role: 'close', label: s.closeWindow },
       ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }]),
     ],
