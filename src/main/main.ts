@@ -237,7 +237,15 @@ async function run(): Promise<void> {
     await ses.fetch(await enterUrl(ready))
     for (const window of open) {
       const url = new URL(window.webContents.getURL() || originOf(ready))
-      if (url.origin === originOf(ready)) window.webContents.reload()
+      if (url.origin === originOf(ready)) {
+        // A refused reload means unsent text. The page saves again when it
+        // hears that the network is back; nothing else makes it try.
+        const contents = window.webContents
+        const retry = () => void contents.executeJavaScript("window.dispatchEvent(new Event('online'))")
+        contents.once('will-prevent-unload', retry)
+        contents.once('did-navigate', () => contents.off('will-prevent-unload', retry))
+        contents.reload()
+      }
       // The port changed: the old origin is gone.
       else await window.loadURL(new URL(url.pathname + url.search + url.hash, originOf(ready)).href)
     }
