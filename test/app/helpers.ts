@@ -39,8 +39,7 @@ export function trial(): Trial {
   const data = join(dir, 'data')
   const home = join(dir, 'home')
   mkdirSync(home)
-  const children: ChildProcess[] = []
-  const pids: number[] = []
+  const children: { child: ChildProcess; pid?: number }[] = []
   return {
     dir,
     data,
@@ -60,18 +59,19 @@ export function trial(): Trial {
         },
       })
       const child = electron.process()
-      children.push(child)
+      const started: { child: ChildProcess; pid?: number } = { child }
+      children.push(started)
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
       const pid = await electron.evaluate(() => process.pid)
-      pids.push(pid)
+      started.pid = pid
       const page = await placePage(electron)
       return { electron, page, exited, pid }
     },
     clean() {
-      for (const child of children) {
+      for (const { child, pid } of children) {
         if (child.exitCode !== null || child.signalCode !== null) continue
         // On Windows a killed process leaves its children, which hold the folder.
-        if (process.platform === 'win32') for (const pid of [child.pid, ...pids]) spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore' })
+        if (process.platform === 'win32') for (const id of [child.pid, pid ?? child.pid]) spawnSync('taskkill', ['/T', '/F', '/PID', String(id)], { stdio: 'ignore' })
         else child.kill('SIGKILL')
       }
       try {
