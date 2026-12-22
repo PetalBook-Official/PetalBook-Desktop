@@ -139,11 +139,11 @@ export class Windows {
   // The name of the file a window shows, or null when it shows a page.
   file(window: BrowserWindow | undefined): string | null {
     if (!window || window.isDestroyed()) return null
-    // Windows closes the stopped view while the window under it is on its way
-    // out: not destroyed yet, but with no contents any more.
+    // The stopped view closes while the window under it is on its way out: not
+    // destroyed yet, but its contents gone or destroyed.
     const contents = window.webContents as WebContents | null
     const place = this.places.get(window)
-    return contents && place ? fileName(contents.getURL(), place.origin()) : null
+    return contents && !contents.isDestroyed() && place ? fileName(contents.getURL(), place.origin()) : null
   }
 
   // Asked of the session: the engine serves a file as a sandboxed document,
