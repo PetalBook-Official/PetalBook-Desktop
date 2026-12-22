@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
-import { appRoot, args, enginePids, quit, type Run, trial, until } from './helpers.ts'
+import { appRoot, args, enginePids, quit, standing, trial, type Run, until } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -433,6 +433,15 @@ test('what the carrier lets through and what not', async (t) => {
   })
 })
 
+// The boxes the app has asked with, and the windows it still has.
+const saidAndOpen = async (run: Run) =>
+  JSON.stringify(
+    await run.electron.evaluate(({ BrowserWindow }) => ({
+      asked: (globalThis as { asked?: string[] }).asked,
+      windows: BrowserWindow.getAllWindows().map((w) => ({ url: w.webContents.getURL(), modal: w.isModal(), visible: w.isVisible() })),
+    })),
+  )
+
 test('an engine that does not start leaves the account alone', { skip: process.platform === 'win32' }, async (t) => {
   const own = trial()
   t.after(own.clean)
@@ -507,11 +516,10 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await run.electron.evaluate(({ app }) => void setImmediate(() => app.quit()))
   const ended = await Promise.race([run.exited.then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), 30_000).unref())])
   if (ended) return
-  const left = await run.electron.evaluate(({ BrowserWindow }) => ({
-    asked: (globalThis as { asked?: string[] }).asked,
-    windows: BrowserWindow.getAllWindows().map((w) => ({ url: w.webContents.getURL(), modal: w.isModal(), visible: w.isVisible() })),
-  }))
-  assert.fail(`the app did not end: ${JSON.stringify(left)}`)
+  const how = await standing(run)
+  const asked = how === 'the main process answers' ? await saidAndOpen(run) : ''
+  run.electron.process().kill('SIGKILL')
+  assert.fail(`the app did not end: ${how} ${asked}`)
 })
 
 test('unsent text of the server’s window is put on disk, also as the session ends', async (t) => {
