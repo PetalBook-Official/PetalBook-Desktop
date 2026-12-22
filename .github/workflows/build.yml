@@ -45,6 +45,14 @@ jobs:
       - run: npm test
       - run: npm run fetch -- --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       - run: npm run package -- --${{ matrix.os }} --${{ matrix.arch }}
+      # Before the checks, so that the packages can be tried by hand even when
+      # one of them fails.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PetalBook-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          compression-level: 0
       - name: Check the packaged app
         if: matrix.os != 'linux'
         run: npm run smoke -- --arch ${{ matrix.arch }}
@@ -56,14 +64,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ./out/*.deb
           npm run smoke -- --exe /opt/PetalBook/petalbook
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: PetalBook-${{ matrix.os }}-${{ matrix.arch }}
-          path: ${{ matrix.files }}
-          if-no-files-found: error
-          compression-level: 0
-      # After the upload, so that the packages can be tried by hand even when
-      # one of these fails.
       - name: Test the running app
         if: matrix.os != 'linux'
         run: npm run test:app

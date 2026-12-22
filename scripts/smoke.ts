@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { connect } from 'node:net'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -82,7 +82,8 @@ try {
   const gitEnv = {
     ...Object.fromEntries(Object.entries(given).filter(([name]) => passed.includes(name) || /_proxy$/i.test(name))),
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    // As the engine writes it: git does not open Node's name of it, \\.\nul.
+    GIT_CONFIG_GLOBAL: platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_TERMINAL_PROMPT: '0',
   }
   const run = (args: string[]) => execFileSync(git.program, args, { env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 })
