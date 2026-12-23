@@ -20,6 +20,9 @@ function host() {
     pageSize: () => ({ width: 960, height: 640 }),
     mayPopupMenu: () => true,
     popupMenu: async (at) => void done.push(['menu', at]),
+    downloadsState: () => ({ state: 'active', progress: 0.5 }),
+    mayShowDownloads: () => true,
+    showDownloads: (icon) => void done.push(['downloads', icon]),
   }
   return { h, done }
 }
@@ -157,4 +160,35 @@ test('an unknown call is unsupported, and a failing one failed', async () => {
     url: 'https://example.org',
   })
   assert.deepEqual(answer, { ok: false, code: 'failed', message: 'The call failed.' })
+})
+
+test('the downloads: the state of the icon, and its list at a place of the page', async () => {
+  const { h, done } = host()
+  const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)
+  // Nothing but the state and the progress goes to a page.
+  assert.deepEqual(await call('downloads.state'), { ok: true, value: { state: 'active', progress: 0.5 } })
+  const icon = { x: 900, y: 8, width: 28, height: 28 }
+  assert.deepEqual(await call('downloads.show', icon), { ok: true, value: undefined })
+  assert.deepEqual(done, [['downloads', icon]])
+  for (const framed of [callsOf('darwin', false), callsOf('linux', false)]) assert.ok(framed.includes('downloads.state') && framed.includes('downloads.show'))
+})
+
+test('a place that is no place of the page opens the list where it usually is', async () => {
+  const icon = { x: 900, y: 8, width: 28, height: 28 }
+  for (const wrong of [{ x: -1 }, { x: 961 }, { y: NaN }, { width: Infinity }, { width: 100 }, { height: -1 }, { height: '28' }, { x: null }]) {
+    const { h, done } = host()
+    const answer = await handleCall(h, good, 'downloads.show', { ...icon, ...wrong })
+    assert.equal(answer.ok, true, JSON.stringify(wrong))
+    assert.deepEqual(done, [['downloads', null]], JSON.stringify(wrong))
+  }
+})
+
+test('the list takes exactly a place, and only of the window in front', async () => {
+  const icon = { x: 900, y: 8, width: 28, height: 28 }
+  for (const wrong of [undefined, null, [], {}, { x: 1, y: 1 }, { ...icon, extra: 1 }]) assert.equal(await code('downloads.show', wrong), 'denied', JSON.stringify(wrong))
+  assert.equal(await code('downloads.state', { id: 'x' }), 'denied')
+  const { h, done } = host()
+  const behind = await handleCall({ ...h, mayShowDownloads: () => false }, good, 'downloads.show', icon)
+  assert.equal(behind.ok ? 'ok' : behind.code, 'denied')
+  assert.deepEqual(done, [])
 })

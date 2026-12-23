@@ -117,6 +117,8 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
       const redirect = /^\/api\/redirect\/(\d+)$/.exec(path)
       if (redirect) return void send(Number(redirect[1]), 'text/plain', '', { location: `${state.other}/landing` })
       if (path === '/api/hang') return
+      // A download that stays under way.
+      if (path === '/api/slow') return void res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': '1000000' }).write(Buffer.alloc(100_000))
       if (path === '/api/upload') return void send(200, 'application/json', JSON.stringify({ size: body.length, sha: createHash('sha256').update(body).digest('hex') }))
       if (path === '/api/range') {
         const match = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '')
@@ -191,10 +193,9 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
     dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox
     const saved: string[] = []
     ;(globalThis as { saved?: string[] }).saved = saved
-    session.fromPartition('persist:account').prependListener('will-download', (_event, item) => {
-      item.setSavePath(`${folder}/download-${saved.length}`)
-      saved.push(new URL(item.getURL()).pathname)
-    })
+    session.fromPartition('persist:account').prependListener('will-download', (_event, item) => void saved.push(new URL(item.getURL()).pathname))
+    let chosen = 0
+    dialog.showSaveDialog = (async () => ({ canceled: false, filePath: `${folder}/download-${chosen++}` })) as never
   }, dir)
   return { electron, page, exited, pid: child.pid! }
 }
@@ -436,6 +437,38 @@ test('what the carrier lets through and what not', async (t) => {
     assert.equal(run.electron.windows().length, 2)
     await quit(run)
   })
+})
+
+test('both windows closed with a download under way: the question is on the server’s start page, and the engine can still start', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  await run.electron.evaluate(({ dialog }) => {
+    const state = { boxes: [] as { message: string; url: string }[], response: 0 }
+    Object.assign(globalThis, { state })
+    dialog.showMessageBox = (async (window: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
+      state.boxes.push({ message: options.message, url: window.webContents.getURL() })
+      // Keep Downloading, until the test quits.
+      return { response: state.response, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  })
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(() => void window.open('/', '_blank'))
+  await (await opened).waitForSelector('h1')
+  await run.electron.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]!.webContents.downloadURL(url), `${origin}/api/slow`)
+  await until(async () => (await saved(run)).includes('/api/slow'), 'the download')
+  await run.page.waitForTimeout(500)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
+  const boxes = () => run.electron.evaluate(() => (globalThis as unknown as { state: { boxes: unknown[] } }).state.boxes.length)
+  await until(async () => (await boxes()) === 1, 'the question')
+  const urls = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.getURL()))
+  await until(async () => (await urls()).join() === `${origin}/`, 'one window, at the server’s start page', 5_000).catch(async () => assert.deepEqual(await urls(), [`${origin}/`]))
+  await menu(run, ['Pages on This Computer', '本机页面'])
+  await until(async () => (await urls()).some((url) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(url)), 'this computer’s page', 60_000)
+  assert.equal((await enginePids(run.electron)).length, 1)
+  await run.electron.evaluate(() => void ((globalThis as unknown as { state: { response: number } }).state.response = 1))
+  await quit(run)
 })
 
 test('an engine that does not start leaves the account alone', { skip: process.platform === 'win32' }, async (t) => {

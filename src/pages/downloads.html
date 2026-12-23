@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
+    <title>PetalBook</title>
+    <link rel="stylesheet" href="downloads.css" />
+  </head>
+  <body>
+    <main id="card" role="dialog" aria-labelledby="title">
+      <header id="header">
+        <h1 id="title"></h1>
+        <button id="clear" type="button" class="text" hidden></button>
+        <button id="close" type="button" class="icon"></button>
+      </header>
+      <div id="scroller">
+        <ul id="rows" role="list"></ul>
+        <p id="empty" hidden></p>
+      </div>
+    </main>
+    <div id="news" class="unseen" aria-live="polite"></div>
+    <script src="downloads.js"></script>
+  </body>
+</html>

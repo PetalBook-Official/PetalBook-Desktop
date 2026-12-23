@@ -7,6 +7,9 @@ import type { Strings } from './strings.ts'
 export interface MenuActions {
   saveFile(): void
   find(): void
+  downloads(): void
+  // Zoom level steps of the window's page; 0 puts it back.
+  zoom(step: number): void
   back(): void
   forward(): void
   home(): void
@@ -68,9 +71,11 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
     submenu: [
       { role: 'reload', label: s.reload },
       line,
-      { role: 'resetZoom', label: s.actualSize },
-      { role: 'zoomIn', label: s.zoomIn },
-      { role: 'zoomOut', label: s.zoomOut },
+      // Not the roles: they zoom whatever has the keyboard, the list of
+      // downloads or the find bar among them.
+      { label: s.actualSize, accelerator: 'CmdOrCtrl+0', click: () => actions.zoom(0) },
+      { label: s.zoomIn, accelerator: 'CmdOrCtrl+Plus', click: () => actions.zoom(0.5) },
+      { label: s.zoomOut, accelerator: 'CmdOrCtrl+-', click: () => actions.zoom(-0.5) },
       line,
       { role: 'togglefullscreen', label: s.fullScreen },
       ...(developer ? [line, { role: 'toggleDevTools' as const, label: s.devTools }] : []),
@@ -91,6 +96,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { role: 'minimize', label: s.minimize },
       // Does nothing on the other systems.
       ...(mac ? [{ role: 'zoom' as const, label: s.zoomWindow }] : []),
+      line,
+      { label: s.downloadsTitle, click: () => actions.downloads() },
     ],
   }
   const help: MenuItemConstructorOptions = {

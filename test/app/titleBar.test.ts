@@ -32,7 +32,7 @@ const bar = (height: number) => ({ height, color: '#0a0a0a', symbolColor: '#fafa
 
 test('the window lists the calls of the title row and takes no call it does not list', async () => {
   assert.deepEqual(await listed(run.page), own)
-  assert.deepEqual(await run.page.evaluate(() => petalbookShell.events), ['app.focus'])
+  assert.deepEqual(await run.page.evaluate(() => petalbookShell.events), ['app.focus', 'downloads.changed'])
   assert.deepEqual(await smallest(run), [600])
   assert.equal(await call(run.page, 'titlebar.set', bar(55)), 'ok')
   assert.equal(await call(run.page, 'titlebar.set', bar(200)), 'denied')

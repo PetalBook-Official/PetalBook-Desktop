@@ -21,6 +21,12 @@ system's version at the top of its column, and "ok" or what happened.
 | Paste from a browser and from an office suite; paste and match style | | From Edge ok, with links, Chinese, Arabic and Cyrillic; office suite, and paste and match style, not tried | |
 | Select across blocks; drag a block | | Dragging works only when the handle is pressed within 0.3 s of reaching it; after that the handle goes away (Core). Selecting across blocks not tried | |
 | Upload a picture by the button and by dropping it; download an attachment | | ok, .png, .txt and .zip. Fixed: the save dialog's title was the engine's address, and an opened .txt could not be saved (File > Save File As) | |
+| Turn Wi-Fi off during a large download from a server: "Connection lost" or "Waiting for the network"; on again, Resume finishes it and the file is whole | | | |
+| Download to another disk (a stick, a network folder): "Saving…" when it takes a while, the file is whole, nothing else is left beside it; a full one says that it could not save | | | |
+| A downloaded program or document carries the system's mark (macOS `com.apple.quarantine`, Windows `Zone.Identifier`), also on another disk | | | |
+| With a screen reader: the list, each row and its buttons by the file's name, progress; only done and failed are spoken by themselves | | | |
+| The real save dialog: two downloads at once, and Quit or closing the window while the dialog is open | | | |
+| The list of downloads over a page, light and dark: the shadow, clicks beside it, closing when the page is clicked | | | |
 | Copy buttons; right-click menu; spelling suggestions (macOS) | | ok | |
 | A link to another site opens in the system browser | | ok | |
 | Find in page (Cmd/Ctrl+F), with Chinese text | | ok in English; Chinese not tried | |

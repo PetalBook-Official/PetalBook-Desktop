@@ -1,11 +1,9 @@
 // The session of the local place: permissions denied but for copying,
-// downloads through the save dialog, what may be sent where, and a count of the
-// writes in flight.
-import { app, BrowserWindow, dialog, type Session } from 'electron'
-import { join } from 'node:path'
-import { cleanFileName } from './downloadName.ts'
+// downloads kept by the app (downloads.ts), what may be sent where, and a count
+// of the writes in flight.
+import { app, type Session } from 'electron'
+import type { Downloads, Source } from './downloads.ts'
 import { blank } from './storage.ts'
-import type { Strings } from './strings.ts'
 
 // Copy buttons need it; nothing else is asked for by name yet.
 const allowed = 'clipboard-sanitized-write'
@@ -28,55 +26,16 @@ export interface Place {
   running: boolean
 }
 
-// What every place's session has: permissions denied but for copying, and
-// downloads through the save dialog.
-export function configurePlace(ses: Session, ours: (url: string | undefined) => boolean, s: Strings): void {
+// What every place's session has: permissions denied but for copying, and its
+// downloads in the app's list.
+export function configurePlace(ses: Session, ours: (url: string | undefined) => boolean, source: Source, downloads: Downloads): void {
   ses.setPermissionRequestHandler((_contents, permission, callback, details) => callback(permission === allowed && ours(details.requestingUrl)))
   ses.setPermissionCheckHandler((_contents, permission, requesting) => permission === allowed && ours(requesting))
   ses.setDevicePermissionHandler(() => false)
-
-  // contents is null for a download the shell itself asks for.
-  ses.on('will-download', (_event, item, contents: Electron.WebContents | null) => {
-    const name = cleanFileName(item.getFilename())
-    item.setSaveDialogOptions({ title: s.saveTitle, defaultPath: join(app.getPath('downloads'), name) })
-    const opener = contents ? BrowserWindow.fromWebContents(contents) : BrowserWindow.getFocusedWindow()
-    // A window opened only for the download has nothing to show; it goes when
-    // the download ends, and the progress is on another.
-    const blank = contents?.getURL() === ''
-    const window = blank ? BrowserWindow.getAllWindows().find((w) => w !== opener) : opener
-    // Only for a download that takes a while: on macOS each change waits for the
-    // system's icon service, and the whole app with it.
-    const started = Date.now()
-    let shown = false
-    let ended = false
-    const end = (failed: boolean) => {
-      if (ended) return
-      ended = true
-      if (shown && window && !window.isDestroyed()) window.setProgressBar(-1)
-      if (blank) opener?.destroy()
-      if (!failed) return
-      // Not showErrorBox: it stops this process, and the pages with it, until
-      // somebody answers.
-      const box = { type: 'error', message: s.downloadFailed, detail: name } as const
-      void (window && !window.isDestroyed() ? dialog.showMessageBox(window, box) : dialog.showMessageBox(box))
-    }
-    item.on('updated', (_updated, state) => {
-      // A dropped connection or a full disk: Chromium has tried again by itself
-      // and waits to be told to resume, which nothing here offers.
-      if (state === 'interrupted') {
-        end(true)
-        return item.cancel()
-      }
-      if (ended || Date.now() - started < 1_000 || !window || window.isDestroyed()) return
-      const total = item.getTotalBytes()
-      window.setProgressBar(total > 0 ? item.getReceivedBytes() / total : 2)
-      shown = true
-    })
-    item.once('done', (_done, state) => end(state === 'interrupted'))
-  })
+  ses.on('will-download', (_event, item, contents: Electron.WebContents | null) => downloads.begin(item, contents, source))
 }
 
-export function configureSession(ses: Session, place: () => Place, s: Strings): { idle(limit: number): Promise<void> } {
+export function configureSession(ses: Session, place: () => Place, downloads: Downloads): { idle(limit: number): Promise<void> } {
   const origin = () => (place().running ? place().origin : null)
   const ours = (url: string | undefined) => {
     try {
@@ -85,7 +44,7 @@ export function configureSession(ses: Session, place: () => Place, s: Strings): 
       return false
     }
   }
-  configurePlace(ses, ours, s)
+  configurePlace(ses, ours, { origin: () => place().origin, running: () => place().running }, downloads)
 
   // The origins this place had since the app started. With no engine behind one
   // of them, whatever program takes its port next must not get the page's text.

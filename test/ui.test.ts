@@ -142,6 +142,10 @@ test('a download name cannot leave its folder or be refused by a system', () => 
   assert.equal(cleanFileName('name. '), 'name')
   const long = cleanFileName(`${'长'.repeat(300)}.tar.gz`)
   assert.ok(Buffer.byteLength(long) <= 240 && long.endsWith('.gz'))
+  // Characters that turn the direction of text could make an .exe read as a .pdf.
+  for (const code of [0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]) {
+    assert.equal(cleanFileName(`a${String.fromCharCode(code)}b.txt`), 'a_b.txt', code.toString(16))
+  }
 })
 
 test('a report holds no data path, home, page name, query or token', () => {

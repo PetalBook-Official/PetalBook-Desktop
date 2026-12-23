@@ -50,7 +50,7 @@ test('the ordinary build has no carrier, no address and no second name', async (
 })
 
 const nothing = () => {}
-const actions: MenuActions = { saveFile: nothing, find: nothing, back: nothing, forward: nothing, home: nothing, showData: nothing, copyDiagnostics: nothing, projectPage: nothing }
+const actions: MenuActions = { saveFile: nothing, find: nothing, downloads: nothing, zoom: nothing, back: nothing, forward: nothing, home: nothing, showData: nothing, copyDiagnostics: nothing, projectPage: nothing }
 const labels = (a: MenuActions) => {
   const file = menuTemplate('linux', strings.en, a, false).find((m) => m.label === 'File')!
   return (file.submenu as { label?: string }[]).map((i) => i.label).filter(Boolean)
