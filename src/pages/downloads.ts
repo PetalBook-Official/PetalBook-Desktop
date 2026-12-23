@@ -323,7 +323,7 @@ function wanted(): number {
     ? staying.reduce((sum, item) => sum + item.inner.offsetHeight, staying.length - 1)
     : // The words' own height, also while the last row is still leaving.
       emptyHeight()
-  return Math.ceil(24 + 2 + header.offsetHeight + body)
+  return Math.ceil(18 + 2 + header.offsetHeight + body)
 }
 function emptyHeight(): number {
   const hidden = empty.hidden
@@ -381,6 +381,10 @@ void petalbookDownloads.info().then(({ words, list }) => {
 
 clear.addEventListener('click', () => void petalbookDownloads.clear())
 close.addEventListener('click', () => void petalbookDownloads.close())
+// Around the card the page below is seen, so a press there is one beside the list.
+document.addEventListener('mousedown', ({ target }) => {
+  if (target === document.documentElement || target === document.body) void petalbookDownloads.close()
+})
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.repeat) void petalbookDownloads.close()
 })

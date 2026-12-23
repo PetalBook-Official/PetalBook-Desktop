@@ -715,9 +715,9 @@ test('the list from the icon: its place, the second press, and places that are n
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   const page = await list()
   let at = await bounds()
-  assert.deepEqual([at.x, at.y, at.width], [628 - 372, 36 + 6 - 12, 384])
+  assert.deepEqual([at.x, at.y, at.width], [628 - 372, 36, 384])
   // As high as the page says, at most.
-  await until(async () => (await bounds()).height === (await page.evaluate(() => document.getElementById('card')!.offsetHeight + 24)), 'its height')
+  await until(async () => (await bounds()).height === (await page.evaluate(() => document.getElementById('card')!.offsetHeight + 18)), 'its height')
   // The same press again closes it.
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   await until(async () => (await views()).length === 0, 'closed')
@@ -727,7 +727,7 @@ test('the list from the icon: its place, the second press, and places that are n
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   await list()
   at = await bounds()
-  assert.deepEqual([at.x, at.y], [Math.round(628 * 1.25) - 372, Math.round(36 * 1.25) - 6])
+  assert.deepEqual([at.x, at.y], [Math.round(628 * 1.25) - 372, Math.round(36 * 1.25)])
   await zoom(1)
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   await until(async () => (await views()).length === 0, 'closed')
@@ -735,10 +735,14 @@ test('the list from the icon: its place, the second press, and places that are n
   for (const wrong of [{ ...icon, x: -5 }, { ...icon, y: Number.NaN }, { ...icon, x: 1e6 }]) {
     assert.equal(await call(run.page, 'downloads.show', wrong), 'ok')
     await list()
-    assert.deepEqual([(await bounds()).x, (await bounds()).y], [width - 16 - 360 - 12, -4], JSON.stringify(wrong))
+    assert.deepEqual([(await bounds()).x, (await bounds()).y], [width - 16 - 360 - 12, 2], JSON.stringify(wrong))
     assert.equal(await call(run.page, 'downloads.show', wrong), 'ok')
     await until(async () => (await views()).length === 0, 'closed')
   }
+  // The room around the card is no part of it: a press there closes the list.
+  assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
+  await (await list()).mouse.click(3, 40)
+  await until(async () => (await views()).length === 0, 'closed by a press beside the card')
   // It keeps to the right when the window changes, and fits a narrow one.
   assert.equal(await call(run.page, 'downloads.show', { ...icon, x: -5 }), 'ok')
   await list()
@@ -1528,7 +1532,7 @@ test('a list from the icon stays under it after Zoom In', async (t) => {
   }, main)
   assert.ok(factor > 1)
   const at = (await views())[0]!.bounds
-  assert.deepEqual([at.x, at.y], [Math.max(-4, Math.round(width! - (width! - 628) * factor) - 372), Math.round(36 * factor) - 6])
+  assert.deepEqual([at.x, at.y], [Math.max(-4, Math.round(width! - (width! - 628) * factor) - 372), Math.round(36 * factor)])
 })
 
 // ---- the place ----
@@ -1741,13 +1745,13 @@ test('the list that is not from the icon stays below the find bar', async (t) =>
   await find()
   await until(async () => (await bar()) !== undefined && (await views())[0]!.bounds.y > top, 'moved down')
   const at = (await bar())!
-  assert.equal((await views())[0]!.bounds.y, at.y + at.height + 8 - 12)
+  assert.equal((await views())[0]!.bounds.y, at.y + at.height + 8 - 6)
   // Opened with the bar there already.
   await run.electron.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('downloads.html'))!.executeJavaScript('petalbookDownloads.close()'))
   await until(async () => (await views()).length === 0, 'closed')
   await menu()
   await list()
-  assert.equal((await views())[0]!.bounds.y, at.y + at.height + 8 - 12)
+  assert.equal((await views())[0]!.bounds.y, at.y + at.height + 8 - 6)
   await until(() => run.electron.windows().some((w) => w.url().endsWith('find.html')), 'the bar’s page')
   await run.electron.windows().find((w) => w.url().endsWith('find.html'))!.locator('#text').press('Escape').catch(() => {})
   await until(async () => (await views())[0]!.bounds.y === top, 'back up')

@@ -39,8 +39,8 @@ body {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  margin: 12px;
-  max-height: calc(100vh - 24px);
+  margin: 6px 12px 12px;
+  max-height: calc(100vh - 18px);
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 12px;

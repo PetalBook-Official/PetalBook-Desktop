@@ -27,6 +27,8 @@ const barEvery = 1_000
 // The list: a card, with room around it for its shadow.
 const cardWidth = 360
 const margin = 12
+// Less above it: the list begins where the icon ends, and never covers it.
+const above = 6
 
 // Where the pages of a place come from.
 export interface Source {
@@ -711,14 +713,14 @@ export class Downloads {
     const place = () => {
       const [width = 0, height = 0] = window.getContentSize()
       const card = Math.max(0, Math.min(cardWidth, width - 16))
-      const most = Math.round(height * 0.6) + 2 * margin
+      const most = Math.round(height * 0.6) + above + margin
       const tall = list.height ? Math.min(list.height, most) : most
       const zoom = window.webContents.getZoomFactor()
       const at = list.anchor
       // From the icon: right edges level and 6 below it; else at the right, below
       // the title row and the find bar.
       const left = at ? Math.round(width - at.right * zoom) - card - margin : width - 16 - card - margin
-      const top = at ? Math.round(at.bottom * zoom) + 6 - margin : this.host.listTop(window) + 8 - margin
+      const top = at ? Math.round(at.bottom * zoom) + 6 - above : this.host.listTop(window) + 8 - above
       view.setBounds({ x: Math.max(8 - margin, Math.min(left, width - card - margin)), y: top, width: card + 2 * margin, height: tall })
     }
     const closed = () => this.list === list && this.destroy()
