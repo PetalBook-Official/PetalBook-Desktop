@@ -1589,6 +1589,8 @@ test('the view of a stopped engine is at 1 when it comes again', async (t) => {
   assert.equal(await zoomOf(run, 'crash.html', 1.5), 1.5)
   await view()!.locator('#restart').click().catch(() => {})
   await until(async () => (await zoomOf(run, 'crash.html')) === 0, 'the view gone')
+  // Also from the windows Playwright knows, or the next stop finds the old one.
+  await until(() => view() === undefined, 'the view closed')
   await stop()
   await until(async () => (await zoomOf(run, 'crash.html')) === 1, 'at 1')
 })

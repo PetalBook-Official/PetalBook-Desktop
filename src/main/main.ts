@@ -472,8 +472,9 @@ async function run(): Promise<void> {
       }
     }
     // Again for a window closed and asked for anew meanwhile. A window that was
-    // closed is not made again unasked.
-    while (startView.waiting()) await startView.enter(await enterUrl(ready))
+    // closed is not made again unasked. An engine that was started since shows
+    // the place itself.
+    while (engine.ready === ready && startView.waiting()) await startView.enter(await enterUrl(ready))
     if (open.length === 0) return
     // After a restart. A new cookie first; then each window loads its path
     // again. A page holding text the engine lacks refuses the reload, stays as

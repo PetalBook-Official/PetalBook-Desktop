@@ -32,6 +32,8 @@ interface Cover {
   lifting: boolean
   // The process of the page beneath died once while it was waited for.
   lost: boolean
+  // Its view was made anew after one whose own process died.
+  remade: boolean
   // The empty document the window holds meanwhile: one with none at all is never
   // ready for whoever attaches to it, as the app's tests do.
   blank: Promise<void>
@@ -43,6 +45,8 @@ interface Cover {
 // How long the page beneath may take to draw after it has loaded.
 const drawLimit = 5_000
 const frameLimit = 100
+// How long until a view whose process died again is made anew.
+const againAfter = 1_000
 
 // Settles when the page has drawn its heading. It is asked from here, as the
 // timers of a page that nobody can see are slowed down, and such a page draws no
@@ -51,13 +55,19 @@ function drawn(window: BrowserWindow): Promise<unknown> {
   const contents = window.webContents
   const limit = Date.now() + drawLimit
   const look = async () => {
-    while (Date.now() < limit && !(await contents.executeJavaScript(`document.querySelector('h1') !== null`))) await delay(30)
+    if (!(await contents.executeJavaScript(`document.querySelector('h1') !== null`))) return false
     const frames = contents.executeJavaScript(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`)
     // A page in sight is waited for, however slow it is to paint.
     const seen = window.isVisible() && !window.isMinimized()
     await Promise.race([frames, delay(seen ? Math.max(frameLimit, limit - Date.now()) : frameLimit, undefined, { ref: false })])
+    return true
   }
-  return Promise.race([look().catch(() => {}), delay(drawLimit, undefined, { ref: false })])
+  // A page that cannot be asked has not drawn: its process may have died, which
+  // is told a moment later.
+  const wait = async () => {
+    while (Date.now() < limit && !window.isDestroyed() && !(await look().catch(() => false))) await delay(30)
+  }
+  return Promise.race([wait(), delay(drawLimit, undefined, { ref: false })])
 }
 
 function ending(): Pick<Cover, 'ended' | 'end'> {
@@ -104,7 +114,7 @@ export class StartView {
   open(window: BrowserWindow, mode: Cover['mode'] = 'starting'): void {
     this.drop()
     const blank = window.webContents.getURL() ? Promise.resolve() : window.loadURL('about:blank').catch(() => {})
-    const cover: Cover = { window, layer: undefined, mode, again: false, shown: false, lifting: false, lost: false, blank, ...ending() }
+    const cover: Cover = { window, layer: undefined, mode, again: false, shown: false, lifting: false, lost: false, remade: false, blank, ...ending() }
     this.cover = cover
     window.once('closed', () => {
       if (this.cover === cover) this.drop()
@@ -200,7 +210,7 @@ export class StartView {
   private retry(): void {
     const cover = this.cover
     if (!cover || cover.mode !== 'failed') return
-    Object.assign(cover, ending(), { mode: 'starting', again: true, lost: false })
+    Object.assign(cover, ending(), { mode: 'starting', again: true, lifting: false, lost: false })
     this.load(cover)
     this.host.restart()
   }
@@ -211,9 +221,20 @@ export class StartView {
       cover.layer = undefined
       this.show(cover)
       layer.remove()
+      // When it cannot start, nothing else says so: the view is made anew,
+      // after a pause when it has happened before.
+      if (cover.mode !== 'failed') return
+      if (cover.remade) setTimeout(() => this.mend(cover), againAfter).unref()
+      else this.mend(cover)
     })
     cover.layer = layer
     this.load(cover)
+  }
+
+  private mend(cover: Cover): void {
+    if (this.cover !== cover || cover.layer || cover.mode !== 'failed') return
+    cover.remade = true
+    this.make(cover)
   }
 
   private load(cover: Cover): void {
@@ -236,9 +257,10 @@ export class StartView {
 
   private async lift(cover: Cover): Promise<void> {
     cover.lifting = true
+    const { ended } = cover
     await cover.layer?.leave()
-    // It may have failed while it faded.
-    if (this.cover !== cover || cover.mode !== 'starting') return
+    // It may have failed while it faded, and been started again.
+    if (this.cover !== cover || cover.mode !== 'starting' || cover.ended !== ended) return
     this.drop()
     // Nothing lies behind the first page.
     cover.window.webContents.navigationHistory.clear()

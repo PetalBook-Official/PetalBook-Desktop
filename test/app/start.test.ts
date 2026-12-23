@@ -431,6 +431,131 @@ test('the start screen stays until a slow computer has painted the page', async 
   await electron.close()
 })
 
+test('the start screen’s own process dies while it says that it cannot start: it says so again, each time', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  await quit(await app.launch())
+  await held(t, app.data)
+  const electron = await startWaiting(t, app.data)
+  await startPage(electron)
+  // Asked in the app, by the number of its contents: Playwright takes a page
+  // that once crashed to be lost.
+  const words = (not: number[]) =>
+    electron.evaluate(async ({ webContents }, not) => {
+      const found = webContents.getAllWebContents().find((c) => c.getURL().endsWith('start.html') && !not.includes(c.id) && !c.isCrashed())
+      const title = await found?.executeJavaScript(`document.querySelector('#failed:not([hidden]) h1')?.textContent`)
+      return title === 'PetalBook cannot start' ? found!.id : 0
+    }, not)
+  const dead: number[] = []
+  for (let i = 0; i < 3; i++) {
+    let id = 0
+    await until(async () => (id = await words(dead)) > 0, `the words, time ${i + 1}`, i === 0 ? 60_000 : 10_000)
+    if (i === 2) break
+    dead.push(id)
+    await electron.evaluate(
+      ({ webContents }, id) =>
+        new Promise<void>((resolve) => {
+          const contents = webContents.fromId(id)!
+          contents.once('render-process-gone', () => resolve())
+          contents.forcefullyCrashRenderer()
+        }),
+      id,
+    )
+  }
+  await electron.close()
+})
+
+test('an engine that stops while the start screen fades: after Restart, a page that dies is still waited for', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  // The page has no heading for a while, and the engine stops as the fade begins.
+  const code = first(
+    app.dir,
+    `require('electron').app.on('web-contents-created', (_e, contents) => {
+       const send = contents.send.bind(contents)
+       contents.send = (channel, ...given) => {
+         if (channel === 'petalbook:start-leave' && globalThis.victim) {
+           process.kill(globalThis.victim, 'SIGKILL')
+           globalThis.victim = 0
+           // Not told to fade, it is waited for as long as a fade may take.
+           return
+         }
+         return send(channel, ...given)
+       }
+       contents.on('dom-ready', () => {
+         if (!contents.getURL().startsWith('http:')) return
+         void contents.executeJavaScript(\`{
+           const real = document.querySelector.bind(document), from = Date.now()
+           document.querySelector = (s) => (s === 'h1' && Date.now() - from < 4000 ? null : real(s))
+         }\`)
+       })
+     })`,
+  )
+  const electron = await startWaiting(t, app.data, code)
+  const loaded = () =>
+    electron.evaluate(({ BrowserWindow }) => {
+      const contents = BrowserWindow.getAllWindows()[0]?.webContents
+      return contents !== undefined && contents.getURL().startsWith('http:') && !contents.isLoading()
+    })
+  await until(loaded, 'the page loaded', 60_000)
+  const [pid] = await enginePids(electron)
+  await electron.evaluate(({ dialog }, pid) => {
+    const counted = globalThis as { victim?: number; asked?: number }
+    counted.victim = pid
+    dialog.showMessageBox = (async () => {
+      counted.asked = (counted.asked ?? 0) + 1
+      return { response: 0, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  }, pid!)
+  const view = await startPage(electron)
+  await until(async () => (await view.locator('#title').innerText().catch(() => '')) === 'PetalBook cannot start', 'the failure told')
+  // At once, while the fade is still waited for.
+  await view.locator('#restart').click()
+  await until(async () => (await enginePids(electron)).some((now) => now !== pid), 'another engine')
+  await until(loaded, 'the page loaded again', 60_000)
+  await electron.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise<void>((resolve) => {
+        const contents = BrowserWindow.getAllWindows()[0]!.webContents
+        contents.once('render-process-gone', () => resolve())
+        contents.forcefullyCrashRenderer()
+      }),
+  )
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(await electron.evaluate(() => (globalThis as { asked?: number }).asked ?? 0), 0, 'the page was taken to have drawn')
+  assert.ok(startScreen(electron), 'the start screen is gone')
+  await until(() => startScreen(electron) === undefined, 'the start screen gone', 60_000)
+  await electron.close()
+})
+
+test('the line of a slow start fits a low window, and higher ones are as they were', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  await quit(await app.launch())
+  await held(t, app.data)
+  const electron = await startWaiting(t, app.data)
+  const view = await startPage(electron)
+  await until(async () => (await view.locator('#line').innerText().catch(() => '')) === 'Opening your notes', 'the line')
+  // The view is given the height, whatever the smallest window allows.
+  const at = async (height: number) => {
+    await electron.evaluate(({ BrowserWindow }, height) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      window.contentView.children.at(-1)!.setBounds({ x: 0, y: 0, width: window.getContentSize()[0]!, height })
+    }, height)
+    await until(async () => (await view.evaluate(() => innerHeight)) === height, `${height} high`)
+    return view.evaluate(() => ['#mark img', '.bar', '#line'].map((s) => document.querySelector(s)!.getBoundingClientRect()).map(({ top, bottom }) => ({ top, bottom })))
+  }
+  const [mark, bar, line] = await at(768)
+  t.diagnostic(JSON.stringify([mark, bar, line]))
+  // 32 px below the mark, which is in the middle.
+  assert.equal(bar!.top, 768 - mark!.top + 32)
+  for (const height of [304, 280]) {
+    const [, , line] = await at(height)
+    assert.ok(line!.bottom <= height, `the line ends at ${line!.bottom} of ${height}`)
+  }
+  await electron.close()
+})
+
 // The cards of a stop, one for each window that has one.
 const cards = (electron: ElectronApplication) => electron.windows().filter((w) => w.url().endsWith('crash.html') && !w.isClosed())
 
