@@ -50,15 +50,15 @@ test('the ordinary build has no carrier, no address and no second name', async (
 })
 
 const nothing = () => {}
-const actions: MenuActions = { saveFile: nothing, find: nothing, reload: nothing, downloads: nothing, zoom: nothing, back: nothing, forward: nothing, home: nothing, showData: nothing, copyDiagnostics: nothing, projectPage: nothing }
+const actions: MenuActions = { newWindow: () => {}, saveFile: nothing, find: nothing, reload: nothing, downloads: nothing, zoom: nothing, back: nothing, forward: nothing, home: nothing, showData: nothing, copyDiagnostics: nothing, projectPage: nothing }
 const labels = (a: MenuActions) => {
   const file = menuTemplate('linux', strings.en, a, false).find((m) => m.label === 'File')!
   return (file.submenu as { label?: string }[]).map((i) => i.label).filter(Boolean)
 }
 
 test('the File menu names both places only where there is a server', () => {
-  assert.deepEqual(labels(actions), ['Save File As…', 'Close Window', 'Quit PetalBook'])
-  assert.deepEqual(labels({ ...actions, account: nothing, localPages: nothing }), ['Your Account', 'Pages on This Computer', 'Save File As…', 'Close Window', 'Quit PetalBook'])
+  assert.deepEqual(labels(actions), ['New Window', 'Save File As…', 'Close Window', 'Quit PetalBook'])
+  assert.deepEqual(labels({ ...actions, account: nothing, localPages: nothing }), ['New Window', 'Your Account', 'Pages on This Computer', 'Save File As…', 'Close Window', 'Quit PetalBook'])
 })
 
 test('a development build keeps its data apart', () => {

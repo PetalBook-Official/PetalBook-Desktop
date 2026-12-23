@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
-import { menuTemplate, type MenuActions } from '../src/main/menu.ts'
+import { contextTemplate, jumpTasks, menuTemplate, type MenuActions } from '../src/main/menu.ts'
 import { closeWindows } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
@@ -241,4 +241,42 @@ test('the installer: words for both languages, and the kept copy of it goes', ()
   ])
   const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
   assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])
+})
+
+test('New Window is the first item of File, with the usual key', () => {
+  let asked = 0
+  const own = { newWindow: () => void asked++ } as unknown as MenuActions
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const file = menuTemplate(platform, strings.en, own, false).find((i) => i.label === strings.en.file)!
+    const [first] = file.submenu as MenuItemConstructorOptions[]
+    assert.deepEqual([first!.label, first!.accelerator], ['New Window', 'CmdOrCtrl+N'])
+    ;(first!.click as () => void)()
+  }
+  assert.equal(asked, 3)
+})
+
+test('the menu of the other button: a new window for a link of the app, nothing where there is nothing', () => {
+  const nothing = { link: false, file: false, editable: false, selection: false, suggestions: [] }
+  const none = { openLink: () => {}, saveFile: () => {}, replace: () => {} }
+  assert.equal(contextTemplate(strings.en, nothing, none), null)
+  const labels = (on: Partial<typeof nothing>) => contextTemplate(strings.en, { ...nothing, ...on }, none)!.map((i) => i.label)
+  assert.equal(labels({ link: true })[0], 'Open in New Window')
+  assert.equal(labels({ selection: true }).includes('Open in New Window'), false)
+})
+
+test('the jump list asks the running app for a new window', () => {
+  assert.equal(jumpTasks('C:\\PetalBook.exe', [], strings.en)[0]!.arguments, '--new-window')
+  assert.equal(jumpTasks('electron.exe', ['C:\\a b'], strings.zh)[0]!.arguments, '"C:\\a b" --new-window')
+})
+
+test('the Linux package offers a new window on its launcher', () => {
+  const read = (name: string) => JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'))
+  const release = read('electron-builder.json')
+  const dev = read('electron-builder.dev.json')
+  for (const [config, product, program] of [[release, release.productName, release.linux.executableName], [dev, dev.productName, dev.linux.executableName]]) {
+    const { entry, desktopActions } = config.deb.desktop
+    assert.equal(entry.Actions, 'new-window;')
+    const exec = desktopActions['new-window'].Exec.replaceAll('"', '')
+    assert.equal(exec, `/opt/${product}/${program} --new-window`)
+  }
 })

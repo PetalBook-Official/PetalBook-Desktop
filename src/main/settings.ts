@@ -12,7 +12,8 @@ export interface Rect {
   height: number
 }
 
-export type SavedWindow = Rect & { maximized: boolean }
+// account: it showed the server's place.
+export type SavedWindow = Rect & { maximized: boolean; account?: true }
 
 export interface Settings {
   v: 1
@@ -20,10 +21,16 @@ export interface Settings {
   port: number
   // Ports given up, so that the page storage under them can be found.
   previousPorts?: number[]
-  window?: SavedWindow
+  // The one last used first.
+  windows?: SavedWindow[]
   // The app's theme as its pages last told it, for what the shell shows first.
   theme?: 'light' | 'dark' | 'system'
 }
+
+// More than these are not brought back.
+export const maxWindows = 10
+// How far a new window stands from the one it came from.
+const step = 30
 
 export const portRange = { from: 20_000, to: 30_000 }
 
@@ -50,9 +57,9 @@ const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number)
 
 function readWindow(v: unknown): SavedWindow | undefined {
   if (typeof v !== 'object' || v === null) return undefined
-  const { x, y, width, height, maximized } = v as Record<string, unknown>
+  const { x, y, width, height, maximized, account } = v as Record<string, unknown>
   if (![x, y, width, height].every(Number.isInteger)) return undefined
-  return { x: x as number, y: y as number, width: width as number, height: height as number, maximized: maximized === true }
+  return { x: x as number, y: y as number, width: width as number, height: height as number, maximized: maximized === true, ...(account === true ? { account } : {}) }
 }
 
 // loadSettings returns null when there is no usable file; an unusable one is
@@ -78,8 +85,8 @@ export function loadSettings(file: string): Settings | null {
   const settings: Settings = { v: 1, port: value['port'] }
   const previous = value['previousPorts']
   if (Array.isArray(previous)) settings.previousPorts = previous.filter(isPort).slice(-10)
-  const window = readWindow(value['window'])
-  if (window) settings.window = window
+  const windows = value['windows']
+  if (Array.isArray(windows)) settings.windows = windows.map(readWindow).filter((w) => w !== undefined).slice(0, maxWindows)
   const theme = value['theme']
   if (theme === 'light' || theme === 'dark' || theme === 'system') settings.theme = theme
   return settings
@@ -127,4 +134,14 @@ export function placeWindow(saved: SavedWindow | undefined, screens: Rect[]): Pa
     height: Math.min(saved?.height ?? usual.height, primary.height),
     maximized: saved?.maximized ?? false,
   }
+}
+
+// A new window: of the size of the one it came from, a little lower and to the
+// right, inside that screen's area. Where there is no room it starts again at
+// the area's edge.
+export function cascadeWindow(from: Rect, area: Rect): Rect {
+  const width = Math.min(from.width, area.width)
+  const height = Math.min(from.height, area.height)
+  const along = (at: number, size: number, start: number, room: number) => (at + step >= start && at + step + size <= start + room ? at + step : start)
+  return { x: along(from.x, width, area.x, area.width), y: along(from.y, height, area.y, area.height), width, height }
 }

@@ -4,14 +4,14 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
-import { choosePort, dataRoot, loadSettings, placeWindow, portFree, saveSettings } from '../src/main/settings.ts'
+import { choosePort, dataRoot, loadSettings, placeWindow, cascadeWindow, portFree, saveSettings } from '../src/main/settings.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'pb-settings-'))
 after(() => rmSync(dir, { recursive: true, force: true }))
 
 test('saved atomically and read back', () => {
   const file = join(dir, 'app.json')
-  const settings = { v: 1 as const, port: 23000, previousPorts: [22000], window: { x: 1, y: 2, width: 900, height: 700, maximized: true } }
+  const settings = { v: 1 as const, port: 23000, previousPorts: [22000], windows: [{ x: 1, y: 2, width: 900, height: 700, maximized: true }, { x: 3, y: 4, width: 800, height: 600, maximized: false, account: true as const }] }
   saveSettings(file, settings)
   saveSettings(file, settings)
   assert.deepEqual(loadSettings(file), settings)
@@ -92,4 +92,17 @@ test('the data root of each system, and the override for trials', () => {
   assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: 'rel' } }), join('/home/a', '.local', 'share', 'petalbook'))
   assert.equal(dataRoot({ ...base, platform: 'linux', override: '/tmp/t' }), '/tmp/t')
   assert.throws(() => dataRoot({ ...base, platform: 'linux', override: 'rel' }), /absolute/)
+})
+
+test('a new window stands lower and to the right, of the same size, inside its screen', () => {
+  const area = { x: 0, y: 25, width: 1440, height: 875 }
+  assert.deepEqual(cascadeWindow({ x: 100, y: 100, width: 900, height: 600 }, area), { x: 130, y: 130, width: 900, height: 600 })
+  // No room to the right or below: from that edge again.
+  assert.deepEqual(cascadeWindow({ x: 540, y: 300, width: 900, height: 600 }, area), { x: 0, y: 25, width: 900, height: 600 })
+  // Partly off the screen, on the left or above.
+  assert.deepEqual(cascadeWindow({ x: -400, y: -200, width: 900, height: 600 }, area), { x: 0, y: 25, width: 900, height: 600 })
+  // Larger than the screen.
+  assert.deepEqual(cascadeWindow({ x: 0, y: 25, width: 2000, height: 1200 }, area), area)
+  // A second screen to the left.
+  assert.deepEqual(cascadeWindow({ x: -1900, y: 50, width: 800, height: 600 }, { x: -1920, y: 0, width: 1920, height: 1080 }), { x: -1870, y: 80, width: 800, height: 600 })
 })

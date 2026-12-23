@@ -53,6 +53,7 @@
   },
   "toolsets": { "appimage": "1.0.3" },
   "deb": {
+    "desktop": { "entry": { "Actions": "new-window;" }, "desktopActions": { "new-window": { "Name": "New Window", "Name[zh_CN]": "新建窗口", "Exec": "/opt/PetalBook/petalbook --new-window" } } },
     "depends": ["git", "libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1", "libsecret-1-0"]
   }
 }
