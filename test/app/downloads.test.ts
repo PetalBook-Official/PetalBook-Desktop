@@ -574,6 +574,20 @@ test('a download opened in a new window leaves no empty window, also while it go
   await until(() => holds(target, 'more bytes'), 'the saved file')
 })
 
+test('a download opened from a second window has its dialog on that window', async (t) => {
+  const { run, asked, choose } = await start(t)
+  await skipWelcome(run.page)
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(() => void window.open(`${location.origin}/`, '_blank', 'noopener'))
+  const second = await opened
+  await second.waitForSelector('h1')
+  const ids = await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.id).sort((a, b) => a - b))
+  await openBlank({ ...run, page: second }, 'mine.bin')
+  await asked()
+  assert.deepEqual(await inMain(run, (f) => f.asked.map((a) => a.parent)), [ids[1]])
+  await choose(null)
+})
+
 test('two downloads and two windows: one list, one bar, which moves when its window closes', async (t) => {
   const { app, run, main, download, choose, menu, list, views } = await start(t)
   await skipWelcome(run.page)

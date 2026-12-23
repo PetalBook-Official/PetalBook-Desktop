@@ -37,6 +37,10 @@ system's version at the top of its column, and "ok" or what happened.
 | Find in page (Cmd/Ctrl+F), with Chinese text | | ok in English; Chinese not tried | |
 | Narrow window: the phone layout, no horizontal scrolling | | ok (the home page and the editor) | |
 | Window size and place come back, also after removing a second screen | | ok, also maximized; second screen not tried | |
+| New Window from File, and from the dock menu (macOS), the taskbar or Start jump list (Windows), the launcher's icon menu (Linux, .deb): one more window, a little lower and to the right, of the same size; from the launcher also while the app is minimized | | | |
+| A window near the right or bottom edge, and on a second screen: the new one is wholly on that screen | | | |
+| Right click on a link of a page: Open in New Window; on a link to another site it is not offered | | | |
+| Two windows, quit, start again: both come back where they were, also one maximized and one on a second screen; Cmd/Ctrl+N does nothing else in the page | | | |
 | Sync a space with a repository over https, and over ssh | | https: reaching the server and its refusals ok, a whole sync not tried. **ssh fails**: "Can't open user config file NUL" (Core) | |
 | Shut the computer down with the app open and everything saved: it is not held up, and Windows does not list PetalBook as holding it up | | ok, off after 10 s, not listed | |
 | The same just after typing: at the next start the text is there | | ok; Windows shows "This app is preventing shutdown" for under a second. A forced shutdown (ordered from another session) lost the line being typed; now it is there, 2 of 2 | |

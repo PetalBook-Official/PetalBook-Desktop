@@ -5,7 +5,8 @@ import { accountArgument, eventChannel, integratedArgument } from '../shared/bri
 import { closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
 import { classify, fileName } from './navigation.ts'
-import { placeWindow, type SavedWindow } from './settings.ts'
+import { contextTemplate } from './menu.ts'
+import { cascadeWindow, maxWindows, placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
 import { buttonPosition, minWidth, overlay, stripHeight, type TitleBar, usualHeight, widened, windowOptions } from './titleBar.ts'
 
@@ -50,8 +51,9 @@ export interface WindowsHost {
   integrated: boolean
   // A window's title row became higher or lower.
   titleBarMoved(window: BrowserWindow): void
-  savedPlace(): SavedWindow | undefined
-  savePlace(place: SavedWindow): void
+  // Where the windows were, the one last used first.
+  savedPlaces(): SavedWindow[]
+  savePlaces(places: SavedWindow[]): void
   // The last window is being closed: the whole app quits.
   quit(): void
   // A window is about to be asked to close.
@@ -80,18 +82,53 @@ export class Windows {
   private readonly strips = new Map<BrowserWindow, number>()
   // Without a display Electron has no controls to draw, and none to change.
   private readonly headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless'
-  private main: BrowserWindow | undefined
+  // The one last used first.
+  private recent: BrowserWindow[] = []
+  // Of an earlier run, not brought back yet.
+  private earlier: SavedWindow[]
+  // While the app closes its windows, what was saved stays.
+  private frozen = false
+  private saving: NodeJS.Timeout | undefined
+  // The window each one was asked from.
+  private readonly openers = new WeakMap<BrowserWindow, BrowserWindow>()
   // The place of the window that went last.
   private lastPlace: Place
 
   constructor(host: WindowsHost) {
     this.host = host
     this.lastPlace = host.place
+    this.earlier = host.savedPlaces()
     app.on('web-contents-created', (_event, contents) => this.guard(contents))
   }
 
   list(place?: Place['id']): BrowserWindow[] {
     return [...this.all].filter((w) => place === undefined || this.places.get(w)?.id === place)
+  }
+
+  // The one last used of a place.
+  lastUsed(place: Place['id']): BrowserWindow | undefined {
+    return this.recent.find((w) => this.places.get(w)?.id === place)
+  }
+
+  // Brings back the further windows an earlier run had on a place, once that
+  // place serves its pages.
+  restore(place: Place): void {
+    const mine = this.earlier.filter((w) => (w.account ? 'account' : 'local') === place.id)
+    this.earlier = this.earlier.filter((w) => !mine.includes(w))
+    const url = `${place.origin()}/`
+    for (const saved of mine) void this.show(url, this.open(url, place, false, undefined, saved))
+  }
+
+  // A window of a place, from the one it is asked from.
+  openFrom(url: string, place: Place, from: BrowserWindow | undefined): void {
+    const window = this.open(url, place, false, from)
+    if (from) this.openers.set(window, from)
+    void this.show(url, window)
+  }
+
+  openerOf(window: BrowserWindow): BrowserWindow | undefined {
+    const opener = this.openers.get(window)
+    return opener && !opener.isDestroyed() ? opener : undefined
   }
 
   placeOf(contents: WebContents): Place | undefined {
@@ -177,7 +214,7 @@ export class Windows {
   // The window a menu command is meant for.
   current(): BrowserWindow | undefined {
     const focused = BrowserWindow.getFocusedWindow()
-    return focused && this.all.has(focused) ? focused : (this.main ?? this.list()[0])
+    return focused && this.all.has(focused) ? focused : this.recent[0]
   }
 
   // The name of the file a window shows, or null when it shows a page.
@@ -211,12 +248,14 @@ export class Windows {
   // url: what it is made for. A file is a bare document, which draws no title row,
   // so its window keeps the system's frame.
   // covered: the start screen lies over it and shows it (startView.ts).
-  open(url = '', place = this.host.place, covered = false): BrowserWindow {
-    const isMain = !this.main
-    const spot = isMain
-      ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
-      : { width: 900, height: 700, maximized: false }
-    const { maximized, ...bounds } = spot
+  // from: the window it comes from. saved: where an earlier run had it, which
+  // leaves the keyboard where it is.
+  open(url = '', place = this.host.place, covered = false, from = this.current(), saved?: SavedWindow): BrowserWindow {
+    // The first of a place takes where an earlier run had one, whatever else is
+    // open: it would otherwise be brought back beside it.
+    const before = saved ?? (this.lastUsed(place.id) ? undefined : this.takeEarlier(place))
+    const source = !before && from && !from.isDestroyed() ? from : undefined
+    const { maximized, ...bounds } = source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
     const integrated = this.host.integrated && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
@@ -235,11 +274,14 @@ export class Windows {
     })
     this.all.add(window)
     this.places.set(window, place)
+    if (saved) this.recent.push(window)
+    else this.recent.unshift(window)
     if (integrated) this.strips.set(window, usualHeight)
-    if (isMain) this.main = window
-    if (maximized) window.maximize()
-    if (!covered) window.once('ready-to-show', () => window.show())
-    if (isMain) this.keepPlace(window)
+    // Maximizing shows a window: one that may yet go without a page waits.
+    if (maximized && source && !covered) window.once('ready-to-show', () => window.maximize())
+    else if (maximized) window.maximize()
+    if (!covered) window.once('ready-to-show', () => (saved ? window.showInactive() : window.show()))
+    this.keepPlace(window)
 
     const contents = window.webContents
     const tellFocus = () => {
@@ -268,6 +310,7 @@ export class Windows {
       if (this.closing.has(window)) return
       event.preventDefault()
       if (this.all.size > 1) return void this.closeOne(window)
+      this.savePlaces()
       this.last.add(window)
       this.host.closingOne(window)
       this.host.quit()
@@ -280,7 +323,10 @@ export class Windows {
       this.last.delete(window)
       this.strips.delete(window)
       this.unsent.delete(contents)
-      if (this.main === window) this.main = undefined
+      this.recent = this.recent.filter((w) => w !== window)
+      // Not at once: a taskbar or a dock closes all one after the other, and then
+      // they are all to come back.
+      this.saveSoon(1_000)
       // Not reached by closing the last window, which quits first.
       if (this.all.size === 0) this.host.quit()
     })
@@ -295,16 +341,25 @@ export class Windows {
   // Closes every window, waiting for unsaved typing; false when the person
   // keeps them open.
   async closeAll(options: { hurry: AbortSignal; deadline?: number }): Promise<boolean> {
+    this.savePlaces()
+    this.frozen = true
     const windows = this.list()
     for (const w of windows) this.closing.add(w)
-    const first = windows[0]
     const closed = await closeWindows(windows, {
-      ask: async () => (first && !first.isDestroyed() ? this.host.ask(this.current() ?? first) : 'quit'),
+      // On one that still holds: the others have gone.
+      ask: async () => {
+        const holding = this.list()
+        const current = this.current()
+        const window = current && holding.includes(current) ? current : holding[0]
+        return window ? this.host.ask(window) : 'quit'
+      },
       ...options,
     })
     if (!closed) {
       this.closing.clear()
       this.stays()
+      this.frozen = false
+      this.savePlaces()
     }
     return closed
   }
@@ -324,22 +379,61 @@ export class Windows {
     else if (answer === 'close') window.close()
   }
 
+  private workAreas() {
+    return [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea)
+  }
+
+  private placed(saved: SavedWindow | undefined) {
+    return placeWindow(saved, this.workAreas())
+  }
+
+  private beside(from: BrowserWindow) {
+    const bounds = from.getNormalBounds()
+    return { ...cascadeWindow(bounds, screen.getDisplayMatching(bounds).workArea), maximized: from.isMaximized() }
+  }
+
+  // Where a window of this place was in an earlier run, if not brought back yet.
+  private takeEarlier(place: Place): SavedWindow | undefined {
+    const at = this.earlier.findIndex((w) => (w.account ? 'account' : 'local') === place.id)
+    return at < 0 ? undefined : this.earlier.splice(at, 1)[0]
+  }
+
+  private saveSoon(ms: number): void {
+    clearTimeout(this.saving)
+    this.saving = setTimeout(() => this.savePlaces(), ms)
+  }
+
+  // A window showing a file is not brought back.
+  private savePlaces(): void {
+    clearTimeout(this.saving)
+    if (this.frozen) return
+    const open = this.recent.filter((w) => !w.isDestroyed())
+    const pages = open.filter((w) => this.file(w) === null)
+    const places = (pages.length > 0 ? pages : open).map((w): SavedWindow => ({
+      ...w.getNormalBounds(),
+      maximized: w.isMaximized(),
+      ...(this.places.get(w)?.id === 'account' ? { account: true } : {}),
+    }))
+    if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows))
+  }
+
   private keepPlace(window: BrowserWindow): void {
-    let timer: NodeJS.Timeout | undefined
-    const save = () => {
-      clearTimeout(timer)
-      if (!window.isDestroyed()) this.host.savePlace({ ...window.getNormalBounds(), maximized: window.isMaximized() })
-    }
-    const later = () => {
-      clearTimeout(timer)
-      timer = setTimeout(save, 500)
-    }
+    const later = () => this.saveSoon(500)
     window.on('resize', later)
     window.on('move', later)
     window.on('maximize', later)
     window.on('unmaximize', later)
-    window.on('close', save)
-    window.on('closed', () => clearTimeout(timer))
+    window.on('focus', () => {
+      this.recent = [window, ...this.recent.filter((w) => w !== window)]
+      later()
+    })
+  }
+
+  // Whether an address is one a window of the app can show for this place: not
+  // another site, nor what is shown or saved elsewhere (go() below).
+  private hasPage(url: string, place: Place): boolean {
+    if (classify(url, place.origin()) !== 'inside') return false
+    return place.id !== 'account' || (!isApi(url) && !new URL(url).pathname.startsWith('/p/'))
   }
 
   // Applies to every web contents, the shell's own pages too: those may go
@@ -369,27 +463,36 @@ export class Windows {
       // Deferred, so that no window is made inside the handler.
       const place = this.placeOf(contents)
       if (!go(url)) return { action: 'deny' }
+      const from = BrowserWindow.fromWebContents(contents) ?? undefined
       // An answer of a server's API is a file, never a page (carrier.ts): it
       // is downloaded here, and no window is made that would stay empty.
       if (place?.id === 'account' && isApi(url)) contents.downloadURL(url)
-      else setImmediate(() => void this.show(url, this.open(url, place)))
+      else if (place) setImmediate(() => this.openFrom(url, place, from))
       return { action: 'deny' }
     })
     contents.on('context-menu', (_event, params) => {
       const s = this.host.strings
       // The window clicked: on macOS another one may keep the focus.
       const window = BrowserWindow.fromWebContents(contents) ?? undefined
-      const isFile = this.file(window) !== null
-      if (!this.owns(contents) || (!params.isEditable && !params.selectionText && !isFile)) return
-      Menu.buildFromTemplate([
-        { label: s.saveFile, visible: isFile, click: () => this.saveFile(window) },
-        ...params.dictionarySuggestions.map((word) => ({ label: word, click: () => contents.replaceMisspelling(word) })),
-        { role: 'cut', label: s.cut, visible: params.isEditable },
-        { role: 'copy', label: s.copy },
-        { role: 'paste', label: s.paste, visible: params.isEditable },
-        { role: 'pasteAndMatchStyle', label: s.pasteAndMatch, visible: params.isEditable },
-        { role: 'selectAll', label: s.selectAll },
-      ]).popup()
+      const place = this.placeOf(contents)
+      if (!place) return
+      const link = params.linkURL
+      const template = contextTemplate(
+        s,
+        {
+          link: this.hasPage(link, place),
+          file: this.file(window) !== null,
+          editable: params.isEditable,
+          selection: params.selectionText !== '',
+          suggestions: params.dictionarySuggestions,
+        },
+        {
+          openLink: () => this.openFrom(link, place, window),
+          saveFile: () => this.saveFile(window),
+          replace: (word) => contents.replaceMisspelling(word),
+        },
+      )
+      if (template) Menu.buildFromTemplate(template).popup()
     })
   }
 }

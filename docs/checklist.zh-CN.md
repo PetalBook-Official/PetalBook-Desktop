@@ -10,6 +10,10 @@
 | 按 README 安装；记下每个警告的原文 | | 第一个构建：SmartScreen 显示 “Windows protected your PC” / “Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk.”；点 More info 后是 “Publisher: Unknown publisher” 和 Run anyway。没有 UAC 和防火墙提示。点 Run anyway 后有 20 到 30 秒看不到任何反应 | |
 | 第一次启动显示首页；菜单和页面用系统语言 | | 英文通过；中文没试 | |
 | 启动画面：窗口立即出现在上次关闭的位置，显示图标和名称；约一秒后出现进度条和一行文字，图标和名称不移动；界面淡入，中间没有白屏，窗口不移动 | | | |
+| 从“文件”菜单，以及程序坞菜单（macOS）、任务栏或开始菜单的跳转列表（Windows）、启动器图标菜单（Linux，.deb）新建窗口：多出一个窗口，位置略靠右下，大小相同；应用最小化时从启动器新建也一样 | | | |
+| 窗口靠近屏幕右侧或底部时，以及在第二块屏幕上：新窗口完整地位于该屏幕内 | | | |
+| 在页面内的链接上点右键：有“在新窗口中打开”；指向其他网站的链接没有此项 | | | |
+| 开两个窗口后退出再启动：两个窗口回到原位置，最大化的和在第二块屏幕上的也一样；Cmd/Ctrl+N 在页面中不触发其他操作 | | | |
 | 启动失败（把 `petalbook-engine` 改名）：同一个窗口说明 PetalBook 无法启动；复制报告、重新启动和退出可用；切到别的应用再切回来，按 Tab：键盘在这些按钮上 | | | |
 | 启动画面和停止界面的浅色和深色跟随应用的主题（应用与系统设得不同时也一样） | | | |
 | 开启“减弱动态效果”时：不显示进度条，只有一行文字；界面不经淡入直接出现 | | | |

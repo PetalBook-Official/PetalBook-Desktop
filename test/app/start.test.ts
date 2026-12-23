@@ -278,7 +278,7 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   await quit(await app.launch())
   const settings = join(app.data, 'app.json')
   const place = { x: 120, y: 80, width: 900, height: 640 }
-  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), window: { ...place, maximized: false }, theme: 'dark' }))
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), windows: [{ ...place, maximized: false }], theme: 'dark' }))
   const release = await held(t, app.data)
   const electron = await startWaiting(t, app.data)
   const view = await startPage(electron)

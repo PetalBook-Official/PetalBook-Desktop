@@ -56,6 +56,8 @@ export interface DownloadsHost {
   leaving(window: BrowserWindow | undefined): boolean
   // Makes a window that has nothing to show an ordinary one.
   showStart(window: BrowserWindow): void
+  // The window a window was asked from, while it is there.
+  openerOf(window: BrowserWindow): BrowserWindow | undefined
   // The list was added over the window.
   added(window: BrowserWindow): void
 }
@@ -187,7 +189,9 @@ export class Downloads {
     // another can have the dialog, and else stays as an ordinary one: destroyed
     // later, it could take the dialog's answer or the app with it.
     if (blank) {
-      const other = this.host.windows().find((w) => w !== blank && !this.host.leaving(w) && w.webContents.getURL() !== '')
+      const able = (w: BrowserWindow) => w !== blank && !this.host.leaving(w) && w.webContents.getURL() !== ''
+      const from = this.host.openerOf(blank)
+      const other = from && able(from) ? from : this.host.windows().find(able)
       if (other) {
         window = other
         drop()

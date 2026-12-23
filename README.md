@@ -5,13 +5,13 @@ PetalBook 的桌面应用：一个 Electron 外壳，在本机运行 PetalBook �
 The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
-**状态：S1 的本地模式已经写好，在 Linux 和 Windows 11（虚拟机）上跑过。** 一个窗口、
-无需登录、引擎在本机运行。macOS 的安装包还没有在真机上检查过。没有签名，没有自动
+**状态：S1 的本地模式已经写好，在 Linux 和 Windows 11（虚拟机）上跑过。** 无需登录、
+引擎在本机运行，可以同时开多个窗口。macOS 的安装包还没有在真机上检查过。没有签名，没有自动
 更新，还不能登录服务器账号。
 
 **Status: the local mode of S1 is written and has run on Linux and on Windows 11
-(a virtual machine).** One window, no sign-in, the engine running on your
-computer. The macOS packages have not yet been checked by hand. No signing, no updates and no
+(a virtual machine).** No sign-in, the engine running on your computer, and
+as many windows as are wanted. The macOS packages have not yet been checked by hand. No signing, no updates and no
 server accounts yet.
 
 ## 这个仓库放什么 / What this repository holds

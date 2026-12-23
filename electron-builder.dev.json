@@ -8,5 +8,6 @@
   "artifactName": "PetalBook-Dev-${version}-${os}-${arch}.${ext}",
   "mac": { "icon": "build/dev/icon-mac.png" },
   "win": { "icon": "build/dev/icon.png" },
+  "deb": { "desktop": { "entry": { "Actions": "new-window;" }, "desktopActions": { "new-window": { "Name": "New Window", "Name[zh_CN]": "新建窗口", "Exec": "\"/opt/PetalBook Dev/petalbook-dev\" --new-window" } } } },
   "linux": { "executableName": "petalbook-dev", "icon": "build/dev/icons" }
 }

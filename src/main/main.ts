@@ -1,4 +1,4 @@
-// PetalBook for the desktop: one window on the person's local spaces, served
+// PetalBook for the desktop: windows on the person's local spaces, served
 // by the engine as a child process (Core's docs/design/apps.md §6).
 import { spawn } from 'node:child_process'
 import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -18,7 +18,7 @@ import { Supervisor, times } from './engine.ts'
 import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
-import { menuTemplate } from './menu.ts'
+import { jumpTasks, menuTemplate, newWindowSwitch } from './menu.ts'
 import { buildReport } from './report.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
@@ -195,6 +195,7 @@ async function run(): Promise<void> {
     listTop: (window) => finder.bottom(window) ?? windows.stripHeight(window),
     leaving: (window) => quitting || (window !== undefined && (window.isDestroyed() || windows.isClosing(window))),
     showStart: (window) => windows.showStart(window),
+    openerOf: (window) => windows.openerOf(window),
     added: (window) => crashView.raise(window),
   })
   await downloads.prepare()
@@ -223,9 +224,9 @@ async function run(): Promise<void> {
       finder.place(window)
       downloads.place(window)
     },
-    savedPlace: () => settings.window,
-    savePlace: (place) => {
-      settings.window = place
+    savedPlaces: () => settings.windows ?? [],
+    savePlaces: (places) => {
+      settings.windows = places
       save()
     },
     quit: () => void quit({ ask: true }),
@@ -369,8 +370,11 @@ async function run(): Promise<void> {
     event.preventDefault()
     void quit({ ask: true })
   })
-  app.on('second-instance', () => {
+  // The jump list and the launcher's action start the app once more with a
+  // switch.
+  app.on('second-instance', (_event, argv: string[] = []) => {
     if (quitting) again = true
+    else if (argv.includes(newWindowSwitch)) return newWindow()
     windows.focus()
   })
   powerMonitor.on('shutdown', (event?: Electron.Event) => {
@@ -434,7 +438,9 @@ async function run(): Promise<void> {
       lastReason = ''
       await showPlace()
       // Not of an engine that stopped again meanwhile.
-      if (engine.ready) crashView.drop()
+      if (!engine.ready) return
+      crashView.drop()
+      if (!smokeTest && !quitting && localShown()) windows.restore(local)
     } catch (error) {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
@@ -496,13 +502,25 @@ async function run(): Promise<void> {
   }
 
   function showAccount(server: Place): void {
-    const [window] = windows.list('account')
-    if (window) windows.focus(window)
-    else void windows.show(`${server.origin()}/`, windows.open(`${server.origin()}/`, server))
+    const window = windows.lastUsed('account')
+    if (window) return windows.focus(window)
+    void windows.show(`${server.origin()}/`, windows.open(`${server.origin()}/`, server))
+    if (!smokeTest) windows.restore(server)
+  }
+
+  // Another window on the place of the one in use.
+  function newWindow(): void {
+    const from = windows.current()
+    const place = from && windows.placeOf(from.webContents)
+    if (quitting || !from || !place) return
+    // With no page to show yet, or none while the engine is stopped, the one
+    // window that says so comes forward.
+    if (from === startView.current() || (place.id === 'local' && (!engine.ready || crashView.covers(from)))) return windows.focus(from)
+    windows.openFrom(`${place.origin()}/`, place, from)
   }
   // The engine starts when this computer's pages are first asked for.
   function showLocalPages(): void {
-    const [window] = windows.list('local')
+    const window = windows.lastUsed('local')
     if (window) return windows.focus(window)
     void openLocal()
   }
@@ -517,7 +535,7 @@ async function run(): Promise<void> {
       channel: app.isPackaged ? 'stable' : 'dev',
     }),
     openExternal: (url) => shell.openExternal(url),
-    openWindow: (url) => void windows.show(url),
+    openWindow: () => {},
     setTitle: () => {},
     setTheme: (mode) => {
       nativeTheme.themeSource = mode
@@ -540,7 +558,6 @@ async function run(): Promise<void> {
           origin: () => place.origin(),
           placeKind: () => 'account',
           placeName: () => s.yourAccount,
-          openWindow: (url) => void windows.show(url, windows.open(url, place)),
         }
       : {}
   // The windows whose menu is open.
@@ -548,6 +565,10 @@ async function run(): Promise<void> {
   // What a call can do to the window it came from.
   const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
     ...ofPlace(windows.placeOf(window.webContents)),
+    openWindow: (url) => {
+      const place = windows.placeOf(window.webContents)
+      if (place) windows.openFrom(url, place, window)
+    },
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
     setTitleBar: (bar) => windows.setTitleBar(window, bar),
     pageSize: () => {
@@ -613,6 +634,7 @@ async function run(): Promise<void> {
         process.platform,
         s,
         {
+          newWindow,
           saveFile: () => {
             const window = uncovered()
             if (window) windows.saveFile(window)
@@ -650,6 +672,10 @@ async function run(): Promise<void> {
       ),
     ),
   )
+
+  app.dock?.setMenu(Menu.buildFromTemplate([{ label: s.newWindow, click: newWindow }]))
+  // Run from the sources, the program is Electron's, which is told where the app is.
+  if (process.platform === 'win32') app.setUserTasks(jumpTasks(process.execPath, app.isPackaged ? [] : [app.getAppPath()], s))
 
   const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
   const canSave = () => {

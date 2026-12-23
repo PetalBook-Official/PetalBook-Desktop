@@ -542,6 +542,23 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await quit(run)
 })
 
+test('a window of each place, quit and start again: one of each, not more', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const locals = (run: Run) =>
+    run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => /\/s\//.test(w.webContents.getURL())).length)
+  const openLocal = (run: Run) => menu(run, ['Pages on This Computer', '本机页面'])
+  for (let turn = 0; turn < 2; turn++) {
+    const run = await launch(own.dir, folder, started)
+    await openLocal(run)
+    await until(async () => (await locals(run)) > 0 && startScreen(run.electron) === undefined, 'this computer’s page', 60_000)
+    // Long enough for a second one to show, and for both to be saved.
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    assert.equal(await locals(run), 1, `run ${turn + 1}`)
+    await quit(run)
+  }
+})
+
 test('unsent text of the server’s window is put on disk, also as the session ends', async (t) => {
   const own = trial()
   t.after(own.clean)
