@@ -12,7 +12,8 @@ import { accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
 import { bridgeVersion, callsOf, channel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
-import { CrashView } from './crashView.ts'
+import { type CrashMode, CrashView } from './crashView.ts'
+import { Downloads } from './downloads.ts'
 import { Supervisor, times } from './engine.ts'
 import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
 import { enterUrl, originOf } from './enter.ts'
@@ -155,7 +156,7 @@ async function run(): Promise<void> {
     onCrash: (reason) => {
       lastReason = reason
       void typing.paused().then(() => {
-        if (!quitting && engine.state === 'crashed' && localShown()) crashView.show('crashed')
+        if (!quitting && engine.state === 'crashed' && localShown()) showStopped('crashed')
       })
     },
   })
@@ -168,6 +169,10 @@ async function run(): Promise<void> {
   let lastReason = ''
   let engineVersion = ''
   let quitting = false
+  // The question about unfinished downloads is open, and the window it is on.
+  let asking = false
+  let askedOn: BrowserWindow | undefined
+  let askAgain = new AbortController()
   let finished = false
   // The end of the session was held up for unsent text.
   let held = false
@@ -180,15 +185,27 @@ async function run(): Promise<void> {
   hurry.signal.addEventListener('abort', () => setInterval(flushPages, 100).unref())
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
+  const downloads = new Downloads({
+    folder: join(root, 'downloads'),
+    lang,
+    strings: s,
+    windows: () => windows.list(),
+    current: () => windows.current(),
+    listTop: (window) => finder.bottom(window) ?? windows.stripHeight(window),
+    leaving: (window) => quitting || (window !== undefined && (window.isDestroyed() || windows.isClosing(window))),
+    showStart: (window) => windows.showStart(window),
+  })
+  await downloads.prepare()
+
   const ses = session.fromPartition('persist:local')
   // A link followed, or text sent, while the engine is down still belongs to
   // this place.
   const lastOrigin = () => (engine.address ? `http://${engine.address}` : null)
-  const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), s)
+  const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), downloads)
   const local: Place = { id: 'local', session: ses, origin: lastOrigin }
   // A development build alone has a server.
   const account = __DEV_SERVER__
-    ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), s)
+    ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), downloads)
     : null
   // Every place keeps its pages' copies of unsent text in a session of its own.
   const flushPages = () => {
@@ -197,15 +214,20 @@ async function run(): Promise<void> {
 
   const windows = new Windows({
     place: local,
+    account: account?.place,
     strings: s,
     integrated: noFrame,
-    titleBarMoved: (window) => finder.place(window),
+    titleBarMoved: (window) => {
+      finder.place(window)
+      downloads.place(window)
+    },
     savedPlace: () => settings.window,
     savePlace: (place) => {
       settings.window = place
       save()
     },
     quit: () => void quit({ ask: true }),
+    closingOne: (window) => downloads.giveUp(window),
     ask: async (window) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning',
@@ -259,18 +281,61 @@ async function run(): Promise<void> {
   // engine still runs, wait for what is being written, then stop it. When the
   // web knows the shell, app.quitting and app.readyToQuit go before this.
   async function quit(options: { ask: boolean }): Promise<void> {
-    if (!options.ask) hurry.abort()
-    if (quitting) return
+    if (!options.ask) {
+      hurry.abort()
+      // Nobody is asked about downloads either, and their parts go at once.
+      void downloads.cancelAll()
+    }
+    // Quit again while the question is open: it may be out of sight.
+    if (asking && !hurry.signal.aborted && askedOn && !askedOn.isDestroyed()) bringBack(askedOn)
+    if (quitting || asking) return
+    if (options.ask && !hurry.signal.aborted && downloads.unfinished() > 0) {
+      asking = true
+      // Again when the window went with the question.
+      let anyway: boolean | null = null
+      while (anyway === null) {
+        // This may have been called from a window's 'closed'.
+        await new Promise(setImmediate)
+        if (hurry.signal.aborted || downloads.unfinished() === 0) break
+        // Not on a window that is closing, whose box would go with it: wait
+        // until one is kept or all are gone.
+        const open = windows.list()
+        const able = open.filter((w) => !windows.isBeingClosed(w))
+        const current = windows.current()
+        // Never a box without a window: on macOS it holds up the whole process.
+        const view = crashView.current()
+        let window = open.length > 0 ? (current && able.includes(current) ? current : able[0]) : (view ?? windows.openStart())
+        // The stopped engine's view is a sheet on its window, which would hide
+        // the box behind it. When the view goes, the question is asked again.
+        if (window && view?.getParentWindow() === window) window = view
+        if (window) {
+          askedOn = window
+          bringBack(window)
+          askAgain = new AbortController()
+          anyway = await downloads.askQuit(window, hurry.signal, askAgain.signal)
+          askedOn = undefined
+        } else {
+          // With no window and no address, the engine's start brings one of the two.
+          if (open.length === 0) void openLocal()
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
+      asking = false
+      if (anyway === false) return windows.stays()
+    }
     quitting = true
     const running = engine.state === 'ready'
     // With no engine and no server nothing can be sent, so there is nothing to
     // wait for.
     const sending = running || (account !== null && windows.list('account').length > 0)
+    downloads.giveUp()
     if (!(await windows.closeAll({ hurry: hurry.signal, ...(sending ? {} : { deadline: 100 }) }))) {
       quitting = false
       if (engine.state === 'crashed' && localShown()) crashView.show('crashed')
       return
     }
+    // Only now: had a window stayed open, they would have gone on.
+    await downloads.cancelAll()
     if (running) await writes.idle(2_000)
     await account?.idle(2_000)
     await account?.flush().catch(() => {})
@@ -284,6 +349,20 @@ async function run(): Promise<void> {
       app.relaunch(appImage ? { execPath: appImage } : {})
     }
     app.quit()
+  }
+
+  // The view of the engine that is not there. It would cover a question that is
+  // open on its window: that one ends, and is asked again on the view.
+  function showStopped(mode: CrashMode): void {
+    crashView.show(mode)
+    if (askedOn && askedOn !== crashView.current()) askAgain.abort()
+  }
+
+  // Restores and shows a window, and first the one it is a sheet of.
+  function bringBack(window: BrowserWindow): void {
+    const under = window.getParentWindow()
+    if (under) windows.focus(under)
+    windows.focus(window)
   }
 
   app.on('before-quit', (event) => {
@@ -342,7 +421,7 @@ async function run(): Promise<void> {
   async function start(): Promise<void> {
     // With nothing else on screen, a slow start says so.
     const slow = setTimeout(() => {
-      if (windows.list('local').length === 0 && !quitting) crashView.show('starting')
+      if (windows.list('local').length === 0 && !quitting) showStopped('starting')
     }, 2_000)
     try {
       const ready = await engine.start()
@@ -357,7 +436,7 @@ async function run(): Promise<void> {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
       if (smokeTest) return smokeFailed(lastReason)
-      crashView.show('startFailed')
+      showStopped('startFailed')
     }
   }
 
@@ -441,6 +520,9 @@ async function run(): Promise<void> {
     pageSize: () => ({ width: 0, height: 0 }),
     mayPopupMenu: () => false,
     popupMenu: async () => {},
+    downloadsState: () => downloads.icon(),
+    mayShowDownloads: () => false,
+    showDownloads: () => {},
   }
   const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
     place?.id === 'account'
@@ -476,6 +558,9 @@ async function run(): Promise<void> {
         }
         menu.popup({ window, x: Math.round(x * zoom), y: Math.round(y * zoom), callback })
       }),
+    downloadsState: () => downloads.draws(window.webContents),
+    mayShowDownloads: () => window.isFocused(),
+    showDownloads: (icon) => downloads.toggle(window, icon),
   })
   const calls = callsOf(process.platform, noFrame)
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
@@ -503,7 +588,7 @@ async function run(): Promise<void> {
     if (unsent === true) setTimeout(() => pages.flushStorageData(), 100)
   })
 
-  const finder = new FindBars(s, (window) => windows.stripHeight(window))
+  const finder = new FindBars(s, (window) => windows.stripHeight(window), (window) => downloads.place(window))
   const history = () => windows.current()?.webContents.navigationHistory
   app.setAboutPanelOptions({ applicationName: 'PetalBook', applicationVersion: app.getVersion() })
   Menu.setApplicationMenu(
@@ -516,6 +601,17 @@ async function run(): Promise<void> {
           find: () => {
             const window = windows.current()
             if (window) finder.open(window)
+          },
+          downloads: () => {
+            const window = windows.current()
+            if (window) downloads.show(window)
+          },
+          zoom: (step) => {
+            const window = windows.current()
+            if (!window) return
+            const contents = window.webContents
+            contents.setZoomLevel(step ? contents.getZoomLevel() + step : 0)
+            downloads.place(window)
           },
           back: () => history()?.goBack(),
           forward: () => history()?.goForward(),
@@ -566,7 +662,7 @@ async function run(): Promise<void> {
       look()
     })`)) as object
     const ms = Math.round(Date.now() - (process.getCreationTime() ?? Date.now()))
-    const views = { crash: await crashView.check(), find: await finder.check(window) }
+    const views = { crash: await crashView.check(), find: await finder.check(window), downloads: await downloads.check(window) }
     report({ ok: true, engine: engineVersion, ms, views, ...page })
     await quit({ ask: false })
   }

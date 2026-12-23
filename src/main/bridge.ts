@@ -1,6 +1,7 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
+import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
 import type { TitleBar } from './titleBar.ts'
 
@@ -34,6 +35,12 @@ export interface BridgeHost {
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
   placeName(): string
+  // The icon of the downloads; who asks is taken to draw it.
+  downloadsState(): Icon
+  // Whether the window is in front.
+  mayShowDownloads(): boolean
+  // Opens or closes the list, below the icon when it is said where that is.
+  showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
   // Of the calling window; this computer's when not said.
   placeKind?(): 'local' | 'account'
   // The rest is of the calling window; lengths are CSS px of its page.
@@ -126,6 +133,18 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     // of two menus at once only the last tells when it closes.
     if (!host.mayPopupMenu()) throw new Denied('The window is not in front, or its menu is open.')
     await host.popupMenu({ x, y })
+  },
+  'downloads.state': (host, payload) => {
+    nothing(payload)
+    return host.downloadsState()
+  },
+  'downloads.show': (host, payload) => {
+    const { x, y, width, height } = exactly(payload, ['x', 'y', 'width', 'height'])
+    if (!host.mayShowDownloads()) throw new Denied('The window is not in front.')
+    const page = host.pageSize()
+    // A px more, for a zoomed page's lengths are not whole.
+    const inside = within(x, page.width) && within(y, page.height) && within(width, page.width - x + 1) && within(height, page.height - y + 1)
+    host.showDownloads(inside ? { x, y, width, height } : null)
   },
 }
 

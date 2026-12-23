@@ -6,7 +6,7 @@ import { findPlace, integrated, minWidth, stripHeight, widened, windowOptions } 
 import { callsOf, events } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
-const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list']
+const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show']
 
 test('core.json alone says whether the pinned web draws the title row', () => {
   assert.equal(typeof readPins().core.titleBar, 'boolean')
@@ -29,7 +29,7 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
-  assert.deepEqual(events, ['app.focus'])
+  assert.deepEqual(events, ['app.focus', 'downloads.changed'])
 })
 
 test('the frame of a window', () => {

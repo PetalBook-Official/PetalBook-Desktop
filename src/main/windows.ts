@@ -43,6 +43,8 @@ export interface Place {
 export interface WindowsHost {
   // The place of a window when none is named.
   place: Place
+  // The server's, in a build that has one.
+  account: Place | undefined
   strings: Strings
   // Whether the page draws the title row (titleBar.ts).
   integrated: boolean
@@ -52,6 +54,8 @@ export interface WindowsHost {
   savePlace(place: SavedWindow): void
   // The last window is being closed: the whole app quits.
   quit(): void
+  // A window is about to be asked to close.
+  closingOne(window: BrowserWindow): void
   ask(window: BrowserWindow): Promise<'keep' | 'quit'>
   // The window's own process died.
   pageGone(window: BrowserWindow): Promise<'reload' | 'close'>
@@ -67,6 +71,9 @@ export class Windows {
   private readonly all = new Set<BrowserWindow>()
   private readonly places = new Map<BrowserWindow, Place>()
   private readonly closing = new Set<BrowserWindow>()
+  // The last window, asked to close: the app decides whether it goes. Apart
+  // from closing, which lets the next close through.
+  private readonly last = new Set<BrowserWindow>()
   // The pages that said they hold text the engine does not have yet.
   private readonly unsent = new Set<WebContents>()
   // How high each window's title row is, in the window's own px.
@@ -74,9 +81,12 @@ export class Windows {
   // Without a display Electron has no controls to draw, and none to change.
   private readonly headless = app.commandLine.getSwitchValue('ozone-platform') === 'headless'
   private main: BrowserWindow | undefined
+  // The place of the window that went last.
+  private lastPlace: Place
 
   constructor(host: WindowsHost) {
     this.host = host
+    this.lastPlace = host.place
     app.on('web-contents-created', (_event, contents) => this.guard(contents))
   }
 
@@ -91,6 +101,40 @@ export class Windows {
 
   owns(contents: WebContents): boolean {
     return this.list().some((w) => w.webContents === contents)
+  }
+
+  // Asked to close, and not kept open since.
+  isClosing(window: BrowserWindow): boolean {
+    return this.closing.has(window) || this.last.has(window)
+  }
+
+  // Closing for good unless kept: not one the app has yet to decide on.
+  isBeingClosed(window: BrowserWindow): boolean {
+    return this.closing.has(window)
+  }
+
+  // The app does not quit after all.
+  stays(): void {
+    this.last.clear()
+  }
+
+  // Shows the start page of the window's place, for one that stays although
+  // what it was made for is no page.
+  showStart(window: BrowserWindow): void {
+    window.show()
+    const url = `${this.places.get(window)?.origin()}/`
+    // Not from inside the event that asks for this.
+    setImmediate(() => !window.isDestroyed() && void this.show(url, window))
+  }
+
+  // In the place of the last window. One whose engine never ran has no address:
+  // then the server's, if there is one.
+  openStart(): BrowserWindow | undefined {
+    const place = this.lastPlace.origin() ? this.lastPlace : this.host.account
+    if (!place) return
+    const window = this.open(`${place.origin()}/`, place)
+    this.showStart(window)
+    return window
   }
 
   setUnsent(contents: WebContents, unsent: boolean): void {
@@ -222,13 +266,17 @@ export class Windows {
     window.on('close', (event) => {
       if (this.closing.has(window)) return
       event.preventDefault()
-      if (this.all.size === 1) this.host.quit()
-      else void this.closeOne(window)
+      if (this.all.size > 1) return void this.closeOne(window)
+      this.last.add(window)
+      this.host.closingOne(window)
+      this.host.quit()
     })
     window.on('closed', () => {
       this.all.delete(window)
+      this.lastPlace = place
       this.places.delete(window)
       this.closing.delete(window)
+      this.last.delete(window)
       this.strips.delete(window)
       this.unsent.delete(contents)
       if (this.main === window) this.main = undefined
@@ -253,12 +301,16 @@ export class Windows {
       ask: async () => (first && !first.isDestroyed() ? this.host.ask(this.current() ?? first) : 'quit'),
       ...options,
     })
-    if (!closed) this.closing.clear()
+    if (!closed) {
+      this.closing.clear()
+      this.stays()
+    }
     return closed
   }
 
   private async closeOne(window: BrowserWindow): Promise<void> {
     this.closing.add(window)
+    this.host.closingOne(window)
     if (!(await closeWindows([window], { ask: () => this.host.ask(window) }))) this.closing.delete(window)
   }
 

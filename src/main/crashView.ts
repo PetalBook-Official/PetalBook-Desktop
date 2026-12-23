@@ -58,6 +58,11 @@ export class CrashView {
     this.window?.show()
   }
 
+  // The view itself, for a question when the app has no other window.
+  current(): BrowserWindow | undefined {
+    return this.window
+  }
+
   private load(mode: CrashMode): Promise<void> {
     this.mode = mode
     const parent = this.host.parent()
@@ -83,6 +88,8 @@ export class CrashView {
       webPreferences: webPreferences('crash.cjs'),
     })
     this.window = window
+    // Zoom is kept for all the shell's own files together.
+    window.webContents.on('dom-ready', () => window.webContents.setZoomFactor(1))
     window.once('ready-to-show', () => window.show())
     window.on('close', (event) => {
       if (this.host.closable()) return

@@ -32,7 +32,9 @@ export interface Run {
 export function args(data: string): string[] {
   // On Linux never on a real display, so that a run opens no window there.
   const headless = process.platform === 'linux'
-  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900'] : []), `--data-root=${data}`]
+  // Without a display Chromium's attempt to use the GPU fails, and on a busy
+  // computer it then sometimes draws nothing at all: no attempt is made.
+  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu'] : []), `--data-root=${data}`]
 }
 
 export function trial(): Trial {

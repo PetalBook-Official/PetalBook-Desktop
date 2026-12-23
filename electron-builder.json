@@ -26,6 +26,7 @@
     "category": "public.app-category.productivity",
     "icon": "build/icon-mac.png",
     "identity": "-",
+    "sign": "scripts/sign.cjs",
     "hardenedRuntime": false,
     "gatekeeperAssess": false,
     "notarize": false,

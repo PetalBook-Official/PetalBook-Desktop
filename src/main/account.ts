@@ -1,8 +1,8 @@
 // The place on the server: its own storage, and the carrier.
 import { session } from 'electron'
 import { carry } from './carrier.ts'
+import type { Downloads } from './downloads.ts'
 import { configurePlace } from './session.ts'
-import type { Strings } from './strings.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -12,9 +12,10 @@ export interface Account {
   flush(): Promise<void>
 }
 
-export function accountPlace(server: string, webRoot: string, s: Strings): Account {
+export function accountPlace(server: string, webRoot: string, downloads: Downloads): Account {
   const ses = session.fromPartition('persist:account')
-  configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, s)
+  const source = { place: 'account' as const, origin: () => server, running: () => true }
+  configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
   const { idle } = carry(ses, { origin: server, webRoot })
   const flush = async () => {
     ses.flushStorageData()

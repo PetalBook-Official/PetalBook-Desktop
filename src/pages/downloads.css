@@ -1,0 +1,282 @@
+/* The view is transparent: the card is all there is to see, and the margin
+   around it is room for its shadow. */
+:root {
+  color-scheme: light dark;
+  font: 13px/1.4 system-ui, sans-serif;
+  --ground: light-dark(#ffffff, #171717);
+  --border: light-dark(#e5e5e5, #2e2e2e);
+  --text: light-dark(#171717, #f5f5f5);
+  --quiet: light-dark(#6b6b6b, #a3a3a3);
+  --hover: light-dark(#f0f0f0, #2a2a2a);
+  --pressed: light-dark(#e5e5e5, #333333);
+  --accent: #be185d;
+  /* The accent as text, light enough on the dark ground. */
+  --link: light-dark(#be185d, #f472b6);
+}
+html,
+body {
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+body {
+  color: var(--text);
+  cursor: default;
+  user-select: none;
+}
+[hidden] {
+  display: none !important;
+}
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+#card {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  margin: 6px 12px 12px;
+  max-height: calc(100vh - 18px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--ground);
+  box-shadow:
+    0 3px 10px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)),
+    0 0 2px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.4));
+  /* Until the words and the rows are there. */
+  opacity: 0;
+}
+#card.ready {
+  opacity: 1;
+}
+
+#header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 40px;
+  padding: 0 7px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+h1 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#scroller {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+li {
+  overflow: hidden;
+}
+li + li {
+  border-top: 1px solid var(--border);
+}
+li:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+#empty {
+  margin: 0;
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--quiet);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'name tools'
+    'line tools'
+    'note note'
+    'bar bar'
+    'words words';
+  column-gap: 8px;
+  padding: 9px 7px 9px 12px;
+}
+.name {
+  grid-area: name;
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+/* The start gives way, so that the end and the extension stay. */
+.stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tail {
+  flex: none;
+}
+.line,
+.note {
+  font-size: 12px;
+  color: var(--quiet);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.line {
+  grid-area: line;
+  margin-top: 1px;
+}
+.note {
+  grid-area: note;
+  margin-top: 2px;
+}
+li[data-state='failed'] .line {
+  color: light-dark(#b91c1c, #f87171);
+}
+li[data-state='disconnected'] .line {
+  color: light-dark(#a34a06, #fbbf24);
+}
+
+.tools {
+  grid-area: tools;
+  align-self: center;
+  display: flex;
+  gap: 2px;
+}
+.words {
+  grid-area: words;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  /* The words line up with the name, not the buttons' edges. */
+  margin: 3px 0 -3px -6px;
+}
+.tools:empty,
+.words:empty,
+.note:empty {
+  display: none;
+}
+
+.bar {
+  grid-area: bar;
+  position: relative;
+  height: 4px;
+  margin: 7px 5px 1px 0;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--border);
+}
+.fill {
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 250ms linear;
+}
+li:is([data-state='paused'], [data-state='waiting'], [data-state='disconnected']) .fill {
+  background: light-dark(#a3a3a3, #737373);
+}
+/* A length that cannot be known. */
+.bar.unknown .fill {
+  position: absolute;
+  width: 30% !important;
+  transition: none;
+  animation: slide 1.4s ease-in-out infinite;
+}
+li:is([data-state='paused'], [data-state='waiting'], [data-state='disconnected']) .bar.unknown .fill {
+  width: 100% !important;
+  opacity: 0.35;
+  animation: none;
+}
+@keyframes slide {
+  from {
+    left: -30%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+button {
+  flex: none;
+  box-sizing: border-box;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+}
+button:hover {
+  background: var(--hover);
+}
+button:active {
+  background: var(--pressed);
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+button.icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  color: var(--quiet);
+}
+button.icon:hover {
+  color: var(--text);
+}
+button.text {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--link);
+}
+svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Grounds are replaced by the system's: the bar is drawn with its colours. */
+@media (forced-colors: active) {
+  .bar {
+    box-sizing: border-box;
+    height: 6px;
+    border: 1px solid CanvasText;
+  }
+  #rows .fill {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  #rows li:is([data-state='paused'], [data-state='waiting'], [data-state='disconnected']) .fill {
+    background: GrayText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill {
+    transition: none;
+  }
+  .bar.unknown .fill {
+    left: 0;
+    width: 100% !important;
+    opacity: 0.35;
+    animation: none;
+  }
+}

@@ -6,7 +6,7 @@ export const bridgeVersion = 1
 // page can make.
 export const unsentChannel = 'petalbook:unsent'
 
-const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list'] as const
+const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show'] as const
 export type CallName = (typeof everywhere)[number] | 'titlebar.set' | 'menu.popup'
 
 // The calls of one window, the same for its preload and for the check of a
@@ -23,7 +23,7 @@ export const integratedArgument = '--petalbook-integrated-title-bar'
 export const accountArgument = '--petalbook-place-account'
 
 // menu.command and nav.open come when the web listens to them.
-export const events: readonly string[] = ['app.focus']
+export const events: readonly string[] = ['app.focus', 'downloads.changed']
 export const eventChannel = 'petalbook:event'
 
 export type ErrorCode = 'unsupported' | 'denied' | 'failed'

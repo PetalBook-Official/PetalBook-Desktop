@@ -10,11 +10,14 @@ export class FindBars {
   private readonly bars = new Map<BrowserWindow, WebContentsView>()
   private readonly strings: Strings
   private readonly stripHeight: (window: BrowserWindow) => number
+  private readonly changed: (window: BrowserWindow) => void
 
-  // stripHeight is what a window's title row takes at the top of its page.
-  constructor(strings: Strings, stripHeight: (window: BrowserWindow) => number) {
+  // stripHeight is what a window's title row takes at the top of its page;
+  // changed is told when a bar has come or gone.
+  constructor(strings: Strings, stripHeight: (window: BrowserWindow) => number, changed: (window: BrowserWindow) => void) {
     this.strings = strings
     this.stripHeight = stripHeight
+    this.changed = changed
     ipcMain.handle('petalbook:find', (event, action: unknown, text: unknown) => {
       const found = [...this.bars].find(([, view]) => view.webContents === event.sender)
       if (!found || event.senderFrame !== event.sender.mainFrame) return null
@@ -37,9 +40,12 @@ export class FindBars {
     if (existing) return existing.webContents.focus()
     const view = new WebContentsView({ webPreferences: webPreferences('find.cjs') })
     this.bars.set(window, view)
+    // Zoom is kept for all the shell's own files together.
+    view.webContents.on('dom-ready', () => view.webContents.setZoomFactor(1))
     const place = () => this.place(window)
     place()
     window.contentView.addChildView(view)
+    this.changed(window)
     const result = (_event: Electron.Event, r: Electron.Result) => {
       if (r.finalUpdate) view.webContents.send('petalbook:found', r.activeMatchOrdinal, r.matches)
     }
@@ -65,6 +71,13 @@ export class FindBars {
     this.bars.get(window)?.setBounds(findPlace(window.getContentSize()[0]!, this.stripHeight(window)))
   }
 
+  // Where the window's bar ends; null without one.
+  bottom(window: BrowserWindow): number | null {
+    if (!this.bars.has(window)) return null
+    const { y, height } = findPlace(window.getContentSize()[0]!, this.stripHeight(window))
+    return y + height
+  }
+
   // For the smoke test: opens the bar and returns its placeholder.
   async check(window: BrowserWindow): Promise<string> {
     this.open(window)
@@ -81,5 +94,6 @@ export class FindBars {
     window.contentView.removeChildView(view)
     view.webContents.close()
     window.webContents.focus()
+    this.changed(window)
   }
 }
