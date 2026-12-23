@@ -17,6 +17,7 @@ import { enginePids, type Run, skipWelcome, standing, type Trial, trial, until }
 interface Served {
   body: Buffer
   etag?: string
+  modified?: string
   // Ranges are answered.
   ranges?: boolean
   // false: sent without saying how long it is.
@@ -46,12 +47,14 @@ async function files(t: TestContext) {
     response.on('close', () => file.closed++)
     if (file.away) return void request.socket.destroy()
     if (range && file.refuse) return void response.writeHead(file.refuse).end()
-    const same = file.deaf || !request.headers['if-range'] || request.headers['if-range'] === file.etag
+    const known = request.headers['if-range']
+    const same = file.deaf || !known || known === file.etag || known === file.modified
     const from = file.ranges && same ? Number(/bytes=(\d+)-/.exec(range ?? '')?.[1] ?? 0) : 0
     response.writeHead(from ? 206 : 200, {
       'content-type': 'application/octet-stream',
       'content-disposition': `attachment; filename="${name}"`,
       ...(file.etag ? { etag: file.etag } : {}),
+      ...(file.modified ? { 'last-modified': file.modified } : {}),
       ...(file.ranges ? { 'accept-ranges': 'bytes' } : {}),
       ...(file.length === false ? {} : { 'content-length': String(file.body.length - from) }),
       ...(from ? { 'content-range': `bytes ${from}-${file.body.length - 1}/${file.body.length}` } : {}),
@@ -60,7 +63,10 @@ async function files(t: TestContext) {
     if (file.dropAt !== undefined) {
       const part = rest.subarray(0, file.dropAt - from)
       delete file.dropAt
-      return void response.write(part, () => setTimeout(() => ((file.away = true), response.destroy()), 200))
+      const drop = () => ((file.away = true), response.destroy())
+      // With nothing to send: right after the head of the answer.
+      if (part.length === 0) return void (response.flushHeaders(), setImmediate(drop))
+      return void response.write(part, () => setTimeout(drop, 200))
     }
     if (file.holdAt !== undefined && from < file.holdAt) {
       response.write(rest.subarray(0, file.holdAt - from))
@@ -94,11 +100,12 @@ interface Fakes {
   shown: string[]
   focused: Electron.WebContents[]
   progress: [number, number][]
+  begun: number
 }
 
 async function fake(run: Run): Promise<void> {
-  await run.electron.evaluate(({ app, BrowserWindow, dialog, shell }) => {
-    const f: Fakes = { asked: [], boxes: [], opened: [], shown: [], focused: [], progress: [] }
+  await run.electron.evaluate(({ app, BrowserWindow, dialog, session, shell }) => {
+    const f: Fakes = { asked: [], boxes: [], opened: [], shown: [], focused: [], progress: [], begun: 0 }
     Object.assign(globalThis, { f })
     type Options = Electron.SaveDialogOptions & Electron.MessageBoxOptions
     const read = (given: unknown[]) => ({ parent: given.length > 1 ? (given[0] as Electron.BrowserWindow).id : null, options: given.at(-1) as Options })
@@ -115,6 +122,7 @@ async function fake(run: Run): Promise<void> {
     // The blocking box would stop the main process, and with it the page.
     dialog.showErrorBox = (message) => void f.boxes.push({ parent: null, message: `blocking: ${message}`, detail: '', buttons: [], answer: () => {} })
     shell.openPath = async (path) => (f.opened.push(path), '')
+    session.fromPartition('persist:local').on('will-download', () => f.begun++)
     // Nothing of a test may reach the system's browser.
     shell.openExternal = async () => {}
     shell.showItemInFolder = (path) => void f.shown.push(path)
@@ -284,7 +292,11 @@ test('two downloads at once in a window: one dialog after the other', async (t) 
   const { app, run, download, asked, choose } = await start(t)
   const serve = await files(t)
   const names = ['one.bin', 'two.bin', 'three.bin']
-  for (const name of names) await download(serve(name).url)
+  // Each after the one before is known to the app: the dialogs come in that order.
+  for (const [i, name] of names.entries()) {
+    await download(serve(name).url)
+    await until(async () => (await inMain(run, (f) => f.begun)) === i + 1, `${name} in the app`)
+  }
   await asked()
   await new Promise((resolve) => setTimeout(resolve, 500))
   const open = () => inMain(run, (f) => f.asked.map((a) => a.path.split(/[\\/]/).at(-1)))
@@ -871,6 +883,58 @@ test('a press held on the icon closes the list and does not open it again; the k
   await list()
   await click()
   await gone()
+  // A tap as Windows tells of it: the finger is up before the page has the
+  // keyboard, and the gesture comes last.
+  const tap = () =>
+    run.electron.evaluate(async ({ BrowserWindow }, main) => {
+      const window = BrowserWindow.fromId(main)!
+      const contents = window.webContents
+      const views = window.contentView.children as Electron.WebContentsView[]
+      const list = views.find((v) => v.webContents?.getURL().endsWith('downloads.html'))?.webContents
+      const order: string[] = []
+      list?.once('blur', () => order.push('blur of the list'))
+      const tapped = new Promise<void>((resolve) => {
+        const hear = (_event: unknown, { type }: { type: string }) => {
+          if (type === 'gestureShowPress') return
+          order.push(type)
+          if (type === 'touchEnd') contents.focus()
+          if (type !== 'gestureTap') return
+          contents.off('input-event', hear)
+          resolve()
+        }
+        contents.on('input-event', hear)
+      })
+      if (!contents.debugger.isAttached()) contents.debugger.attach()
+      const send = (type: string, touchPoints: object[]) => contents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints })
+      await Promise.all([send('touchStart', [{ x: 610, y: 20 }]), send('touchEnd', []), tapped])
+      return order
+    }, main)
+  await opened()
+  assert.deepEqual(await tap(), ['touchStart', 'touchEnd', 'blur of the list', 'gestureTapDown', 'gestureTap'])
+  await click()
+  await run.page.waitForTimeout(700)
+  assert.deepEqual(await views(), [], 'a tap in the order of Windows')
+  // The tap is over: what takes the keyboard from the list later is not it.
+  await tap()
+  await opened()
+  await toPage()
+  await gone()
+  await click()
+  await list()
+  await click()
+  await gone()
+  // Nor is a finger that no gesture followed, or whose end was never told.
+  for (const types of [['touchStart', 'touchEnd'], ['touchStart']]) {
+    await run.electron.evaluate(({ BrowserWindow }, [main, types]) => types.forEach((type) => BrowserWindow.fromId(main)!.webContents.emit('input-event', {}, { type })), [main, types] as const)
+    await run.page.waitForTimeout(5_500)
+    await opened()
+    await toPage()
+    await gone()
+    await click()
+    await list()
+    await click()
+    await gone()
+  }
   // Another press, on the icon.
   await pressElsewhere()
   await mouse(run, main, 'mouseDown')
@@ -1057,7 +1121,8 @@ const atDownload = (run: Run, main: number, how: 'destroy' | 'close') =>
     session.fromPartition('persist:local').prependOnceListener('will-download', () => BrowserWindow.fromId(main as number)![how as 'destroy']())
   }, [main, how] as const)
 
-const windowsNow = (run: Run) => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ id: w.id, url: w.webContents.getURL(), visible: w.isVisible() })))
+// One on its way out may still be named, and can no longer be asked.
+const windowsNow = (run: Run) => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.webContents?.isDestroyed() === false).map((w) => ({ id: w.id, url: w.webContents.getURL(), visible: w.isVisible() })))
 const atStart = (run: Run, id: (all: { id: number; url: string }[]) => boolean) => until(async () => id(await windowsNow(run)), 'a window at the start page')
 const answerFor = (run: Run, name: RegExp, path: string) =>
   run.electron.evaluate((_electron, [name, path]) => {
@@ -2076,7 +2141,7 @@ for (const [what, size, first, second] of [
   ['a very small one', 10, 5, undefined],
 ] as const) {
   test(`a file that changed and starts again is not taken for a joined one: ${what}`, async (t) => {
-    const { app, download, choose, list, parts } = await start(t)
+    const { app, run, download, choose, list, parts } = await start(t)
     const serve = await files(t)
     const again = serve('again.bin', { body: Buffer.from('x'.repeat(size)), etag: '"1"', ranges: true, dropAt: first })
     await download(again.url)
@@ -2085,6 +2150,12 @@ for (const [what, size, first, second] of [
     const page = await list()
     const lost = () => says(page, 'again.bin', /^Connection lost/)
     await lost()
+    // The new version's tag is told while nothing of it is here, before any loss.
+    await inDownloads(run, `(downloads) => {
+      const { item } = [...downloads.entries.values()][0]
+      globalThis.told = []
+      item.on('updated', (_event, state) => told.push([state, item.getReceivedBytes(), item.getETag()]))
+    }`)
     const body = Buffer.from('y'.repeat(size))
     Object.assign(again.file, { away: false, etag: '"2"', body, dropAt: second })
     await press(page, 'again.bin', 'Resume')
@@ -2098,6 +2169,40 @@ for (const [what, size, first, second] of [
     assert.equal(await row(page, 'again.bin').locator('.line').innerText(), `Done · ${size === 10 ? '10 B' : '200 KB'}`)
     assert.equal(holds(target, body), true)
     await until(() => parts().length === 0, 'no part')
+    assert.deepEqual(await run.electron.evaluate(() => (globalThis as unknown as { told: unknown[][] }).told.find(([, , etag]) => etag !== '"1"')), ['progressing', 0, '"2"'])
+  })
+}
+
+// The same without a tag to compare: by the time of the last change.
+const [monday, tuesday] = ['Mon, 30 Nov 2026 10:00:00 GMT', 'Tue, 01 Dec 2026 10:00:00 GMT']
+for (const [what, before, after, deaf, ends] of [
+  ['another time', { modified: monday }, { modified: tuesday }, true, 'fails'],
+  ['another time, the tag gone', { etag: '"1"', modified: monday }, { etag: undefined, modified: tuesday }, true, 'fails'],
+  ['another time and now a tag', { modified: monday }, { etag: '"2"', modified: tuesday }, true, 'fails'],
+  ['the same time', { modified: monday }, { modified: monday }, true, 'done'],
+  ['the same time, written otherwise', { modified: monday }, { modified: 'Monday, 30-Nov-26 10:00:00 GMT' }, true, 'done'],
+  ['the same tag and another time', { etag: '"1"', modified: monday }, { etag: '"1"', modified: tuesday }, true, 'done'],
+  ['no time any more', { modified: monday }, { modified: undefined }, true, 'done'],
+  ['another time, and started again', { modified: monday }, { modified: tuesday }, false, 'done'],
+] as const) {
+  test(`a resume without a tag to compare, ${what}: ${ends}`, async (t) => {
+    const { app, download, choose, list, parts } = await start(t)
+    const serve = await files(t)
+    const plain = serve('plain.bin', { ...before, ranges: true, deaf, dropAt: 100_000 })
+    await download(plain.url)
+    const target = join(app.dir, 'plain.bin')
+    await choose(target)
+    const page = await list()
+    await says(page, 'plain.bin', /^Connection lost/)
+    const body = ends === 'fails' || !deaf ? Buffer.from('y'.repeat(200_000)) : plain.file.body
+    Object.assign(plain.file, { away: false, body, ...after })
+    await press(page, 'plain.bin', 'Resume')
+    await says(page, 'plain.bin', /^(Done|Cannot continue)/)
+    assert.ok(plain.file.asked.at(-1)?.startsWith('bytes='), `asked: ${plain.file.asked}`)
+    await until(() => parts().length === 0, 'no part')
+    if (ends === 'done') return assert.equal(holds(target, body), true)
+    assert.equal(await row(page, 'plain.bin').locator('.line').innerText(), 'Cannot continue. Download it again')
+    assert.equal(existsSync(target), false)
   })
 }
 

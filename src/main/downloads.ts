@@ -23,6 +23,11 @@ const between = 250
 // on often: on macOS each change waits for the system's icon service.
 const barAfter = 1_000
 const barEvery = 1_000
+// The press of a finger is forgotten so long after it was put down or lifted,
+// should the end of its gesture never be told.
+const longestTouch = 5_000
+// What a gesture ends with; the click on the icon comes with the first.
+const gestureEnds: readonly string[] = ['gestureTap', 'gestureTapCancel', 'gestureLongTap', 'gestureTwoFingerTap', 'gestureScrollEnd', 'touchCancel']
 
 // The list: a card, with room around it for its shadow.
 const cardWidth = 360
@@ -74,7 +79,9 @@ interface Download extends Entry {
   rate: Rate
   lastByte: number
   most: number
+  // Its version: the server's tag, and the time of its last change.
   etag: string
+  modified: string
   // Its trouble has been shown once.
   told: boolean
   moving: AbortController | null
@@ -130,12 +137,12 @@ export class Downloads {
   // loses the keyboard, which a press on the page's icon does before the page
   // asks for the list: that press must not open it again. The loss and the word
   // of the press come together, either first.
-  // By window, where in the page the button is down; null when that is not told.
-  private readonly pressed = new WeakMap<BrowserWindow, Point | null>()
+  // By window.
+  private readonly pressed = new WeakMap<BrowserWindow, Press>()
   private readonly heard = new WeakSet<BrowserWindow>()
   private lost: BrowserWindow | null = null
   // The last press, when it closed the list of its window.
-  private dismissed: { window: BrowserWindow; at: Point | null } | null = null
+  private dismissed: (Press & { window: BrowserWindow }) | null = null
   private ticking: NodeJS.Timeout | undefined
   private later: NodeJS.Timeout | undefined
   private flushed = 0
@@ -212,6 +219,7 @@ export class Downloads {
       lastByte: Date.now(),
       most: 0,
       etag: item.getETag(),
+      modified: item.getLastModifiedTime(),
       told: false,
       moving: null,
       file: '',
@@ -329,7 +337,9 @@ export class Downloads {
     download.received = received
     download.total = item.getTotalBytes()
     download.most = Math.max(download.most, received)
+    // One that starts again is told of here first, with nothing received yet.
     download.etag = etag || download.etag
+    download.modified = item.getLastModifiedTime() || download.modified
     if (more) download.lastByte = now
     if (item.isPaused()) download.state = 'paused'
     else {
@@ -344,8 +354,6 @@ export class Downloads {
     const item = download.item!
     download.received = item.getReceivedBytes()
     download.total = item.getTotalBytes()
-    // Started again, and dropped before its first byte: the new version's tag.
-    if (download.received === 0) download.etag = item.getETag() || download.etag
     this.still(download)
     if (download.state !== 'disconnected') {
       download.state = 'disconnected'
@@ -684,19 +692,29 @@ export class Downloads {
   private hearPresses(window: BrowserWindow): void {
     if (this.heard.has(window)) return
     this.heard.add(window)
-    const down = (at: Point | null) => {
-      this.pressed.set(window, at)
+    const down = (at: Press['at']): Press => {
+      const press = { at }
+      this.pressed.set(window, press)
       this.dismissed = this.lost === window ? { window, at } : null
+      return press
     }
     window.webContents.on('before-mouse-event', (_event, mouse) => {
       const zoom = window.webContents.getZoomFactor()
       if (mouse.type === 'mouseDown') down({ x: mouse.x / zoom, y: mouse.y / zoom })
       else if (mouse.type === 'mouseUp') this.pressed.delete(window)
     })
-    // A finger is told of here alone, and not where it is.
+    // A finger is told of here alone, and not where it is. On Windows the list
+    // loses the keyboard only after the finger is up, right before the gesture:
+    // the press lasts until that is over.
+    let finger: Press | undefined
+    let bound: NodeJS.Timeout | undefined
+    const forget = (press: Press | undefined) => void (press && this.pressed.get(window) === press && this.pressed.delete(window))
     window.webContents.on('input-event', (_event, { type }) => {
-      if (type === 'touchStart') down(null)
-      else if (type === 'touchEnd' || type === 'touchCancel') this.pressed.delete(window)
+      if (type === 'touchStart') finger = down(null)
+      if (type === 'touchStart' || type === 'touchEnd') {
+        clearTimeout(bound)
+        bound = setTimeout(forget, longestTouch, finger)
+      } else if (gestureEnds.includes(type)) setImmediate(forget, finger)
     })
     // The icon pressed with the keyboard is no press of the mouse.
     window.webContents.on('before-input-event', (_event, input) => {
@@ -761,7 +779,8 @@ export class Downloads {
     view.webContents.on('focus', () => (list.hadKeyboard = true))
     view.webContents.on('blur', () => {
       if (this.list !== list || !list.hadKeyboard || list.closing) return
-      if (this.pressed.has(window)) this.dismissed = { window, at: this.pressed.get(window)! }
+      const press = this.pressed.get(window)
+      if (press) this.dismissed = { window, at: press.at }
       else {
         this.lost = window
         setImmediate(() => (this.lost = null))
@@ -869,10 +888,19 @@ export class Downloads {
 // A server that does not heed it sends the rest of another file, which Chromium
 // joins to what is here; one that does starts again from nothing.
 function joined(download: Download, item: Electron.DownloadItem): boolean {
+  if (item.getReceivedBytes() === 0) return false
+  const etag = item.getETag()
   // Weak and strong forms of one tag are not two versions.
   const opaque = (etag: string) => etag.replace(/^W\//, '')
-  const etag = item.getETag()
-  return item.getReceivedBytes() > 0 && download.etag !== '' && etag !== '' && opaque(etag) !== opaque(download.etag)
+  if (download.etag && etag) return opaque(etag) !== opaque(download.etag)
+  // Without two tags, the times of the last change tell, when both are known.
+  const [before, now] = [download.modified, item.getLastModifiedTime()]
+  return before !== '' && now !== '' && before !== now && Date.parse(before) !== Date.parse(now)
+}
+
+// A button or a finger that is down; at: where in the page, null when that is not told.
+interface Press {
+  at: Point | null
 }
 
 interface Point {

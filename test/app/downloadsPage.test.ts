@@ -199,16 +199,19 @@ test('a second press of Resume says the reason again', async (t) => {
 test('the first words wait until the page has been there a moment', async (t) => {
   const { page, answer } = await open(t, [failed('2', 'two.pdf')], true)
   await page.evaluate(() => {
-    const at: Record<string, number> = {}
+    const news = document.getElementById('news')!
+    // Taken before the page has its answer, so before it begins to wait.
+    const at: { asked: number; empty?: boolean; said?: number } = { asked: performance.now() }
     Object.assign(window, { at })
-    new MutationObserver(() => (at.ready ??= performance.now())).observe(document.getElementById('card')!, { attributeFilter: ['class'] })
-    new MutationObserver(() => (at.said ??= performance.now())).observe(document.getElementById('news')!, { childList: true })
+    new MutationObserver(() => (at.empty ??= news.childNodes.length === 0)).observe(document.getElementById('card')!, { attributeFilter: ['class'] })
+    new MutationObserver(() => (at.said ??= performance.now())).observe(news, { childList: true })
   })
   await answer()
-  const at = () => page.evaluate(() => (window as unknown as { at: { ready: number; said?: number } }).at)
+  const at = () => page.evaluate(() => (window as unknown as { at: { asked: number; empty?: boolean; said?: number } }).at)
   await until(async () => (await at()).said !== undefined, 'said')
-  const { ready, said } = await at()
-  assert.ok(said! - ready >= 190, `${said! - ready} ms`)
+  const { asked, empty, said } = await at()
+  assert.equal(empty, true, 'something was said as the page became ready')
+  assert.ok(said! - asked >= 199, `${said! - asked} ms`)
 })
 
 test('a compressed archive with a name written from the right keeps both its extensions, in order', async (t) => {

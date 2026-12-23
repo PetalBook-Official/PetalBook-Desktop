@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { clean, mayOpenFile, moveInto, quarantine, readEnds, roomLeft, stagedPath, stampOf, unchanged } from '../src/main/downloadFiles.ts'
+import { clean, markAgain, mayOpenFile, moveInto, quarantine, readEnds, roomLeft, stagedPath, stampOf, unchanged } from '../src/main/downloadFiles.ts'
 import { zipOf } from './zip.ts'
 
 const base = mkdtempSync(join(tmpdir(), 'pb-downloads-'))
@@ -346,4 +346,42 @@ test('macOS: the saved file carries the mark of a download', { skip: process.pla
     assert.match(value(target), form)
   }
   assert.equal(await quarantine(join(folder(), 'none')), false)
+})
+
+// Elsewhere a stream is a file of that name, which shows the same: a folder in
+// its place is a write that fails, and '::$DATA' says whether there are streams.
+test('Windows: a file is marked again; one whose disk keeps no streams needs no mark, any other failure counts', async () => {
+  const file = join(folder(), 'notes.txt')
+  writeFileSync(file, 'x')
+  assert.equal(await markAgain(file, 'win32'), true)
+  assert.equal(readFileSync(`${file}:Zone.Identifier`, 'utf8'), '[ZoneTransfer]\r\nZoneId=3\r\n')
+  // Streams, and a write that fails.
+  const closed = join(folder(), 'closed.txt')
+  writeFileSync(closed, 'x')
+  if (posix) {
+    writeFileSync(`${closed}::$DATA`, 'x')
+    mkdirSync(`${closed}:Zone.Identifier`)
+  } else chmodSync(closed, 0o444)
+  assert.equal(await markAgain(closed, 'win32'), false)
+  // No streams.
+  if (!posix) return chmodSync(closed, 0o666)
+  const plain = join(folder(), 'plain.txt')
+  writeFileSync(plain, 'x')
+  mkdirSync(`${plain}:Zone.Identifier`)
+  assert.equal(await markAgain(plain, 'win32'), true)
+  // Not there at all: that tells nothing of the disk.
+  assert.equal(await markAgain(join(folder(), 'none', 'gone.txt'), 'win32'), false)
+})
+
+// PB_TEST_PLAIN_DISK: a folder on a FAT32 or exFAT disk.
+const plainDisk = process.env.PB_TEST_PLAIN_DISK
+test('Windows: on a disk without streams a file needs no mark', { skip: posix || !plainDisk }, async () => {
+  const file = join(plainDisk!, `${basename(folder())}.txt`)
+  writeFileSync(file, 'x')
+  try {
+    assert.throws(() => writeFileSync(`${file}:Zone.Identifier`, 'x'))
+    assert.equal(await markAgain(file), true)
+  } finally {
+    rmSync(file)
+  }
 })

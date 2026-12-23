@@ -149,14 +149,28 @@ export function quarantine(file: string): Promise<boolean> {
 }
 
 // Marks a saved file again, after another has taken its name: false when that
-// failed. Windows' mark is the one of a file from the internet.
-export async function markAgain(file: string): Promise<boolean> {
-  if (process.platform !== 'win32') return quarantine(file)
+// failed. Windows' mark is the one of a file from the internet; a disk that
+// keeps no streams (FAT32, exFAT) cannot hold it, and is no failure, as when the
+// file was saved.
+export async function markAgain(file: string, system: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (system !== 'win32') return quarantine(file)
   try {
     await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n')
     return true
   } catch {
-    return false
+    return !(await keepsStreams(file))
+  }
+}
+
+// Whether the disk of a file keeps streams. Every file has its bytes in one of
+// this name; without streams the name itself is not valid, which Node tells as
+// a file that is not there. Any other error does not tell, and counts as yes.
+async function keepsStreams(file: string): Promise<boolean> {
+  try {
+    await (await open(`${file}::$DATA`, 'r')).close()
+    return true
+  } catch (error) {
+    return code(error) !== 'ENOENT' || (await stampOf(file)) === null
   }
 }
 
