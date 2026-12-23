@@ -7,11 +7,11 @@ import { rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { eventChannel } from '../shared/bridge.ts'
 import { listChanged, listChannel, listClosing, type RowAction } from '../shared/downloads.ts'
-import { agreedStamp, clean, mayOpenFile, moveInto, quarantine, roomLeft, sameFile, type Stamp, stagedPath, stampOf } from './downloadFiles.ts'
+import { agreedStamp, clean, markAgain, mayOpenFile, moveInto, quarantine, roomLeft, type Stamp, stagedPath, stampOf, unchanged } from './downloadFiles.ts'
 import { cleanFileName } from './downloadName.ts'
 import { type Entry, type Icon, iconOf, listOf, quitWords, Rate, rowOf, unfinished, wordsOf } from './downloadText.ts'
 import type { Lang, Strings } from './strings.ts'
-import { filledIn, webPreferences } from './windows.ts'
+import { filledIn, type Place, webPreferences } from './windows.ts'
 
 // Without a byte for this long, the row says that it waits for the network.
 const patience = 30_000
@@ -30,6 +30,7 @@ const margin = 12
 
 // Where the pages of a place come from.
 export interface Source {
+  place: Place['id']
   origin(): string | null
   running(): boolean
 }
@@ -51,6 +52,8 @@ export interface DownloadsHost {
 }
 
 interface Download extends Entry {
+  // Whose session it is of, wherever its address leads.
+  place: Place['id']
   // While it can still be paused or cancelled.
   item: Electron.DownloadItem | null
   staged: string
@@ -113,14 +116,24 @@ export class Downloads {
   private readonly moves = new Set<Promise<void>>()
   // Looks whether the question before quitting has answered itself.
   private allSaved: (() => void) | null = null
+  // Takes that question back: what it asks about has gone.
+  private outdated: (() => void) | null = null
   private usable = false
   private seen = false
   // The pages that draw the icon.
   private readonly drawing = new Set<WebContents>()
   private readonly watched = new WeakSet<WebContents>()
   private list: ListView | null = null
-  // The list closed because it lost the keyboard.
-  private blurred: { window: BrowserWindow; at: number } | null = null
+  // The presses of the mouse in the windows' pages. The list closes as its view
+  // loses the keyboard, which a press on the page's icon does before the page
+  // asks for the list: that press must not open it again. The loss and the word
+  // of the press come together, either first.
+  // By window, where in the page the button is down; null when that is not told.
+  private readonly pressed = new WeakMap<BrowserWindow, Point | null>()
+  private readonly heard = new WeakSet<BrowserWindow>()
+  private lost: BrowserWindow | null = null
+  // The last press, when it closed the list of its window.
+  private dismissed: { window: BrowserWindow; at: Point | null } | null = null
   private ticking: NodeJS.Timeout | undefined
   private later: NodeJS.Timeout | undefined
   private flushed = 0
@@ -181,7 +194,8 @@ export class Downloads {
       restarted: false,
       failure: null,
       openable: false,
-      missing: false,
+      problem: null,
+      place: source.place,
       item,
       staged: stagedPath(this.host.folder),
       destination: '',
@@ -195,7 +209,7 @@ export class Downloads {
       rate: new Rate(),
       lastByte: Date.now(),
       most: 0,
-      etag: '',
+      etag: item.getETag(),
       told: false,
       moving: null,
       file: '',
@@ -212,7 +226,8 @@ export class Downloads {
     this.pending.add(download)
     item.on('updated', (_event, state) => {
       if (!download.item) return
-      if (state !== 'interrupted') this.progressed(download)
+      if (joined(download, item)) this.fail(download, 'again')
+      else if (state !== 'interrupted') this.progressed(download)
       else if (item.canResume()) this.disconnected(download)
       else this.fail(download, 'again')
     })
@@ -221,7 +236,7 @@ export class Downloads {
       if (!download.item) return
       download.received = item.getReceivedBytes()
       download.total = item.getTotalBytes()
-      if (state !== 'completed') return this.fail(download, 'again')
+      if (state !== 'completed' || joined(download, item)) return this.fail(download, 'again')
       download.item = null
       download.whole = true
       if (download.destination) this.move(download)
@@ -285,6 +300,22 @@ export class Downloads {
     for (const download of [...this.pending]) if (!window || download.window === window) this.cancel(download)
   }
 
+  // The person has signed out of a place, or another takes their place: what is
+  // unfinished there is cancelled, and nothing of it stays in the list. Files
+  // that were saved stay where they are. A save dialog that is open cannot be
+  // taken away; its answer is then not used.
+  forget(place: Place['id']): void {
+    const before = this.unfinished()
+    for (const download of [...this.entries.values(), ...this.pending]) {
+      if (download.place !== place) continue
+      if (download.moving) download.moving.abort()
+      else this.cancel(download)
+      this.entries.delete(download.id)
+    }
+    this.changed()
+    if (this.unfinished() < before) this.outdated?.()
+  }
+
   private progressed(download: Download): void {
     const item = download.item!
     const now = Date.now()
@@ -311,6 +342,8 @@ export class Downloads {
     const item = download.item!
     download.received = item.getReceivedBytes()
     download.total = item.getTotalBytes()
+    // Started again, and dropped before its first byte: the new version's tag.
+    if (download.received === 0) download.etag = item.getETag() || download.etag
     this.still(download)
     if (download.state !== 'disconnected') {
       download.state = 'disconnected'
@@ -375,7 +408,8 @@ export class Downloads {
         download.openable = marked && (await mayOpenFile(file))
         download.received = download.stamp?.size ?? download.received
         download.state = 'done'
-        this.seen = false
+        // Not of one forgotten while the file took its name.
+        if (this.entries.has(download.id)) this.seen = false
       } catch {
         remove(download.staged)
         if (moving.signal.aborted) this.entries.delete(download.id)
@@ -479,6 +513,7 @@ export class Downloads {
       const answer = (quit: boolean | null) => {
         if (end.signal.aborted) return
         this.allSaved = null
+        this.outdated = null
         window.off('closed', gone)
         window.off('close', gone)
         under?.off('close', gone)
@@ -499,6 +534,7 @@ export class Downloads {
       hurry.addEventListener('abort', hurried, { once: true })
       // Not with one begun since, which would go unasked.
       this.allSaved = () => asked.every((d) => d.state === 'done') && this.unfinished() === 0 && this.pending.size === 0 && answer(true)
+      this.outdated = gone
       void dialog.showMessageBox(window, { ...box, signal: end.signal }).then(
         ({ response }) => answer(response === 1),
         () => answer(false),
@@ -620,8 +656,13 @@ export class Downloads {
   toggle(window: BrowserWindow, anchor: Rectangle | null): void {
     const list = this.list
     if (list?.window === window && !list.closing) return this.close(true)
-    // The press that took the keyboard from the list is this one.
-    if (this.blurred?.window === window && Date.now() - this.blurred.at < 300) return
+    // The press that took the keyboard from the list is this one, unless it was
+    // beside the icon: then this comes without one, as from a screen reader.
+    const press = this.dismissed
+    if (press?.window === window) {
+      this.dismissed = null
+      if (!press.at || !anchor || within(press.at, anchor)) return
+    }
     this.open(window, anchor, true)
   }
 
@@ -638,8 +679,32 @@ export class Downloads {
     return text
   }
 
+  private hearPresses(window: BrowserWindow): void {
+    if (this.heard.has(window)) return
+    this.heard.add(window)
+    const down = (at: Point | null) => {
+      this.pressed.set(window, at)
+      this.dismissed = this.lost === window ? { window, at } : null
+    }
+    window.webContents.on('before-mouse-event', (_event, mouse) => {
+      const zoom = window.webContents.getZoomFactor()
+      if (mouse.type === 'mouseDown') down({ x: mouse.x / zoom, y: mouse.y / zoom })
+      else if (mouse.type === 'mouseUp') this.pressed.delete(window)
+    })
+    // A finger is told of here alone, and not where it is.
+    window.webContents.on('input-event', (_event, { type }) => {
+      if (type === 'touchStart') down(null)
+      else if (type === 'touchEnd' || type === 'touchCancel') this.pressed.delete(window)
+    })
+    // The icon pressed with the keyboard is no press of the mouse.
+    window.webContents.on('before-input-event', (_event, input) => {
+      if (input.type === 'keyDown') this.dismissed = null
+    })
+  }
+
   private open(window: BrowserWindow, anchor: Rectangle | null, focus: boolean): void {
     this.destroy()
+    this.hearPresses(window)
     // Loading would otherwise take the keyboard, asked for or not.
     const view = new WebContentsView({ webPreferences: { ...webPreferences('downloads.cjs'), focusOnNavigation: false } })
     view.setBackgroundColor('#00000000')
@@ -694,7 +759,11 @@ export class Downloads {
     view.webContents.on('focus', () => (list.hadKeyboard = true))
     view.webContents.on('blur', () => {
       if (this.list !== list || !list.hadKeyboard || list.closing) return
-      this.blurred = { window, at: Date.now() }
+      if (this.pressed.has(window)) this.dismissed = { window, at: this.pressed.get(window)! }
+      else {
+        this.lost = window
+        setImmediate(() => (this.lost = null))
+      }
       this.close(false)
     })
     void view.webContents.loadFile(join(__dirname, 'pages', 'downloads.html')).then(
@@ -764,17 +833,53 @@ export class Downloads {
         this.entries.delete(download.id)
         return this.changed()
       case 'show':
-        if (await stampOf(download.file)) shell.showItemInFolder(download.file)
-        else download.missing = true
+        if (!(await stampOf(download.file))) download.problem = 'missing'
+        else {
+          shell.showItemInFolder(download.file)
+          if (download.problem === 'missing') download.problem = null
+        }
         return this.changed()
       case 'open': {
-        // Decided now: the file may be another than the one that was saved.
-        const as = download.stamp !== null && (await sameFile(download.file, download.stamp)) && (await mayOpenFile(download.file))
-        download.missing = !as || (await shell.openPath(download.file)) !== ''
+        download.problem = await this.openFile(download)
         return this.changed()
       }
     }
   }
+
+  // Decided now: the file may be another than the one that was saved.
+  private async openFile({ file, stamp }: Download): Promise<Entry['problem']> {
+    const found = await stampOf(file)
+    if (!found) return 'missing'
+    const saved = stamp !== null && (await unchanged(file, stamp))
+    // Unchanged and yet not to be read: the system will not open it either.
+    const refused = saved ? 'system' : 'changed'
+    // Another has the name: it gets the mark the saved one had, or stays shut.
+    if (!saved && (await mayOpenFile(file)) && !(await markAgain(file))) return 'changed'
+    // Taken before the content is read, and compared right before the system gets the file.
+    const before = await stampOf(file)
+    if (!before || !(await mayOpenFile(file))) return refused
+    if (!(await unchanged(file, before))) return 'changed'
+    return (await shell.openPath(file)) === '' ? null : 'system'
+  }
+}
+
+// A resume, also one Chromium makes by itself, asks for the rest with If-Range.
+// A server that does not heed it sends the rest of another file, which Chromium
+// joins to what is here; one that does starts again from nothing.
+function joined(download: Download, item: Electron.DownloadItem): boolean {
+  // Weak and strong forms of one tag are not two versions.
+  const opaque = (etag: string) => etag.replace(/^W\//, '')
+  const etag = item.getETag()
+  return item.getReceivedBytes() > 0 && download.etag !== '' && etag !== '' && opaque(etag) !== opaque(download.etag)
+}
+
+interface Point {
+  x: number
+  y: number
+}
+
+function within({ x, y }: Point, box: Rectangle): boolean {
+  return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height
 }
 
 function remove(file: string): void {

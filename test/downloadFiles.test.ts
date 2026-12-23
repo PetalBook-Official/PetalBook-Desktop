@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { after, test } from 'node:test'
-import { clean, mayOpenFile, moveInto, quarantine, readEnds, roomLeft, sameFile, stagedPath, stampOf } from '../src/main/downloadFiles.ts'
+import { clean, mayOpenFile, moveInto, quarantine, readEnds, roomLeft, stagedPath, stampOf, unchanged } from '../src/main/downloadFiles.ts'
 import { zipOf } from './zip.ts'
 
 const base = mkdtempSync(join(tmpdir(), 'pb-downloads-'))
@@ -172,24 +172,25 @@ test('room left is a number of bytes, or unknown', async () => {
   assert.equal(await roomLeft(join(base, 'none')), null)
 })
 
-test('the same file: regular, with the size and time it was saved with', async () => {
+test('unchanged: with the size, the time and the file it was looked at as', async () => {
   const file = join(folder(), 'a.txt')
   writeFileSync(file, 'abc')
   const stamp = (await stampOf(file))!
-  assert.equal(await sameFile(file, stamp), true)
+  assert.equal(await unchanged(file, stamp), true)
   utimesSync(file, new Date(), new Date(stamp.mtimeMs + 5_000))
-  assert.equal(await sameFile(file, stamp), false)
+  assert.equal(await unchanged(file, stamp), false)
   writeFileSync(file, 'abcd')
   utimesSync(file, new Date(), new Date(stamp.mtimeMs))
-  assert.equal(await sameFile(file, stamp), false)
+  assert.equal(await unchanged(file, stamp), false)
+  assert.equal(await unchanged(file, { ...(await stampOf(file))!, ino: stamp.ino + 1 }), false)
   if (posix) {
     const link = join(folder(), 'a.txt')
     symlinkSync(file, link)
     assert.equal(await stampOf(link), null)
-    assert.equal(await sameFile(link, (await stampOf(file))!), false)
+    assert.equal(await unchanged(link, (await stampOf(file))!), false)
   }
   rmSync(file)
-  assert.equal(await sameFile(file, stamp), false)
+  assert.equal(await unchanged(file, stamp), false)
   assert.equal(await stampOf(base), null)
 })
 

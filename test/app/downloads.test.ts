@@ -3,7 +3,7 @@
 // replaced in the main process.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -28,6 +28,8 @@ interface Served {
   holdAt?: number
   // Answers a resume with this.
   refuse?: number
+  // A range is answered whatever If-Range says.
+  deaf?: boolean
   asked: (string | undefined)[]
   held: { response: ServerResponse; rest: Buffer }[]
   closed: number
@@ -44,7 +46,7 @@ async function files(t: TestContext) {
     response.on('close', () => file.closed++)
     if (file.away) return void request.socket.destroy()
     if (range && file.refuse) return void response.writeHead(file.refuse).end()
-    const same = !request.headers['if-range'] || request.headers['if-range'] === file.etag
+    const same = file.deaf || !request.headers['if-range'] || request.headers['if-range'] === file.etag
     const from = file.ranges && same ? Number(/bytes=(\d+)-/.exec(range ?? '')?.[1] ?? 0) : 0
     response.writeHead(from ? 206 : 200, {
       'content-type': 'application/octet-stream',
@@ -676,7 +678,13 @@ test('the icon’s state through the bridge, and seen; the page gets no names', 
   await until(() => last('done'), 'done')
   await page.keyboard.press('Escape').catch(() => {})
   await until(async () => (await views()).length === 0, 'closed')
-  await until(() => last('none'), 'seen')
+  await until(() => last('idle'), 'seen')
+  assert.deepEqual(await state(), { state: 'idle', progress: null })
+  await menu()
+  await (await list()).getByRole('button', { name: 'Clear Finished' }).click()
+  await until(() => last('none'), 'cleared')
+  await (await list()).keyboard.press('Escape').catch(() => {})
+  await until(async () => (await views()).length === 0, 'closed again')
   // A new one shows the icon again, and trouble keeps it, with the list shut.
   const broken = serve('broken.bin', { etag: '"1"', ranges: true, dropAt: 100_000 })
   await download(broken.url)
@@ -746,20 +754,124 @@ test('the list from the icon: its place, the second press, and places that are n
     }, main)
   const toPage = () => run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.webContents.focus(), main)
   await until(focused, 'the list with the keyboard')
+  await mouse(run, main, 'mouseDown')
   await toPage()
+  await mouse(run, main, 'mouseUp')
   await until(async () => (await views()).length === 0, 'closed by losing the keyboard')
-  // And the press that did that does not open it again.
-  await run.page.waitForTimeout(400)
+  // A later press on the icon opens it.
+  await mouse(run, main, 'mouseDown')
+  await mouse(run, main, 'mouseUp')
   await inMain(run, (f) => void (f.focused.length = 0))
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   await list()
   await toList()
   await until(focused, 'the list with the keyboard again')
+  // And the press that closed it does not open it again.
+  await mouse(run, main, 'mouseDown')
   await toPage()
+  await mouse(run, main, 'mouseUp')
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
   await run.page.waitForTimeout(700)
   assert.deepEqual(await views(), [])
   assert.equal(await call(run.page, 'downloads.show', icon), 'ok')
+  await list()
+})
+
+// A press of the mouse in a window's page.
+const mouse = (run: Run, window: number, type: 'mouseDown' | 'mouseUp', at = { x: 610, y: 20 }) =>
+  run.electron.evaluate(({ BrowserWindow }, [window, type, at]) => BrowserWindow.fromId(window)!.webContents.sendInputEvent({ type, ...at, button: 'left', clickCount: 1 }), [window, type, at] as const)
+// A finger, as the system would tell of it.
+const touch = (run: Run, window: number, type: 'touchStart' | 'touchEnd') =>
+  run.electron.evaluate(async ({ BrowserWindow }, [window, type]) => {
+    const contents = BrowserWindow.fromId(window)!.webContents
+    if (!contents.debugger.isAttached()) contents.debugger.attach()
+    await contents.debugger.sendCommand('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchStart' ? [{ x: 610, y: 20 }] : [] })
+  }, [window, type] as const)
+
+test('a press held on the icon closes the list and does not open it again; the keyboard and a later press do', async (t) => {
+  const { run, main, list, views } = await start(t)
+  await skipWelcome(run.page)
+  await run.electron.evaluate(({ BrowserWindow }, main) => void (BrowserWindow.fromId(main)!.isFocused = () => true), main)
+  const icon = { x: 600, y: 8, width: 28, height: 28 }
+  const click = () => call(run.page, 'downloads.show', icon)
+  const gone = () => until(async () => (await views()).length === 0, 'closed')
+  // Opens it from the icon and gives it the keyboard.
+  const opened = async () => {
+    await inMain(run, (f) => void (f.focused.length = 0))
+    await click()
+    await list()
+    await run.electron.evaluate(({ BrowserWindow }, main) => {
+      const views = BrowserWindow.fromId(main)!.contentView.children as Electron.WebContentsView[]
+      views.find((v) => v.webContents?.getURL().endsWith('downloads.html'))!.webContents.focus()
+    }, main)
+    await until(() => inMain(run, (f) => f.focused.some((c) => !c.isDestroyed() && c.getURL().endsWith('downloads.html'))), 'the list with the keyboard')
+  }
+  const toPage = () => run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.webContents.focus(), main)
+  // The press is told first, or the loss of the keyboard is.
+  for (const order of ['press first', 'focus first'] as const) {
+    await opened()
+    if (order === 'press first') {
+      await mouse(run, main, 'mouseDown')
+      await toPage()
+    } else
+      await run.electron.evaluate(({ BrowserWindow }, main) => {
+        const contents = BrowserWindow.fromId(main)!.webContents
+        contents.focus()
+        contents.sendInputEvent({ type: 'mouseDown', x: 610, y: 20, button: 'left', clickCount: 1 })
+      }, main)
+    // Held for longer than the list takes to close.
+    await run.page.waitForTimeout(700)
+    await mouse(run, main, 'mouseUp')
+    await click()
+    await run.page.waitForTimeout(400)
+    assert.deepEqual(await views(), [], order)
+  }
+  const pressElsewhere = async () => {
+    await opened()
+    await mouse(run, main, 'mouseDown')
+    await toPage()
+    await mouse(run, main, 'mouseUp')
+    await gone()
+  }
+  // Enter on the icon.
+  await pressElsewhere()
+  await run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }), main)
+  await click()
+  await list()
+  await click()
+  await gone()
+  // Activated without the mouse or a key, as a screen reader does, after a
+  // press beside the icon.
+  await opened()
+  await mouse(run, main, 'mouseDown', { x: 100, y: 300 })
+  await toPage()
+  await mouse(run, main, 'mouseUp', { x: 100, y: 300 })
+  await gone()
+  await click()
+  await list()
+  await click()
+  await gone()
+  // A finger on the icon.
+  await opened()
+  await touch(run, main, 'touchStart')
+  await toPage()
+  await run.page.waitForTimeout(700)
+  await touch(run, main, 'touchEnd')
+  await click()
+  await run.page.waitForTimeout(400)
+  assert.deepEqual(await views(), [], 'touch')
+  // And a tap later opens it.
+  await touch(run, main, 'touchStart')
+  await touch(run, main, 'touchEnd')
+  await click()
+  await list()
+  await click()
+  await gone()
+  // Another press, on the icon.
+  await pressElsewhere()
+  await mouse(run, main, 'mouseDown')
+  await mouse(run, main, 'mouseUp')
+  await click()
   await list()
 })
 
@@ -858,11 +970,11 @@ test('Open is offered for what may be opened, and decides again at the click', a
   await page.waitForTimeout(400)
   await listen(page)
   await press(page, 'paper.pdf', 'Open')
-  await says(page, 'paper.pdf', /^The file was moved or deleted$/)
+  await says(page, 'paper.pdf', /^The file has changed and cannot be opened here$/)
   // Once, and never as it was before the press; then again for the next press.
-  await hears(page, ['paper.pdf, The file was moved or deleted'])
+  await hears(page, ['paper.pdf, The file has changed and cannot be opened here'])
   await press(page, 'paper.pdf', 'Open')
-  await hears(page, ['paper.pdf, The file was moved or deleted', 'paper.pdf, The file was moved or deleted'])
+  await hears(page, ['paper.pdf, The file has changed and cannot be opened here', 'paper.pdf, The file has changed and cannot be opened here'])
   assert.equal(await inMain(run, (f) => f.opened.length), 1)
   await page.getByRole('button', { name: 'Clear Finished' }).click()
   await until(async () => (await page.locator('li:not([inert])').count()) === 0, 'cleared')
@@ -1285,6 +1397,7 @@ test('the engine stops while the question is open: that box is ended, and the qu
   assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), main)
   process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
   await until(async () => (await boxCount(run)) === 2, 'asked on the view', 20_000)
+  await until(() => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.webContents.getURL().endsWith('crash.html'))), 'the view loaded')
   const view = await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))?.id ?? null)
   assert.notEqual(view, null)
   assert.equal(await inMain(run, (f) => f.boxes[1]!.parent), view)
@@ -1714,4 +1827,298 @@ test('a downloads folder of the app that cannot be used is said to be that', { s
   const serve = await files(t)
   await download(serve('a.bin').url)
   await says(await list(), 'a.bin', /^PetalBook cannot use its downloads folder$/)
+})
+
+for (const [how, etag, ends] of [
+  ['another ETag', '"2"', 'fails'],
+  ['the same ETag', '"1"', 'done'],
+  ['the same ETag, weak', 'W/"1"', 'done'],
+  ['no ETag', undefined, 'done'],
+] as const) {
+  test(`a server that ignores If-Range and answers a resume with ${how}: ${ends}`, async (t) => {
+    const { app, download, choose, list, parts } = await start(t)
+    const serve = await files(t)
+    const moved = serve('deaf.bin', { etag: '"1"', ranges: true, deaf: true, dropAt: 100_000 })
+    await download(moved.url)
+    const target = join(app.dir, 'deaf.bin')
+    await choose(target)
+    const page = await list()
+    await says(page, 'deaf.bin', /^Connection lost$/)
+    const body = ends === 'fails' ? Buffer.from('y'.repeat(200_000)) : moved.file.body
+    Object.assign(moved.file, { away: false, etag, body })
+    await press(page, 'deaf.bin', 'Resume')
+    await says(page, 'deaf.bin', /^(Done|Cannot continue)/)
+    assert.ok(moved.file.asked.at(-1)?.startsWith('bytes='), `asked: ${moved.file.asked}`)
+    await until(() => parts().length === 0, 'no part')
+    if (ends === 'done') return assert.equal(holds(target, body), true)
+    assert.equal(await row(page, 'deaf.bin').locator('.line').innerText(), 'Cannot continue. Download it again')
+    assert.equal(existsSync(target), false)
+  })
+}
+
+test('Open tells apart a file that is gone, one that changed, and one the system cannot open', async (t) => {
+  const { app, run, download, choose, menu, list } = await start(t)
+  const serve = await files(t)
+  await menu()
+  const page = await list()
+  await download(serve('notes.txt', { body: Buffer.from('as saved') }).url)
+  const notes = join(app.dir, 'notes.txt')
+  await choose(notes)
+  await says(page, 'notes.txt', /^Done/)
+  const opened = () => inMain(run, (f) => f.opened.length)
+  const show = () => row(page, 'notes.txt').getByRole('button', { name: /^Show in / }).click()
+  // Edited and saved: still a text, so it opens.
+  writeFileSync(notes, 'edited and saved again')
+  await press(page, 'notes.txt', 'Open')
+  await until(async () => (await opened()) === 1, 'opened')
+  await says(page, 'notes.txt', /^Done/)
+  // Gone, and back.
+  renameSync(notes, `${notes}.away`)
+  await press(page, 'notes.txt', 'Open')
+  await says(page, 'notes.txt', /^The file was moved or deleted$/)
+  renameSync(`${notes}.away`, notes)
+  await show()
+  await says(page, 'notes.txt', /^Done/)
+  // No longer a text.
+  writeFileSync(notes, '#!/bin/sh\necho no\n')
+  await press(page, 'notes.txt', 'Open')
+  await says(page, 'notes.txt', /^The file has changed and cannot be opened here$/)
+  assert.equal(await opened(), 1)
+  // Nothing on the system opens it.
+  writeFileSync(notes, 'a text again')
+  await run.electron.evaluate(({ shell }) => void (shell.openPath = async () => 'No application knows how to open it'))
+  await press(page, 'notes.txt', 'Open')
+  await says(page, 'notes.txt', /^The system could not open this file$/)
+})
+
+// Runs on the app's own Downloads, found in the main process's memory: nothing
+// of the app signs out yet, and it has no second place without a server.
+const inDownloads = (run: Run, what: string, ...given: unknown[]) =>
+  run.electron.evaluate(async (_electron, [what, given]) => {
+    const { Session } = process.getBuiltinModule('node:inspector') as unknown as typeof import('node:inspector')
+    const session = new Session()
+    session.connect()
+    const post = (method: string, params: object) =>
+      new Promise<any>((resolve, reject) => session.post(method, params, (error: Error | null, result?: object) => (error ? reject(error) : resolve(result))))
+    const { result } = await post('Runtime.evaluate', { expression: 'Object.prototype' })
+    const { objects } = await post('Runtime.queryObjects', { prototypeObjectId: result.objectId })
+    const done = await post('Runtime.callFunctionOn', {
+      objectId: objects.objectId,
+      functionDeclaration: `function (...given) { (${what as string})(this.find((o) => Object.hasOwn(o, 'turns') && Object.hasOwn(o, 'moves')), ...given) }`,
+      arguments: (given as unknown[]).map((value) => ({ value })),
+    })
+    session.disconnect()
+    if (done.exceptionDetails) throw new Error(done.exceptionDetails.exception.description)
+  }, [what, given] as const)
+const forget = (run: Run, place: 'local' | 'account') => inDownloads(run, '(downloads, place) => downloads.forget(place)', place)
+// As if the download of this name were of the server's place.
+const ofAccount = (run: Run, name: string) => inDownloads(run, "(downloads, name) => { for (const d of [...downloads.entries.values()]) if (d.name === name) d.place = 'account' }", name)
+
+test('a place signed out of: its downloads are cancelled and gone from the list, and nothing of them is written', async (t) => {
+  const { app, run, download, asked, choose, menu, list, parts } = await start(t)
+  await skipWelcome(run.page)
+  const serve = await files(t)
+  const state = async () => ((await call(run.page, 'downloads.state')) as { state: string }).state
+  await menu()
+  const page = await list()
+  const rows = () => page.locator('li:not([inert])').count()
+  const saved = join(app.dir, 'saved.bin')
+  await download(serve('saved.bin').url)
+  await choose(saved)
+  await says(page, 'saved.bin', /^Done/)
+  await download(serve('lost.bin', { etag: '"1"', ranges: true, dropAt: 100_000 }).url)
+  await choose(join(app.dir, 'lost.bin'))
+  await says(page, 'lost.bin', /^Connection lost$/)
+  const going = serve('going.bin', { holdAt: 100_000 })
+  await download(going.url)
+  await choose(join(app.dir, 'going.bin'))
+  await says(page, 'going.bin', /100 KB of 200 KB/)
+  // One whose move is held just before the file takes the place of another.
+  const moving = join(app.dir, 'moving.bin')
+  writeFileSync(moving, 'what was there')
+  await run.electron.evaluate((_electron, only) => {
+    const fs = process.getBuiltinModule('node:fs/promises') as unknown as Record<string, (path: string) => Promise<unknown>>
+    const real = fs['lstat']!
+    const gate = new Promise<void>((resolve) => Object.assign(globalThis, { letGo: resolve }))
+    Object.assign(globalThis, { held: [] as string[] })
+    fs['lstat'] = async (path) => {
+      if (path === only) {
+        ;(globalThis as unknown as { held: string[] }).held.push(path)
+        await gate
+      }
+      return real(path)
+    }
+  }, moving)
+  await download(serve('moving.bin').url)
+  await choose(moving)
+  await until(async () => (await held(run)).length === 1, 'the move')
+  // One with its dialog open, and one that waits for it.
+  const open = serve('open.bin', { holdAt: 100_000 })
+  await download(open.url)
+  await asked()
+  await download(serve('queued.bin', { holdAt: 100_000 }).url)
+  await until(() => parts().length >= 4, 'the parts')
+  await until(async () => (await rows()) === 4, 'the rows')
+
+  await forget(run, 'account')
+  assert.equal(await rows(), 4)
+  await forget(run, 'local')
+  await until(async () => (await rows()) === 0, 'the list emptied')
+  assert.equal(await state(), 'none')
+  await letGo(run)
+  await choose(join(app.dir, 'open.bin'))
+  await until(() => parts().length === 0, 'the parts deleted')
+  await page.waitForTimeout(500)
+  assert.equal(await inMain(run, (f) => f.asked.length), 0, 'the one that waited asked')
+  assert.equal(await rows(), 0)
+  assert.equal(await state(), 'none')
+  assert.deepEqual(['lost.bin', 'going.bin', 'open.bin', 'queued.bin'].filter((n) => existsSync(join(app.dir, n))), [])
+  assert.equal(readFileSync(moving, 'utf8'), 'what was there')
+  // What had been saved is the person's.
+  assert.equal(existsSync(saved), true)
+  await download(serve('next.bin').url)
+  await choose(join(app.dir, 'next.bin'))
+  await says(page, 'next.bin', /^Done/)
+})
+
+for (const left of [1, 0]) {
+  test(`signing out while the quit question is open: ${left ? 'asked again with what is left' : 'nothing is left, and the app quits'}`, async (t) => {
+    const { app, run, serve, download, choose, parts, quit } = await asked1(t)
+    if (left) {
+      await download(serve('theirs.bin', { holdAt: 100_000 }).url)
+      await choose(join(app.dir, 'theirs.bin'))
+      await until(() => parts().length === 2, 'both under way')
+      await ofAccount(run, 'theirs.bin')
+    }
+    await quit()
+    await until(async () => (await boxCount(run)) === 1, 'the question')
+    await forget(run, 'local')
+    if (!left) return void (await ends(run))
+    await until(async () => (await boxCount(run)) === 2, 'asked again')
+    assert.deepEqual(await inMain(run, (f) => f.boxes.map((b) => b.message)), ['2 downloads are not finished.', '1 download is not finished.'])
+    await run.electron.evaluate(() => void (globalThis as unknown as { f: Fakes }).f.boxes.shift())
+    await answerBox(run, 0)
+    assert.equal(parts().length, 1)
+  })
+}
+
+// An editor that saves beside the file and takes its name leaves no mark.
+const replace = (path: string, body: string) => {
+  writeFileSync(`${path}.new`, body)
+  renameSync(`${path}.new`, path)
+}
+
+test('a file that was replaced is marked again before it is opened, and not opened when that fails', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { app, run, download, choose, menu, list } = await start(t)
+  const serve = await files(t)
+  await menu()
+  const page = await list()
+  await download(serve('notes.txt', { body: Buffer.from('as saved') }).url)
+  const notes = join(app.dir, 'notes.txt')
+  await choose(notes)
+  await says(page, 'notes.txt', /^Done/)
+  const opened = () => inMain(run, (f) => f.opened.length)
+  replace(notes, 'another file')
+  await press(page, 'notes.txt', 'Open')
+  await until(async () => (await opened()) === 1, 'opened')
+  assert.match(mark(notes), /;PetalBook;/)
+  await run.electron.evaluate(() => {
+    const programs = process.getBuiltinModule('node:child_process') as unknown as Record<string, (...given: unknown[]) => unknown>
+    const real = programs['execFile']!
+    programs['execFile'] = (...given) => (given[0] === '/usr/bin/xattr' ? (given.at(-1) as (error: Error) => void)(new Error('no')) : real(...given))
+  })
+  replace(notes, 'a third one')
+  await press(page, 'notes.txt', 'Open')
+  await says(page, 'notes.txt', /^The file has changed and cannot be opened here$/)
+  assert.equal(await opened(), 1)
+})
+
+test('a file that changes while it is looked at is not opened', async (t) => {
+  const { app, run, download, choose, menu, list } = await start(t)
+  const serve = await files(t)
+  await menu()
+  const page = await list()
+  await download(serve('notes.txt', { body: Buffer.from('as saved') }).url)
+  const notes = join(app.dir, 'notes.txt')
+  await choose(notes)
+  await says(page, 'notes.txt', /^Done/)
+  await run.electron.evaluate((_electron, notes) => {
+    const fs = process.getBuiltinModule('node:fs/promises') as unknown as Record<string, (...given: unknown[]) => Promise<{ close(): Promise<void> }>>
+    const other = process.getBuiltinModule('node:fs')
+    const real = fs['open']!
+    // Another takes its name once it has been read.
+    fs['open'] = async (...given) => {
+      const handle = await real(...given)
+      if (given[0] !== notes) return handle
+      const close = handle.close.bind(handle)
+      handle.close = async () => {
+        await close()
+        other.writeFileSync(`${notes}.new`, '#!/bin/sh\n')
+        other.renameSync(`${notes}.new`, notes)
+      }
+      return handle
+    }
+  }, notes)
+  await press(page, 'notes.txt', 'Open')
+  await says(page, 'notes.txt', /^The file has changed and cannot be opened here$/)
+  assert.equal(await inMain(run, (f) => f.opened.length), 0)
+})
+
+// The server starts again with another file, drops it after so many bytes, and
+// then sends the rest of it.
+for (const [what, size, first, second] of [
+  ['part way', 200_000, 100_000, 50_000],
+  ['before its first byte', 200_000, 100_000, 0],
+  ['a very small one', 10, 5, undefined],
+] as const) {
+  test(`a file that changed and starts again is not taken for a joined one: ${what}`, async (t) => {
+    const { app, download, choose, list, parts } = await start(t)
+    const serve = await files(t)
+    const again = serve('again.bin', { body: Buffer.from('x'.repeat(size)), etag: '"1"', ranges: true, dropAt: first })
+    await download(again.url)
+    const target = join(app.dir, 'again.bin')
+    await choose(target)
+    const page = await list()
+    const lost = () => says(page, 'again.bin', /^Connection lost/)
+    await lost()
+    const body = Buffer.from('y'.repeat(size))
+    Object.assign(again.file, { away: false, etag: '"2"', body, dropAt: second })
+    await press(page, 'again.bin', 'Resume')
+    if (second !== undefined) {
+      await until(() => again.file.away === true, 'dropped again')
+      await lost()
+      again.file.away = false
+      await press(page, 'again.bin', 'Resume')
+    }
+    await says(page, 'again.bin', /^(Done|Cannot continue)/)
+    assert.equal(await row(page, 'again.bin').locator('.line').innerText(), `Done · ${size === 10 ? '10 B' : '200 KB'}`)
+    assert.equal(holds(target, body), true)
+    await until(() => parts().length === 0, 'no part')
+  })
+}
+
+test('signing out while another place’s file takes its name: the file stays, and what was seen stays seen', async (t) => {
+  const { app, run, download, choose, menu, list, views } = await start(t)
+  await skipWelcome(run.page)
+  const serve = await files(t)
+  const state = async () => ((await call(run.page, 'downloads.state')) as { state: string }).state
+  await download(serve('theirs.bin').url)
+  await choose(join(app.dir, 'theirs.bin'))
+  await until(async () => (await state()) === 'done', 'done')
+  await ofAccount(run, 'theirs.bin')
+  const mine = join(app.dir, 'mine.bin')
+  writeFileSync(mine, 'what was there')
+  await holdRenames(run, '.part', true)
+  await download(serve('mine.bin').url)
+  await choose(mine)
+  await until(async () => (await held(run)).length === 1, 'moved')
+  // The list is opened and closed: what is done has been seen.
+  await menu()
+  await (await list()).keyboard.press('Escape').catch(() => {})
+  await until(async () => (await views()).length === 0, 'closed')
+  await forget(run, 'local')
+  await letGo(run)
+  await run.page.waitForTimeout(500)
+  assert.equal(await state(), 'idle')
+  assert.equal(readFileSync(mine, 'utf8'), 'x'.repeat(200_000))
 })

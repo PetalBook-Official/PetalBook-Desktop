@@ -22,8 +22,9 @@ export interface Entry {
   failure: Failure | null
   // Of a finished one: mayOpen said so.
   openable: boolean
-  // Of a finished one: found moved, changed or deleted, or the system refused to open it.
-  missing: boolean
+  // Of a finished one, what a press found: it is not there; it has changed into
+  // what may not be opened; the system did not open it.
+  problem: 'missing' | 'changed' | 'system' | null
   // The state in which Resume was pressed while the local engine was down.
   engineStopped?: Row['state'] | null
 }
@@ -100,7 +101,8 @@ function lineOf(e: Entry, s: Strings): string {
     case 'saving':
       return s.downloadSaving
     case 'done':
-      return e.missing ? s.downloadMissing : `${s.downloadDone} · ${sizeText(e.received)}`
+      if (e.problem) return { missing: s.downloadMissing, changed: s.downloadChanged, system: s.downloadNotOpened }[e.problem]
+      return `${s.downloadDone} · ${sizeText(e.received)}`
     case 'failed':
       return { again: s.downloadAgain, space: s.downloadNoSpace, save: s.downloadNotSaved, folder: s.downloadNoFolder }[e.failure ?? 'again']
   }
@@ -165,7 +167,8 @@ export function quitWords(n: number, s: Strings): { message: string; detail: str
 }
 
 export interface Icon {
-  state: 'none' | 'active' | 'paused' | 'attention' | 'done'
+  // none: the list is empty. idle: nothing under way, and what is done was seen.
+  state: 'none' | 'idle' | 'active' | 'paused' | 'attention' | 'done'
   // Of all unfinished together; null while one of them has no known size.
   progress: number | null
 }
@@ -184,8 +187,10 @@ export function iconOf(entries: Iterable<Entry>, seen: boolean): Icon {
       ? 'active'
       : has('paused')
         ? 'paused'
-        : all.length === 0 || seen
+        : all.length === 0
           ? 'none'
-          : 'done'
+          : seen
+            ? 'idle'
+            : 'done'
   return { state, progress }
 }

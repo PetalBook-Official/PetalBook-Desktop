@@ -5,7 +5,7 @@ import { strings } from '../src/main/strings.ts'
 
 const { en, zh } = strings
 const entry = (more: Partial<Entry> = {}): Entry => ({
-  id: '1', name: 'a.pdf', state: 'running', received: 1_000_000, total: 4_000_000, speed: null, restarted: false, failure: null, openable: false, missing: false, ...more,
+  id: '1', name: 'a.pdf', state: 'running', received: 1_000_000, total: 4_000_000, speed: null, restarted: false, failure: null, openable: false, problem: null, ...more,
 })
 const ids = (e: Entry) => rowOf(e, en, 'darwin').actions.map((a) => a.id)
 
@@ -67,7 +67,11 @@ test('a row says where its download is', () => {
   assert.equal(line({ state: 'saving' }), 'Saving…')
   assert.equal(line({ state: 'saving' }, zh), '正在保存…')
   assert.equal(line({ state: 'done', received: 4_000_000 }), 'Done · 4.0 MB')
-  assert.equal(line({ state: 'done', missing: true }), 'The file was moved or deleted')
+  assert.equal(line({ state: 'done', problem: 'missing' }), 'The file was moved or deleted')
+  assert.equal(line({ state: 'done', problem: 'changed' }), 'The file has changed and cannot be opened here')
+  assert.equal(line({ state: 'done', problem: 'changed' }, zh), '文件内容已更改，无法直接打开')
+  assert.equal(line({ state: 'done', problem: 'system' }), 'The system could not open this file')
+  assert.equal(line({ state: 'done', problem: 'system' }, zh), '系统无法打开此文件')
   assert.equal(line({ state: 'failed', failure: 'again' }), 'Cannot continue. Download it again')
   assert.equal(line({ state: 'failed', failure: 'space' }), 'Not enough disk space')
   assert.equal(line({ state: 'failed', failure: 'save' }, zh), '无法保存到所选位置')
@@ -109,7 +113,8 @@ test('the icon tells the most pressing state', () => {
   const of = (list: Partial<Entry>[], seen = false) => iconOf(list.map(entry), seen)
   assert.deepEqual(of([]), { state: 'none', progress: null })
   assert.deepEqual(of([{ state: 'done' }]), { state: 'done', progress: null })
-  assert.deepEqual(of([{ state: 'done' }, { state: 'done' }], true), { state: 'none', progress: null })
+  assert.deepEqual(of([{ state: 'done' }, { state: 'done' }], true), { state: 'idle', progress: null })
+  assert.deepEqual(of([], true), { state: 'none', progress: null })
   assert.equal(of([{ state: 'failed' }], true).state, 'attention')
   assert.equal(of([{ state: 'disconnected' }, {}], true).state, 'attention')
   assert.equal(of([{ state: 'paused' }, {}, { state: 'done' }], true).state, 'active')

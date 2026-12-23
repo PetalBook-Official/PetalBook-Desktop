@@ -44,7 +44,7 @@ export function configureSession(ses: Session, place: () => Place, downloads: Do
       return false
     }
   }
-  configurePlace(ses, ours, { origin: () => place().origin, running: () => place().running }, downloads)
+  configurePlace(ses, ours, { place: 'local', origin: () => place().origin, running: () => place().running }, downloads)
 
   // The origins this place had since the app started. With no engine behind one
   // of them, whatever program takes its port next must not get the page's text.

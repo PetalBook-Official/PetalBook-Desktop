@@ -14,7 +14,7 @@ export interface Account {
 
 export function accountPlace(server: string, webRoot: string, downloads: Downloads): Account {
   const ses = session.fromPartition('persist:account')
-  const source = { origin: () => server, running: () => true }
+  const source = { place: 'account' as const, origin: () => server, running: () => true }
   configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
   const { idle } = carry(ses, { origin: server, webRoot })
   const flush = async () => {

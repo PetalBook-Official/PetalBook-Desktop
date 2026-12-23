@@ -148,6 +148,18 @@ export function quarantine(file: string): Promise<boolean> {
   return new Promise((resolve) => execFile('/usr/bin/xattr', ['-w', 'com.apple.quarantine', value, file], (error) => resolve(!error)))
 }
 
+// Marks a saved file again, after another has taken its name: false when that
+// failed. Windows' mark is the one of a file from the internet.
+export async function markAgain(file: string): Promise<boolean> {
+  if (process.platform !== 'win32') return quarantine(file)
+  try {
+    await writeFile(`${file}:Zone.Identifier`, '[ZoneTransfer]\r\nZoneId=3\r\n')
+    return true
+  } catch {
+    return false
+  }
+}
+
 // Gives the file the first free name of destination, 'name (2).ext' and so on,
 // without ever taking one that exists. from stays when it could be linked.
 async function placeNew(from: string, destination: string, hardLink: NonNullable<MoveOptions['link']>, move: NonNullable<MoveOptions['rename']>, signal?: AbortSignal): Promise<string> {
@@ -220,15 +232,10 @@ export function agreedStamp(path: string): Stamp | null {
   }
 }
 
-async function unchanged(path: string, agreed: Stamp): Promise<boolean> {
+// Whether what is at the path is still what was looked at then.
+export async function unchanged(path: string, agreed: Stamp): Promise<boolean> {
   const now = await lstat(path).catch(() => null)
   return now !== null && now.size === agreed.size && now.mtimeMs === agreed.mtimeMs && now.ino === agreed.ino
-}
-
-// Whether the file is still as it was saved.
-export async function sameFile(file: string, saved: Stamp): Promise<boolean> {
-  const now = await stampOf(file)
-  return now !== null && now.size === saved.size && now.mtimeMs === saved.mtimeMs
 }
 
 const headBytes = 4096
