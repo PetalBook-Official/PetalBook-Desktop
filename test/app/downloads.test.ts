@@ -277,6 +277,53 @@ test('a text file in a window: Save File As saves it from both menus', async (t)
   await until(async () => (await item()) === false, 'the item off again')
 })
 
+// macOS never shows a save dialog begun while its window has another one.
+test('two downloads at once in a window: one dialog after the other', async (t) => {
+  const { app, run, download, asked, choose } = await start(t)
+  const serve = await files(t)
+  const names = ['one.bin', 'two.bin', 'three.bin']
+  for (const name of names) await download(serve(name).url)
+  await asked()
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  const open = () => inMain(run, (f) => f.asked.map((a) => a.path.split(/[\\/]/).at(-1)))
+  assert.deepEqual(await open(), ['one.bin'])
+  await choose(null)
+  await until(async () => (await open()).length === 1, 'the second')
+  assert.deepEqual(await open(), ['two.bin'])
+  await choose(join(app.dir, 'two.bin'))
+  await until(() => existsSync(join(app.dir, 'two.bin')), 'the second saved')
+  await until(async () => (await open()).length === 1, 'the third')
+  assert.deepEqual(await open(), ['three.bin'])
+})
+
+test('a download begun while the window has a box: its dialog waits for the box to go', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { run, main, download, asked, choose, list } = await start(t)
+  const serve = await files(t)
+  const box = (on: boolean) =>
+    run.electron.evaluate(({ BrowserWindow }, [main, on]) => void (BrowserWindow.fromId(main as number)!.isEnabled = () => !on), [main, on] as const)
+  const none = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    assert.equal(await inMain(run, (f) => f.asked.length), 0)
+  }
+  await box(true)
+  await download(serve('one.bin').url)
+  await none()
+  // Another box follows at once: it still waits.
+  await box(false)
+  await box(true)
+  await none()
+  await box(false)
+  await asked()
+  await choose(null)
+  // One that fails while it waits is told of, and nothing is asked.
+  await box(true)
+  await download(serve('two.bin').url.replace('two.bin', 'nothing-there'))
+  await none()
+  await box(false)
+  await says(await list(), 'nothing-there.txt', /Cannot continue/)
+  await none()
+})
+
 test('a connection that drops: the list opens without taking the keyboard, and Resume gets the rest', async (t) => {
   const { app, run, download, choose, list, menu, views } = await start(t)
   const serve = await files(t)

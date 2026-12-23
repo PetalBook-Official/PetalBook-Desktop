@@ -91,11 +91,24 @@ interface ListView {
   dispose(): void
 }
 
+// When no box is on the window any more, or it is gone. Only macOS puts them on
+// it, and there isEnabled() is false just then. Another that waits may follow
+// the last at once, so after one it has to stay free for a moment.
+async function uncovered(window: BrowserWindow, after: boolean): Promise<void> {
+  if (process.platform !== 'darwin' || window.isDestroyed() || (!after && window.isEnabled())) return
+  for (let free = 0; free < 3 && !window.isDestroyed(); ) {
+    free = window.isEnabled() ? free + 1 : 0
+    if (free < 3) await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
 export class Downloads {
   private readonly host: DownloadsHost
   // Those with a place, the oldest first; and those whose place is being chosen.
   private readonly entries = new Map<string, Download>()
   private readonly pending = new Set<Download>()
+  // The last save dialog of each window.
+  private readonly turns = new Map<BrowserWindow | undefined, Promise<void>>()
   // The moves under way, also those of a row that is gone.
   private readonly moves = new Set<Promise<void>>()
   // Looks whether the question before quitting has answered itself.
@@ -221,10 +234,30 @@ export class Downloads {
       // Linux asks before replacing only when told to.
       properties: ['showOverwriteConfirmation'],
     }
-    void (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options)).then(
-      ({ canceled, filePath }) => this.chosen(download, canceled ? '' : filePath),
-      () => this.chosen(download, ''),
-    )
+    // macOS never shows a save dialog begun while its window has another box: they take turns.
+    const before = this.turns.get(window)
+    const turn = (before ?? Promise.resolve()).then(async () => {
+      try {
+        if (window) await uncovered(window, !!before)
+        if (!this.pending.has(download)) return
+        if (window?.isDestroyed()) return this.cancel(download)
+        // It failed while it waited: there is nothing to save, only to tell.
+        if (download.state === 'failed') {
+          this.pending.delete(download)
+          this.entries.set(download.id, download)
+          this.tell(download)
+          return this.changed()
+        }
+        const { canceled, filePath } = await (window ? dialog.showSaveDialog(window, options) : dialog.showSaveDialog(options))
+        this.chosen(download, canceled ? '' : filePath)
+      } catch {
+        if (this.pending.has(download)) this.cancel(download)
+      }
+    })
+    this.turns.set(window, turn)
+    void turn.finally(() => {
+      if (this.turns.get(window) === turn) this.turns.delete(window)
+    })
   }
 
   private chosen(download: Download, path: string): void {
