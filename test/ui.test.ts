@@ -24,6 +24,12 @@ test('both tables have the same keys and no empty string', () => {
   for (const table of Object.values(strings)) for (const [key, value] of Object.entries(table)) assert.notEqual(value, '', key)
 })
 
+// What a person reads when the app starts or stops.
+test('the start screen and the view of a stop speak of no engine and trail no dots', () => {
+  const keys = ['startingLine', 'errorTitle', 'crashTitle', 'crashBody', 'restart', 'restarting', 'copyReport', 'copied', 'quitButton', 'findClose'] as const
+  for (const table of Object.values(strings)) for (const key of keys) assert.doesNotMatch(table[key] ?? 'engine', /engine|引擎|…|\.\.\./i, key)
+})
+
 const actions = new Proxy({}, { get: () => () => {} }) as MenuActions
 
 // What Electron gives a role when no accelerator is named.
@@ -58,6 +64,19 @@ test('every item has a label in the language; developer tools only when not pack
     }
   }
   assert.ok(flat(menuTemplate('linux', strings.en, actions, true)).some((i) => i.role === 'toggleDevTools'))
+})
+
+// Not the role, which reloads the page also beneath what covers it.
+test('Reload is the app’s own, with the key it has everywhere', () => {
+  let reloads = 0
+  const own = { reload: () => void reloads++ } as unknown as MenuActions
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const item = flat(menuTemplate(platform, strings.en, own, false)).find((i) => i.label === strings.en.reload)!
+    assert.equal(item.role, undefined)
+    assert.equal(item.accelerator, 'CmdOrCtrl+R')
+    ;(item.click as () => void)()
+  }
+  assert.equal(reloads, 3)
 })
 
 function fakeWindow(closesAfter: number) {

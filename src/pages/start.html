@@ -1,0 +1,39 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" />
+    <title>PetalBook</title>
+    <link rel="stylesheet" href="shell.css" />
+    <link rel="stylesheet" href="start.css" />
+  </head>
+  <body>
+    <main>
+      <div id="mark">
+        <img class="icon" src="icon.svg" alt="" width="114" height="114" />
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="name-dark.svg" />
+          <img class="name" src="name-light.svg" alt="PetalBook" width="232" height="36" />
+        </picture>
+        <!-- Below the mark and out of its flow, so that the mark does not move. -->
+        <div id="slow" hidden>
+          <div class="bar" aria-hidden="true"><i></i></div>
+          <p id="line" role="status"></p>
+        </div>
+      </div>
+      <div id="failed" class="panel" hidden>
+        <img src="icon.svg" alt="" width="96" height="96" />
+        <h1 id="title" tabindex="-1"></h1>
+        <p id="body"></p>
+        <div class="actions">
+          <button id="quit" type="button"></button>
+          <button id="copy" type="button"></button>
+          <button id="restart" type="button" class="primary"></button>
+        </div>
+      </div>
+    </main>
+    <!-- Takes the place of the title row, by which the window is moved. -->
+    <div id="drag"></div>
+    <script src="start.js"></script>
+  </body>
+</html>

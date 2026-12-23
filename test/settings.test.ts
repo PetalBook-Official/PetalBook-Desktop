@@ -29,6 +29,14 @@ test('a broken file gives the defaults and is kept aside', () => {
   assert.equal(loadSettings(join(dir, 'none.json')), null)
 })
 
+test("the app's theme is kept, and one it does not know is dropped", () => {
+  const file = join(dir, 'theme.json')
+  saveSettings(file, { v: 1, port: 23000, theme: 'dark' })
+  assert.deepEqual(loadSettings(file), { v: 1, port: 23000, theme: 'dark' })
+  writeFileSync(file, '{"v":1,"port":23000,"theme":"purple"}')
+  assert.deepEqual(loadSettings(file), { v: 1, port: 23000 })
+})
+
 test('a window with a broken place is dropped, not the port', () => {
   const file = join(dir, 'place.json')
   writeFileSync(file, '{"v":1,"port":23000,"window":{"x":"a","width":1,"height":2}}')

@@ -1,44 +1,62 @@
-:root {
-  color-scheme: light dark;
-  font: 14px/1.5 system-ui, sans-serif;
-}
+/* A card in the middle of the window, over the dimmed page, with the values of
+   the app's own dialogs (Core's alert-dialog). */
 body {
-  margin: 0;
-  padding: 24px;
-  background: light-dark(#ffffff, #171717);
-  color: light-dark(#171717, #f5f5f5);
+  position: fixed;
+  inset: 0;
+  display: grid;
+  /* A window too low for the card: it scrolls, and keeps a margin. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  background: rgb(0 0 0 / 0.1);
+  animation: dim 200ms ease-out;
 }
-h1:focus {
-  outline: none;
-}
-h1 {
-  font-size: 18px;
-  margin: 0 0 8px;
-}
-p {
-  margin: 0 0 24px;
-  opacity: 0.75;
-}
-div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-button {
+.panel {
+  position: relative;
   box-sizing: border-box;
-  font: inherit;
-  padding: 6px 14px;
-  border-radius: 6px;
-  border: 1px solid light-dark(#d4d4d4, #525252);
-  background: transparent;
-  color: inherit;
+  width: min(460px, 100% - 32px);
+  max-height: calc(100% - 32px);
+  overflow-y: auto;
+  padding: 24px 16px;
+  border-radius: 14px;
+  background: light-dark(#ffffff, #171717);
+  box-shadow:
+    0 0 0 1px light-dark(rgb(10 10 10 / 0.1), rgb(250 250 250 / 0.1)),
+    0 25px 50px -12px rgb(0 0 0 / 0.25);
+  animation: card 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  -webkit-app-region: no-drag;
 }
-button.primary {
-  border-color: #be185d;
-  background: #be185d;
-  color: #ffffff;
+/* Keyframes of its own: an animation named again is not started anew. */
+body.leave {
+  animation: dim-leave 150ms ease-out forwards;
 }
-button:disabled {
-  opacity: 0.5;
+body.leave .panel {
+  animation: card-leave 150ms ease-out forwards;
+}
+@keyframes dim {
+  from {
+    background: transparent;
+  }
+}
+@keyframes dim-leave {
+  to {
+    background: transparent;
+  }
+}
+@keyframes card {
+  from {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+@keyframes card-leave {
+  to {
+    opacity: 0;
+    scale: 0.95;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  body,
+  .panel {
+    animation: none;
+  }
 }

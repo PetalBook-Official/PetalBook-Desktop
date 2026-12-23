@@ -57,8 +57,8 @@ export interface WindowsHost {
   // A window is about to be asked to close.
   closingOne(window: BrowserWindow): void
   ask(window: BrowserWindow): Promise<'keep' | 'quit'>
-  // The window's own process died.
-  pageGone(window: BrowserWindow): Promise<'reload' | 'close'>
+  // The window's own process died. 'wait': something else loads it again.
+  pageGone(window: BrowserWindow): Promise<'reload' | 'close' | 'wait'>
   // A key was pressed in a page.
   typed(): void
   // Windows is about to end the session; true asks it to wait.
@@ -183,8 +183,8 @@ export class Windows {
   // The name of the file a window shows, or null when it shows a page.
   file(window: BrowserWindow | undefined): string | null {
     if (!window || window.isDestroyed()) return null
-    // The stopped view closes while the window under it is on its way out: not
-    // destroyed yet, but its contents gone or destroyed.
+    // A window on its way out: not destroyed yet, but its contents gone or
+    // destroyed.
     const contents = window.webContents as WebContents | null
     const place = this.places.get(window)
     return contents && !contents.isDestroyed() && place ? fileName(contents.getURL(), place.origin()) : null
@@ -210,7 +210,8 @@ export class Windows {
 
   // url: what it is made for. A file is a bare document, which draws no title row,
   // so its window keeps the system's frame.
-  open(url = '', place = this.host.place): BrowserWindow {
+  // covered: the start screen lies over it and shows it (startView.ts).
+  open(url = '', place = this.host.place, covered = false): BrowserWindow {
     const isMain = !this.main
     const spot = isMain
       ? placeWindow(this.host.savedPlace(), [screen.getPrimaryDisplay(), ...screen.getAllDisplays()].map((d) => d.workArea))
@@ -237,7 +238,7 @@ export class Windows {
     if (integrated) this.strips.set(window, usualHeight)
     if (isMain) this.main = window
     if (maximized) window.maximize()
-    window.once('ready-to-show', () => window.show())
+    if (!covered) window.once('ready-to-show', () => window.show())
     if (isMain) this.keepPlace(window)
 
     const contents = window.webContents
@@ -320,7 +321,7 @@ export class Windows {
     const answer = await this.host.pageGone(window)
     if (window.isDestroyed()) return
     if (answer === 'reload') window.webContents.reload()
-    else window.close()
+    else if (answer === 'close') window.close()
   }
 
   private keepPlace(window: BrowserWindow): void {

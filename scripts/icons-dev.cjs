@@ -13,7 +13,9 @@ app.setPath('userData', profile)
 app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false })
   await window.loadURL('about:blank')
-  const svg = `data:image/svg+xml;base64,${readFileSync(join(build, 'icon.svg')).toString('base64')}`
+  const read = (name) => `data:image/svg+xml;base64,${readFileSync(join(build, name)).toString('base64')}`
+  const large = read('icon.svg')
+  const small = read('icon-small.svg')
   mkdirSync(join(build, 'dev', 'icons'), { recursive: true })
   for (const [name, size, margin] of [
     ['icon.png', 1024, 0],
@@ -39,7 +41,7 @@ app.whenReady().then(async () => {
       }
       image.onerror = reject
       image.width = image.height = ${size}
-      image.src = ${JSON.stringify(svg)}
+      image.src = ${JSON.stringify(size > 32 ? large : small)}
     })`)
     writeFileSync(join(build, 'dev', name), Buffer.from(png.split(',')[1], 'base64'))
   }

@@ -24,7 +24,7 @@
   "mac": {
     "target": ["dmg"],
     "category": "public.app-category.productivity",
-    "icon": "build/icon-mac.png",
+    "icon": "build/PetalBook.icon",
     "identity": "-",
     "sign": "scripts/sign.cjs",
     "hardenedRuntime": false,
@@ -34,7 +34,7 @@
   },
   "win": {
     "target": ["nsis"],
-    "icon": "build/icon.png"
+    "icon": "build/icon.ico"
   },
   "nsis": {
     "oneClick": false,

@@ -7,4 +7,7 @@ contextBridge.exposeInMainWorld('petalbookCrash', {
   restart: () => ask('restart'),
   copy: () => ask('copy'),
   quit: () => ask('quit'),
+  gone: () => ask('gone'),
+  onChanged: (handler: () => void) => ipcRenderer.on('petalbook:crash-changed', () => handler()),
+  onLeave: (handler: () => void) => ipcRenderer.on('petalbook:crash-leave', () => handler()),
 })

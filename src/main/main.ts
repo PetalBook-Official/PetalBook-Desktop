@@ -22,6 +22,7 @@ import { menuTemplate } from './menu.ts'
 import { buildReport } from './report.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
+import { StartView } from './startView.ts'
 import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
@@ -137,6 +138,8 @@ async function run(): Promise<void> {
     }
   }
   save()
+  // Before anything is drawn.
+  if (settings.theme) nativeTheme.themeSource = settings.theme
 
   const env = engineEnv(process.platform, process.env, lang, git)
   const engine = new Supervisor({
@@ -162,9 +165,8 @@ async function run(): Promise<void> {
   })
   const typing = new Typing()
 
-  // Without a server's place there is only this computer's, and its views
-  // are shown whatever windows there are.
-  const localShown = () => !account || windows.list('local').length > 0
+  // What is said of the engine is said on a window of this computer's place.
+  const localShown = () => windows.list('local').length > 0
 
   let lastReason = ''
   let engineVersion = ''
@@ -172,7 +174,6 @@ async function run(): Promise<void> {
   // The question about unfinished downloads is open, and the window it is on.
   let asking = false
   let askedOn: BrowserWindow | undefined
-  let askAgain = new AbortController()
   let finished = false
   // The end of the session was held up for unsent text.
   let held = false
@@ -194,6 +195,7 @@ async function run(): Promise<void> {
     listTop: (window) => finder.bottom(window) ?? windows.stripHeight(window),
     leaving: (window) => quitting || (window !== undefined && (window.isDestroyed() || windows.isClosing(window))),
     showStart: (window) => windows.showStart(window),
+    added: (window) => crashView.raise(window),
   })
   await downloads.prepare()
 
@@ -242,6 +244,9 @@ async function run(): Promise<void> {
       return response === 1 ? 'quit' : 'keep'
     },
     pageGone: async (window) => {
+      // Restart loads the page under a card again.
+      if (startView.pageLost(window) || crashView.covers(window)) return 'wait'
+      startView.drop(window)
       const { response } = await dialog.showMessageBox(window, {
         type: 'error',
         message: s.pageGoneMessage,
@@ -287,7 +292,7 @@ async function run(): Promise<void> {
       void downloads.cancelAll()
     }
     // Quit again while the question is open: it may be out of sight.
-    if (asking && !hurry.signal.aborted && askedOn && !askedOn.isDestroyed()) bringBack(askedOn)
+    if (asking && !hurry.signal.aborted && askedOn && !askedOn.isDestroyed()) windows.focus(askedOn)
     if (quitting || asking) return
     if (options.ask && !hurry.signal.aborted && downloads.unfinished() > 0) {
       asking = true
@@ -303,16 +308,11 @@ async function run(): Promise<void> {
         const able = open.filter((w) => !windows.isBeingClosed(w))
         const current = windows.current()
         // Never a box without a window: on macOS it holds up the whole process.
-        const view = crashView.current()
-        let window = open.length > 0 ? (current && able.includes(current) ? current : able[0]) : (view ?? windows.openStart())
-        // The stopped engine's view is a sheet on its window, which would hide
-        // the box behind it. When the view goes, the question is asked again.
-        if (window && view?.getParentWindow() === window) window = view
+        const window = open.length > 0 ? (current && able.includes(current) ? current : able[0]) : windows.openStart()
         if (window) {
           askedOn = window
-          bringBack(window)
-          askAgain = new AbortController()
-          anyway = await downloads.askQuit(window, hurry.signal, askAgain.signal)
+          windows.focus(window)
+          anyway = await downloads.askQuit(window, hurry.signal)
           askedOn = undefined
         } else {
           // With no window and no address, the engine's start brings one of the two.
@@ -321,7 +321,7 @@ async function run(): Promise<void> {
         }
       }
       asking = false
-      if (anyway === false) return windows.stays()
+      if (anyway === false) return stays()
     }
     quitting = true
     const running = engine.state === 'ready'
@@ -331,15 +331,13 @@ async function run(): Promise<void> {
     downloads.giveUp()
     if (!(await windows.closeAll({ hurry: hurry.signal, ...(sending ? {} : { deadline: 100 }) }))) {
       quitting = false
-      if (engine.state === 'crashed' && localShown()) crashView.show('crashed')
-      return
+      return stays()
     }
     // Only now: had a window stayed open, they would have gone on.
     await downloads.cancelAll()
     if (running) await writes.idle(2_000)
     await account?.idle(2_000)
     await account?.flush().catch(() => {})
-    crashView.destroy()
     await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
     ses.flushStorageData()
     finished = true
@@ -351,18 +349,19 @@ async function run(): Promise<void> {
     app.quit()
   }
 
-  // The view of the engine that is not there. It would cover a question that is
-  // open on its window: that one ends, and is asked again on the view.
-  function showStopped(mode: CrashMode): void {
+  // The engine that is not there, said on the windows of its pages. One that
+  // has no page yet says it on its start screen instead.
+  function showStopped(mode?: CrashMode): void {
+    if (!localShown()) return
+    if (startView.current()) return startView.fail()
     crashView.show(mode)
-    if (askedOn && askedOn !== crashView.current()) askAgain.abort()
   }
 
-  // Restores and shows a window, and first the one it is a sheet of.
-  function bringBack(window: BrowserWindow): void {
-    const under = window.getParentWindow()
-    if (under) windows.focus(under)
-    windows.focus(window)
+  // The app is not quit after all. A window may have been opened for the
+  // question, or the engine have stopped while it was asked.
+  function stays(): void {
+    windows.stays()
+    if (engine.state === 'crashed') showStopped()
   }
 
   app.on('before-quit', (event) => {
@@ -372,8 +371,7 @@ async function run(): Promise<void> {
   })
   app.on('second-instance', () => {
     if (quitting) again = true
-    if (windows.list().length > 0) windows.focus()
-    else crashView.focus()
+    windows.focus()
   })
   powerMonitor.on('shutdown', (event?: Electron.Event) => {
     if (finished) return
@@ -395,44 +393,49 @@ async function run(): Promise<void> {
       }),
     )
 
+  // After a start still on its way out, which would be taken for this one.
+  const restart = () => void Promise.resolve(opening).then(openLocal)
+
   const crashView = new CrashView({
     lang,
     strings: s,
     // Never the server's window: it works without the engine.
-    parent: () => {
-      const window = windows.current()
-      const open = windows.list('local')
-      return window && open.includes(window) ? window : open[0]
-    },
-    closable: () => windows.list('account').length > 0 && windows.list('local').length === 0,
-    restart: openLocal,
+    windows: () => windows.list('local').filter((w) => w !== startView.current()),
+    stripHeight: (window) => windows.stripHeight(window),
+    restart,
+    copyDiagnostics,
+    quit: () => void quit({ ask: true }),
+  })
+
+  const startView = new StartView({
+    lang,
+    strings: s,
+    stripHeight: (window) => windows.stripHeight(window),
+    alone: () => windows.list().length <= 1,
+    restart,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
   })
 
   // From the menu and from Restart: once at a time. Also with the engine running
-  // already, as a later step may be what failed.
+  // already, as a later step may be what failed. The window comes first: one
+  // closed and asked for again during a start must appear.
   let opening: Promise<void> | undefined
   function openLocal(): Promise<void> {
+    if (!localShown()) startView.open(windows.open('', local, true))
     return (opening ??= start().finally(() => (opening = undefined)))
   }
 
-  // Starts the engine and shows the place; a failure shows the crash view.
+  // Starts the engine and shows the place; a failure is told on the window.
   async function start(): Promise<void> {
-    // With nothing else on screen, a slow start says so.
-    const slow = setTimeout(() => {
-      if (windows.list('local').length === 0 && !quitting) showStopped('starting')
-    }, 2_000)
     try {
       const ready = await engine.start()
       engineVersion = ready.version
       lastReason = ''
-      clearTimeout(slow)
-      if (windows.list('local').length > 0) crashView.destroy()
       await showPlace()
-      crashView.destroy()
+      // Not of an engine that stopped again meanwhile.
+      if (engine.ready) crashView.drop()
     } catch (error) {
-      clearTimeout(slow)
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
       if (smokeTest) return smokeFailed(lastReason)
@@ -443,7 +446,8 @@ async function run(): Promise<void> {
   async function showPlace(): Promise<void> {
     const ready = engine.ready
     if (!ready) return
-    const open = windows.list('local')
+    // Those with a page; one still on its start screen gets its first below.
+    const open = windows.list('local').filter((w) => w !== startView.current())
     const here = originOf(ready)
     // A page of the old port can reach no engine any more. What it holds is in
     // its storage, which it brings up to date as it goes, and moves along.
@@ -467,10 +471,11 @@ async function run(): Promise<void> {
         console.error('could not move the page storage:', error instanceof Error ? error.message : error)
       }
     }
-    if (open.length === 0) {
-      await windows.show(await enterUrl(ready))
-      return
-    }
+    // Again for a window closed and asked for anew meanwhile. A window that was
+    // closed is not made again unasked. An engine that was started since shows
+    // the place itself.
+    while (engine.ready === ready && startView.waiting()) await startView.enter(await enterUrl(ready))
+    if (open.length === 0) return
     // After a restart. A new cookie first; then each window loads its path
     // again. A page holding text the engine lacks refuses the reload, stays as
     // it is and sends the text.
@@ -514,7 +519,12 @@ async function run(): Promise<void> {
     openExternal: (url) => shell.openExternal(url),
     openWindow: (url) => void windows.show(url),
     setTitle: () => {},
-    setTheme: (mode) => (nativeTheme.themeSource = mode),
+    setTheme: (mode) => {
+      nativeTheme.themeSource = mode
+      if (settings.theme === mode) return
+      settings.theme = mode
+      save()
+    },
     placeName: () => s.thisComputer,
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
@@ -589,7 +599,13 @@ async function run(): Promise<void> {
   })
 
   const finder = new FindBars(s, (window) => windows.stripHeight(window), (window) => downloads.place(window))
-  const history = () => windows.current()?.webContents.navigationHistory
+  // The window whose page a menu command acts on: none while something covers it.
+  const uncovered = () => {
+    const window = windows.current()
+    if (window) crashView.mend(window)
+    return window && window !== startView.current() && !crashView.covers(window) ? window : undefined
+  }
+  const history = () => uncovered()?.webContents.navigationHistory
   app.setAboutPanelOptions({ applicationName: 'PetalBook', applicationVersion: app.getVersion() })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -597,17 +613,21 @@ async function run(): Promise<void> {
         process.platform,
         s,
         {
-          saveFile: () => windows.saveFile(),
+          saveFile: () => {
+            const window = uncovered()
+            if (window) windows.saveFile(window)
+          },
           find: () => {
-            const window = windows.current()
+            const window = uncovered()
             if (window) finder.open(window)
           },
+          reload: () => uncovered()?.webContents.reload(),
           downloads: () => {
-            const window = windows.current()
+            const window = uncovered()
             if (window) downloads.show(window)
           },
           zoom: (step) => {
-            const window = windows.current()
+            const window = uncovered()
             if (!window) return
             const contents = window.webContents
             contents.setZoomLevel(step ? contents.getZoomLevel() + step : 0)
@@ -616,7 +636,7 @@ async function run(): Promise<void> {
           back: () => history()?.goBack(),
           forward: () => history()?.goForward(),
           home: () => {
-            const window = windows.current()
+            const window = uncovered()
             const place = window && windows.placeOf(window.webContents)
             const at = place?.id === 'account' ? place.origin() : origin()
             if (at && window) void windows.show(`${at}/`, window)
@@ -662,7 +682,12 @@ async function run(): Promise<void> {
       look()
     })`)) as object
     const ms = Math.round(Date.now() - (process.getCreationTime() ?? Date.now()))
-    const views = { crash: await crashView.check(), find: await finder.check(window), downloads: await downloads.check(window) }
+    const views = {
+      start: await startView.check(window),
+      crash: await crashView.check(window),
+      find: await finder.check(window),
+      downloads: await downloads.check(window),
+    }
     report({ ok: true, engine: engineVersion, ms, views, ...page })
     await quit({ ask: false })
   }
@@ -670,6 +695,6 @@ async function run(): Promise<void> {
   if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time'), 60_000).unref()
   // The server's window never waits for the engine.
   if (account && !smokeTest) return showAccount(account.place)
-  await start()
+  await openLocal()
   if (smokeTest && engine.ready) await smoke()
 }

@@ -712,6 +712,21 @@ test('the icon’s state through the bridge, and seen; the page gets no names', 
   await until(async () => (await views()).length === 1, 'the list by itself')
 })
 
+test('a list that opens by itself while the card of a stop is shown lies beneath it', async (t) => {
+  const { app, run, main, download, choose } = await start(t)
+  await skipWelcome(run.page)
+  const serve = await files(t)
+  process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
+  await until(() => run.electron.windows().some((w) => w.url().endsWith('crash.html')), 'the card')
+  // From another server, which still answers, and breaks off.
+  await download(serve('broken.bin', { etag: '"1"', ranges: true, dropAt: 100_000 }).url)
+  await choose(join(app.dir, 'broken.bin'))
+  const over = () =>
+    run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.contentView.children.map((v) => (v as Electron.WebContentsView).webContents.getURL().split('/').at(-1)), main)
+  await until(async () => (await over()).includes('downloads.html'), 'the list by itself')
+  assert.equal((await over()).at(-1), 'crash.html')
+})
+
 test('the list from the icon: its place, the second press, and places that are none', async (t) => {
   const { run, main, list, views } = await start(t)
   await skipWelcome(run.page)
@@ -1409,19 +1424,28 @@ async function stopped(t: TestContext) {
   process.kill((await enginePids(the.run.electron))[0]!, 'SIGKILL')
   await until(() => view() !== undefined, 'the view')
   await view()!.locator('#quit').waitFor()
-  const id = () => the.run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))?.id ?? null)
   const pressQuit = () => view()!.locator('#quit').click().catch(() => {})
-  return { ...the, view, id, pressQuit }
+  return { ...the, view, pressQuit }
 }
 
-test('quit from the view of a stopped engine: the question is on the view, not behind it', async (t) => {
-  const { run, view, id, pressQuit, parts } = await stopped(t)
+// The signals of the boxes, to see whether one was taken back.
+const keepSignals = (run: Run) =>
+  run.electron.evaluate(({ dialog }) => {
+    const real = dialog.showMessageBox as unknown as (...given: unknown[]) => Promise<object>
+    const signals: AbortSignal[] = []
+    Object.assign(globalThis, { signals })
+    dialog.showMessageBox = ((window: unknown, options: Electron.MessageBoxOptions) => (signals.push(options.signal!), real(window, options))) as never
+  })
+const takenBack = (run: Run) => run.electron.evaluate(() => (globalThis as unknown as { signals: AbortSignal[] }).signals[0]!.aborted)
+
+test('quit from the card of a stopped engine: the question is on its window, above the card', async (t) => {
+  const { run, main, view, pressQuit, parts } = await stopped(t)
   await pressQuit()
   await until(async () => (await boxCount(run)) === 1, 'the question')
-  assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), await id())
+  assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), main)
   await answerBox(run, 0)
   await new Promise((resolve) => setTimeout(resolve, 500))
-  assert.ok(view(), 'the view stays')
+  assert.ok(view(), 'the card stays')
   assert.equal(parts().length, 1)
   await pressQuit()
   await until(async () => (await boxCount(run)) === 1, 'asked again')
@@ -1430,22 +1454,16 @@ test('quit from the view of a stopped engine: the question is on the view, not b
   assert.deepEqual(parts(), [])
 })
 
-test('the view goes while the question is on it: that box is ended, and the question is on the window', async (t) => {
-  const { run, main, view, id, pressQuit, parts } = await stopped(t)
-  await run.electron.evaluate(({ dialog }) => {
-    const real = dialog.showMessageBox as unknown as (...given: unknown[]) => Promise<object>
-    const signals: AbortSignal[] = []
-    Object.assign(globalThis, { signals })
-    dialog.showMessageBox = ((window: unknown, options: Electron.MessageBoxOptions) => (signals.push(options.signal!), real(window, options))) as never
-  })
+test('the card goes while the question is on its window: that box stays, and is answered as before', async (t) => {
+  const { run, main, view, pressQuit, parts } = await stopped(t)
+  await keepSignals(run)
   await pressQuit()
   await until(async () => (await boxCount(run)) === 1, 'the question')
-  assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), await id())
+  assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), main)
   await view()!.locator('#restart').click().catch(() => {})
-  await until(async () => (await boxCount(run)) === 2, 'asked on the window', 60_000)
-  assert.equal(await inMain(run, (f) => f.boxes[1]!.parent), main)
-  assert.equal(await run.electron.evaluate(() => (globalThis as unknown as { signals: AbortSignal[] }).signals[0]!.aborted), true)
-  await run.electron.evaluate(() => void (globalThis as unknown as { f: Fakes }).f.boxes.shift())
+  await until(() => view() === undefined, 'the card gone', 60_000)
+  assert.equal(await boxCount(run), 1)
+  assert.equal(await takenBack(run), false)
   await answerBox(run, 0)
   assert.equal(parts().length, 1)
   // Quitting is not stuck: it asks as before.
@@ -1453,30 +1471,24 @@ test('the view goes while the question is on it: that box is ended, and the ques
   await until(async () => (await boxCount(run)) === 1, 'asked at the next quit')
 })
 
-test('the engine stops while the question is open: that box is ended, and the question is on the view', async (t) => {
+test('the engine stops while the question is open: that box stays, above the card', async (t) => {
   const { run, main, quit, parts } = await asked1(t)
-  await run.electron.evaluate(({ dialog }) => {
-    const real = dialog.showMessageBox as unknown as (...given: unknown[]) => Promise<object>
-    const signals: AbortSignal[] = []
-    Object.assign(globalThis, { signals })
-    dialog.showMessageBox = ((window: unknown, options: Electron.MessageBoxOptions) => (signals.push(options.signal!), real(window, options))) as never
-  })
+  await keepSignals(run)
   await quit()
   await until(async () => (await boxCount(run)) === 1, 'the question')
   assert.equal(await inMain(run, (f) => f.boxes[0]!.parent), main)
   process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
-  await until(async () => (await boxCount(run)) === 2, 'asked on the view', 20_000)
-  await until(() => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.webContents.getURL().endsWith('crash.html'))), 'the view loaded')
-  const view = await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))?.id ?? null)
-  assert.notEqual(view, null)
-  assert.equal(await inMain(run, (f) => f.boxes[1]!.parent), view)
-  assert.equal(await run.electron.evaluate(() => (globalThis as unknown as { signals: AbortSignal[] }).signals[0]!.aborted), true)
-  await run.electron.evaluate(() => void (globalThis as unknown as { f: Fakes }).f.boxes.shift())
+  await until(() => run.electron.windows().some((w) => w.url().endsWith('crash.html')), 'the card', 20_000)
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(await boxCount(run), 1)
+  assert.equal(await takenBack(run), false)
   await answerBox(run, 0)
   assert.equal(parts().length, 1)
+  await quit()
+  await until(async () => (await boxCount(run)) === 1, 'asked at the next quit')
 })
 
-test('the window under the view is asked to close with the question on the view: asked again', async (t) => {
+test('the window under the card is asked to close with the question on it: asked again', async (t) => {
   const { run, main, pressQuit } = await stopped(t)
   await pressQuit()
   await until(async () => (await boxCount(run)) === 1, 'the question')
@@ -1577,6 +1589,8 @@ test('the view of a stopped engine is at 1 when it comes again', async (t) => {
   assert.equal(await zoomOf(run, 'crash.html', 1.5), 1.5)
   await view()!.locator('#restart').click().catch(() => {})
   await until(async () => (await zoomOf(run, 'crash.html')) === 0, 'the view gone')
+  // Also from the windows Playwright knows, or the next stop finds the old one.
+  await until(() => view() === undefined, 'the view closed')
   await stop()
   await until(async () => (await zoomOf(run, 'crash.html')) === 1, 'at 1')
 })
@@ -1868,9 +1882,9 @@ test('Resume with the local engine stopped says why nothing happens', async (t) 
   await new Promise((resolve) => setTimeout(resolve, 500))
   await page.waitForTimeout(400)
   await listen(page)
-  const why = 'large.bin, The local engine stopped. Restart it to continue'
+  const why = 'large.bin, PetalBook stopped on this device. Restart it to continue'
   await line.getByRole('button', { name: /^Resume:/ }).click()
-  await until(async () => (await line.locator('.note').innerText()) === 'The local engine stopped. Restart it to continue', 'why')
+  await until(async () => (await line.locator('.note').innerText()) === 'PetalBook stopped on this device. Restart it to continue', 'why')
   await hears(page, [why])
   await line.getByRole('button', { name: /^Resume:/ }).click()
   await hears(page, [why, why])

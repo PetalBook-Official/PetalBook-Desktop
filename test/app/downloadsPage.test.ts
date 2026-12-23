@@ -156,8 +156,8 @@ test('Resume that cannot be carried out: the reason is spoken', async (t) => {
   const { page, change, arrived } = await open(t, [lost])
   await page.getByRole('button', { name: 'Resume: one.zip' }).click()
   await arrived(1)
-  await change([{ ...lost, note: 'The local engine stopped. Restart it to continue' }])
-  await spoken(page, ['one.zip, The local engine stopped. Restart it to continue'])
+  await change([{ ...lost, note: 'PetalBook stopped on this device. Restart it to continue' }])
+  await spoken(page, ['one.zip, PetalBook stopped on this device. Restart it to continue'])
 })
 
 test('two words directly after one another are both told, together', async (t) => {
@@ -184,12 +184,12 @@ test('Open that ends with the same line as before says it again', async (t) => {
 
 test('a second press of Resume says the reason again', async (t) => {
   const lost = row('1', 'one.zip', 'disconnected', 'Connection lost', ['resume', 'cancel'], { progress: 0.5 })
-  const why = 'one.zip, The local engine stopped. Restart it to continue'
+  const why = 'one.zip, PetalBook stopped on this device. Restart it to continue'
   const { page, change, arrived, done: finish } = await open(t, [lost])
   await listen(page)
   await page.getByRole('button', { name: 'Resume: one.zip' }).click()
   await arrived(1)
-  await change([{ ...lost, note: 'The local engine stopped. Restart it to continue' }])
+  await change([{ ...lost, note: 'PetalBook stopped on this device. Restart it to continue' }])
   await hears(page, [[why]])
   await page.getByRole('button', { name: 'Resume: one.zip' }).click()
   await finish(2)

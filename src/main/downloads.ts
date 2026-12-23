@@ -56,6 +56,8 @@ export interface DownloadsHost {
   leaving(window: BrowserWindow | undefined): boolean
   // Makes a window that has nothing to show an ordinary one.
   showStart(window: BrowserWindow): void
+  // The list was added over the window.
+  added(window: BrowserWindow): void
 }
 
 interface Download extends Entry {
@@ -510,15 +512,13 @@ export class Downloads {
 
   // The question before quitting. true: quit, as the person says or because all
   // it asks about has been saved; false: keep downloading; null: not answered,
-  // as its window (or the one it is a sheet of) went or was asked to close,
-  // which takes the box away, or as `again` says to ask once more.
-  askQuit(window: BrowserWindow, hurry: AbortSignal, again: AbortSignal): Promise<boolean | null> {
+  // as its window went or was asked to close, which takes the box away.
+  askQuit(window: BrowserWindow, hurry: AbortSignal): Promise<boolean | null> {
     const asked = [...this.entries.values()].filter((d) => unfinished(d.state))
     const words = quitWords(asked.length, this.host.strings)
     const box = { type: 'warning' as const, message: words.message, detail: words.detail, buttons: [words.keep, words.quit], defaultId: 0, cancelId: 0, noLink: true }
     // Takes the box away when the answer comes from elsewhere.
     const end = new AbortController()
-    const under = window.getParentWindow()
     return new Promise((resolve) => {
       const answer = (quit: boolean | null) => {
         if (end.signal.aborted) return
@@ -526,8 +526,6 @@ export class Downloads {
         this.outdated = null
         window.off('closed', gone)
         window.off('close', gone)
-        under?.off('close', gone)
-        again.removeEventListener('abort', gone)
         hurry.removeEventListener('abort', hurried)
         end.abort()
         resolve(quit)
@@ -539,8 +537,6 @@ export class Downloads {
       // On macOS the box then answers as if cancelled, and a destroyed window's
       // never answers.
       window.once('close', gone)
-      under?.once('close', gone)
-      again.addEventListener('abort', gone, { once: true })
       hurry.addEventListener('abort', hurried, { once: true })
       // Not with one begun since, which would go unasked.
       this.allSaved = () => asked.every((d) => d.state === 'done') && this.unfinished() === 0 && this.pending.size === 0 && answer(true)
@@ -763,6 +759,7 @@ export class Downloads {
     this.sentList = ''
     place()
     window.contentView.addChildView(view)
+    this.host.added(window)
     window.on('resize', place)
     window.once('closed', closed)
     // The list stays at 1: the menu zooms the page whatever has the keyboard

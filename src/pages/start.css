@@ -1,0 +1,69 @@
+main {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  /* The ground of the window and of the web app, so that the fade has no step. */
+  background: light-dark(#ffffff, #0a0a0a);
+  transition: opacity 200ms ease-out;
+}
+main.leave {
+  opacity: 0;
+}
+#mark {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+#slow {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  /* Closer to the mark in a window too low for the line otherwise. */
+  padding-top: min(32px, 50vh - 134px);
+  white-space: nowrap;
+}
+#slow p {
+  margin: 0;
+}
+.bar {
+  width: 210px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: light-dark(#e5e5e5, #262626);
+}
+.bar i {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: 2px;
+  background: #be185d;
+  animation: slide 1.4s ease-in-out infinite;
+}
+@keyframes slide {
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 250%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  main {
+    transition: none;
+  }
+  /* Standing still it would look like progress that is stuck; the line says enough. */
+  .bar {
+    display: none;
+  }
+}

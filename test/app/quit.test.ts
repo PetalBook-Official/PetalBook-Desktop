@@ -68,7 +68,16 @@ test('the engine killed while typing: crash view, Restart, the same page with th
   await run.page.keyboard.type(' Typed with no engine.')
   const view = await crash
   await view.locator('#restart').waitFor()
-  await until(async () => (await view.locator('#title').innerText()) === 'The local engine stopped', 'the title')
+  await until(async () => (await view.locator('#title').innerText()) === 'PetalBook stopped unexpectedly', 'the title')
+  // The card is in the middle of the window.
+  await until(async () => {
+    const content = await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getContentSize()[1]!)
+    const card = await view.evaluate(() => {
+      const { y, height } = document.querySelector('main')!.getBoundingClientRect()
+      return y + height / 2
+    })
+    return Math.abs(card - content / 2) <= 1
+  }, 'the card in the middle')
   await run.page.waitForTimeout(3_000)
   const closed = view.waitForEvent('close')
   // The view goes while the click is still being confirmed.
@@ -101,7 +110,7 @@ test('the engine stops in the middle of typing: the view waits, and a space does
   const [pid] = await enginePids(run.electron)
   assert.ok(pid)
   const crash = run.electron.waitForEvent('window')
-  const views = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().endsWith('crash.html')).length)
+  const views = () => run.electron.evaluate(({ webContents }) => webContents.getAllWebContents().filter((c) => c.getURL().endsWith('crash.html')).length)
   // Playwright's own keys do not pass through the shell as a keyboard's do.
   const press = (key: string) =>
     run.electron.evaluate(({ BrowserWindow }, key) => {
@@ -349,7 +358,7 @@ test('app.json cannot be written: the window still closes, with the text', async
   await quit(run)
 })
 
-test('Quit, then Keep Open, with no engine: the crash view is shown again', async (t) => {
+test('Quit, then Keep Open, with no engine: the card is still there, and Restart works', async (t) => {
   const app = trial()
   t.after(app.clean)
   const run = await app.launch()
@@ -362,17 +371,52 @@ test('Quit, then Keep Open, with no engine: the crash view is shown again', asyn
   await type(run.page, ' Unsent.')
   const view = await crash
   await view.locator('#restart').waitFor()
-  await run.electron.evaluate(({ BrowserWindow, dialog, app }) => {
-    const crash = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))
+  await run.electron.evaluate(({ dialog, app }) => {
     dialog.showMessageBox = (async () => {
-      // What macOS does to a sheet when its window is asked to close.
-      crash?.once('show', () => ((globalThis as { back?: boolean }).back = true))
-      crash?.hide()
+      ;(globalThis as { asked?: boolean }).asked = true
       return { response: 0, checkboxChecked: false }
     }) as never
     app.quit()
   })
-  await until(() => run.electron.evaluate(() => (globalThis as { back?: boolean }).back === true), 'the crash view on screen again', 10_000)
+  await until(() => run.electron.evaluate(() => (globalThis as { asked?: boolean }).asked === true), 'the question', 10_000)
+  await view.waitForTimeout(500)
+  assert.equal(view.isClosed(), false)
+  assert.equal(await view.locator('#title').innerText(), 'PetalBook stopped unexpectedly')
+  await view.locator('#restart').click().catch(() => {})
+  await until(() => view.isClosed(), 'the card gone')
+  await until(async () => (await run.page.evaluate(async () => (await fetch('/api/spaces')).status).catch(() => 0)) === 200, 'the page let in again')
+  // The text that only the page had is sent, and nothing is asked at the end.
+  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+  await quit(run)
+})
+
+test('the engine stops while the unsent text is asked about: kept open, the card is there', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await run.page.evaluate(() => window.addEventListener('beforeunload', (e) => e.preventDefault()))
+  await run.page.locator('h1').first().click({ force: true })
+  await run.electron.evaluate(({ dialog, app }) => {
+    const held = globalThis as { asked?: boolean; keep?: () => void }
+    dialog.showMessageBox = (() => ((held.asked = true), new Promise((resolve) => (held.keep = () => resolve({ response: 0, checkboxChecked: false }))))) as never
+    app.quit()
+  })
+  await until(() => run.electron.evaluate(() => (globalThis as { asked?: boolean }).asked === true), 'the question')
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGKILL')
+  await until(async () => (await enginePids(run.electron)).length === 0, 'the engine gone')
+  await run.electron.evaluate(() => (globalThis as { keep?: () => void }).keep!())
+  const view = () => run.electron.windows().find((w) => w.url().endsWith('crash.html') && !w.isClosed())
+  await until(() => view() !== undefined, 'the card')
+  await until(async () => (await view()!.locator('#title').innerText()) === 'PetalBook stopped unexpectedly', 'what it says')
+  await run.electron
+    .evaluate(({ dialog, app }) => {
+      dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never
+      app.quit()
+    })
+    .catch(() => {})
+  await run.exited
 })
 
 test('the system shuts down while the question is open: nobody has to answer', async (t) => {
