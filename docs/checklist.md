@@ -12,7 +12,7 @@ system's version at the top of its column, and "ok" or what happened.
 | The start screen: the window appears at once where it was last closed, with the icon and name; after about a second the bar and line, and the mark does not move; the interface fades in with no white gap and the window does not move | | | |
 | A start that fails (rename `petalbook-engine`): the same window says that PetalBook cannot start; Copy Report, Restart and Quit work; switch to another app and back, then Tab: the buttons have the keyboard | | | |
 | The start screen and the stopped view, light and dark, in the app's theme (also set unlike the system's) | | | |
-| With reduced motion: the bar stands still and the interface comes without a fade | | | |
+| With reduced motion: no bar, only the line, and the interface comes without a fade | | | |
 | With a screen reader: the line of a slow start and the failure are spoken | | | |
 | Quit from the menu; no `petalbook-engine` process is left | | ok, about 0.9 s | |
 | Close the last window; the same | | ok (Alt+F4 just after typing), about 2 s | |
@@ -81,7 +81,12 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
 | A second window: its own row, colors and controls | | | |
 | A text file opened in its own window has the system's frame: its name is shown and it can be moved | | | |
-| The stopped view has the system's frame; on macOS it is a sheet. The start screen keeps the window's controls, and the window can be dragged by its top | | | |
+| The start screen keeps the window's controls, and the window can be dragged by its top | | | |
+| Kill `petalbook-engine`: a card in the middle of the window over the dimmed page, with the system's title bar and with the page's own title row; the window is moved by its top and its controls work | | | |
+| The same with two windows: a card in each; Restart in one serves both | | | |
+| The same in full screen, and while the window is made small: the card stays in the middle | | | |
+| With reduced motion the card comes and goes without a fade | | | |
+| With a screen reader the card is spoken as an alert dialog | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |
 
 ## Measured so far

@@ -1,35 +1,36 @@
+import { element, fill, type PanelWords, wire } from './panel.ts'
+
 declare const petalbookCrash: {
-  info(): Promise<Record<'lang' | 'title' | 'body' | 'restart' | 'restarting' | 'copy' | 'copied' | 'quit', string>>
+  info(): Promise<PanelWords & { lang: string; strip: number; busy: boolean; restarting: string }>
   restart(): Promise<void>
   copy(): Promise<void>
   quit(): Promise<void>
-  height(px: number): Promise<void>
+  gone(): Promise<void>
+  onChanged(handler: () => void): void
+  onLeave(handler: () => void): void
 }
 
-const element = (id: string) => document.getElementById(id) as HTMLButtonElement
+const card = document.querySelector('main')!
+let said: PanelWords
 
-void petalbookCrash.info().then((s) => {
+async function show(): Promise<void> {
+  const s = await petalbookCrash.info()
+  said = s
   document.documentElement.lang = s.lang
-  for (const id of ['title', 'body', 'restart', 'copy', 'quit'] as const) element(id).textContent = s[id]
-  element('restart').addEventListener('click', () => {
-    element('restart').disabled = true
-    element('restart').textContent = s.restarting
-    void petalbookCrash.restart()
-  })
-  element('copy').addEventListener('click', () => {
-    // The shorter answer must not move the other buttons under the pointer.
-    element('copy').style.minWidth = `${element('copy').getBoundingClientRect().width}px`
-    void petalbookCrash.copy().then(() => (element('copy').textContent = s.copied))
-  })
-  element('quit').addEventListener('click', () => void petalbookCrash.quit())
-  const main = document.querySelector('main')!
-  main.hidden = false
-  // The window is as high as its text. Told at once, as a window not shown yet
-  // may draw no frame.
-  void petalbookCrash.height(main.offsetHeight)
-  new ResizeObserver(() => void petalbookCrash.height(main.offsetHeight)).observe(main)
+  element('drag').style.height = `${s.strip}px`
+  fill(s)
+  element('restart').disabled = s.busy
+  if (s.busy) element('restart').textContent = s.restarting
+  card.hidden = false
   // So that neither space nor Enter presses a button.
-  element('title').focus()
-})
+  if (!s.busy) element('title').focus()
+}
 
-export {}
+wire(petalbookCrash, () => said)
+petalbookCrash.onChanged(() => void show())
+petalbookCrash.onLeave(() => {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return void petalbookCrash.gone()
+  card.addEventListener('animationend', () => void petalbookCrash.gone(), { once: true })
+  document.body.classList.add('leave')
+})
+void show()

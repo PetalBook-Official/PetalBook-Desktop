@@ -85,7 +85,7 @@ test('the find bar is below the title row and stays in the window', () => {
   assert.equal(findPlace(300, 55).x, 0)
 })
 
-test('the crash and starting views keep the system frame', () => {
+test('the crash view makes no window of its own', () => {
   const source = readFileSync(new URL('../src/main/crashView.ts', import.meta.url), 'utf8')
-  assert.equal(/titleBar|frame:/.test(source), false)
+  assert.equal(/new BrowserWindow|titleBar|frame:/.test(source), false)
 })

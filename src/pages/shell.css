@@ -1,4 +1,4 @@
-/* The look of what the shell itself says: the start screen and the view of a
+/* The look of what the shell itself says: the start screen and the card of a
    stop. */
 :root {
   color-scheme: light dark;
@@ -19,6 +19,13 @@ body {
   align-items: center;
   padding: 24px;
   text-align: center;
+}
+/* Takes the place of the title row, by which the window is moved. */
+#drag {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 0;
+  -webkit-app-region: drag;
 }
 h1 {
   margin: 20px 0 8px;

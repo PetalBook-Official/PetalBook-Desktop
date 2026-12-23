@@ -533,8 +533,8 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
   const stoppedOn = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
-      const view = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))
-      return view?.getParentWindow()?.webContents.getURL() ?? null
+      const card = (w: Electron.BrowserWindow) => w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents.getURL().endsWith('crash.html'))
+      return BrowserWindow.getAllWindows().find(card)?.webContents.getURL() ?? null
     })
   await until(async () => (await stoppedOn()) !== null, 'the stopped view')
   assert.ok(isLocal((await stoppedOn())!))

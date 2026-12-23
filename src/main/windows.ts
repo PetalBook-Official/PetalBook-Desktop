@@ -183,8 +183,8 @@ export class Windows {
   // The name of the file a window shows, or null when it shows a page.
   file(window: BrowserWindow | undefined): string | null {
     if (!window || window.isDestroyed()) return null
-    // The stopped view closes while the window under it is on its way out: not
-    // destroyed yet, but its contents gone or destroyed.
+    // A window on its way out: not destroyed yet, but its contents gone or
+    // destroyed.
     const contents = window.webContents as WebContents | null
     const place = this.places.get(window)
     return contents && !contents.isDestroyed() && place ? fileName(contents.getURL(), place.origin()) : null

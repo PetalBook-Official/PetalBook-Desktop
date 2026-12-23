@@ -430,3 +430,327 @@ test('the start screen stays until a slow computer has painted the page', async 
   await placePage(electron)
   await electron.close()
 })
+
+// The cards of a stop, one for each window that has one.
+const cards = (electron: ElectronApplication) => electron.windows().filter((w) => w.url().endsWith('crash.html') && !w.isClosed())
+
+async function stopEngine(run: Pick<Run, 'electron'>): Promise<void> {
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGKILL')
+}
+
+const stoppedTitle = 'PetalBook stopped unexpectedly'
+
+const titles = (electron: ElectronApplication) => Promise.all(cards(electron).map((view) => view.locator('#title').innerText().catch(() => '')))
+
+async function stopped(run: Pick<Run, 'electron'>, windows = 1): Promise<void> {
+  await stopEngine(run)
+  await until(async () => (await titles(run.electron)).filter((title) => title === stoppedTitle).length === windows, `the card in ${windows}`)
+}
+
+// The way in after a start waits until letIn is called. answered: then it says
+// yes without asking, as to an engine that is still there.
+const holdTheWayIn = (electron: ElectronApplication, answered = false) =>
+  electron.evaluate(({ session }, answered) => {
+    const pages = session.fromPartition('persist:local')
+    const fetch = pages.fetch.bind(pages)
+    const held = globalThis as { asked?: boolean; letIn?: () => void }
+    const wait = new Promise<void>((resolve) => (held.letIn = resolve))
+    pages.fetch = async (...given) => {
+      held.asked = true
+      await wait
+      return answered ? new Response('') : fetch(...given)
+    }
+  }, answered)
+const askedIn = (electron: ElectronApplication) => electron.evaluate(() => (globalThis as { asked?: boolean }).asked === true)
+const letIn = (electron: ElectronApplication) => electron.evaluate(() => (globalThis as { letIn?: () => void }).letIn!())
+
+test('an engine that stops: a card in the middle of the window, not a window of its own', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  const windows = await allWindows(run.electron)
+  await stopped(run)
+  assert.equal((await allWindows(run.electron)).length, windows.length)
+  const [view] = cards(run.electron)
+  // Over all of the window, with the card in its middle.
+  const centred = async () => {
+    const { content, over } = await run.electron.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      const [width = 0, height = 0] = window.getContentSize()
+      return { content: { x: 0, y: 0, width, height }, over: window.contentView.children.at(-1)!.getBounds() }
+    })
+    const card = await view!.evaluate(() => {
+      const { x, y, width, height } = document.querySelector('main')!.getBoundingClientRect()
+      return { x: x + width / 2, y: y + height / 2 }
+    })
+    return JSON.stringify(over) === JSON.stringify(content) && Math.abs(card.x - content.width / 2) <= 1 && Math.abs(card.y - content.height / 2) <= 1
+  }
+  await until(centred, 'the card in the middle')
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 560))
+  await until(() => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getSize()[0] === 720), 'resized')
+  await until(centred, 'the card in the middle after a resize')
+  assert.deepEqual(
+    await view!.evaluate(() => {
+      const card = document.querySelector('main')!
+      return [card.getAttribute('role'), card.getAttribute('aria-modal'), getComputedStyle(card).borderTopLeftRadius]
+    }),
+    ['alertdialog', 'true', '14px'],
+  )
+  await quit(run)
+})
+
+test('the dim fades with the card, and the page beneath is blurred only meanwhile', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  // A page that will not be loaded again keeps its document.
+  await run.page.evaluate(() => {
+    ;(window as unknown as { marker?: number }).marker = 1
+    window.addEventListener('beforeunload', (e) => e.preventDefault())
+  })
+  await run.page.locator('h1').first().click({ force: true })
+  const blur = () => run.page.evaluate(() => getComputedStyle(document.documentElement, '::after').backdropFilter)
+  await stopped(run)
+  await until(async () => (await blur()) === 'blur(4px)', 'the page blurred')
+  const [view] = cards(run.electron)
+  await view!.emulateMedia({ reducedMotion: 'no-preference' })
+  await view!.waitForTimeout(500)
+  const fading = await view!.evaluate(() => {
+    document.body.classList.add('leave')
+    const [dim] = document.body.getAnimations()
+    const running = dim?.playState === 'running'
+    dim?.pause()
+    if (dim) dim.currentTime = 50
+    const ground = getComputedStyle(document.body).backgroundColor
+    document.body.classList.remove('leave')
+    return { running, ground }
+  })
+  assert.ok(fading.running, 'the dim vanished at once')
+  assert.notEqual(fading.ground, 'rgba(0, 0, 0, 0)')
+  await cards(run.electron)[0]!.locator('#restart').click()
+  await until(() => cards(run.electron).length === 0, 'the card gone')
+  await until(async () => (await blur()) === 'none', 'the blur gone')
+  assert.equal(await run.page.evaluate(() => (window as unknown as { marker?: number }).marker), 1)
+  // Also asked to quit, it keeps the page: answered so that the run ends.
+  await run.electron.evaluate(({ dialog }) => {
+    dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as never
+  })
+  await quit(run)
+})
+
+test('the card’s own process dies again and again: the card comes back, and Reload leaves the page', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  const address = run.page.url()
+  await stopped(run)
+  // Asked in the app, by the number of its contents: Playwright takes a page
+  // that once crashed to be lost.
+  const card = (not: number[]) =>
+    run.electron.evaluate(async ({ webContents }, not) => {
+      const found = webContents.getAllWebContents().find((c) => c.getURL().endsWith('crash.html') && !not.includes(c.id) && !c.isCrashed())
+      const title = await found?.executeJavaScript(`document.querySelector('main:not([hidden]) h1')?.textContent`)
+      return title ? found!.id : 0
+    }, not)
+  const dead: number[] = []
+  for (let i = 0; i < 3; i++) {
+    let id = 0
+    await until(async () => (id = await card(dead)) > 0, `card ${i + 1}`)
+    if (i === 2) break
+    dead.push(id)
+    await run.electron.evaluate(({ webContents, Menu, BrowserWindow }, { id, reload }) => {
+      const contents = webContents.fromId(id)!
+      return new Promise<void>((resolve) => {
+        contents.once('render-process-gone', () => {
+          // At once, before the card is back.
+          setImmediate(() => {
+            if (reload) {
+              const item = Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).find((i) => i.label === 'Reload')!
+              const window = BrowserWindow.getAllWindows()[0]!
+              item.click(undefined, window, window.webContents)
+            }
+            resolve()
+          })
+        })
+        contents.forcefullyCrashRenderer()
+      })
+    }, { id, reload: i === 1 })
+  }
+  await run.page.waitForTimeout(1_000)
+  assert.equal(run.page.url(), address)
+  await run.electron.evaluate(({ webContents }, id) => webContents.fromId(id)!.executeJavaScript(`document.getElementById('restart').click()`), await card(dead))
+  await until(async () => (await run.page.evaluate(async () => (await fetch('/api/spaces')).status).catch(() => 0)) === 200, 'the page answers')
+  await quit(run)
+})
+
+test('two windows: a card in each, and Restart in one serves both', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate(() => void window.open('/', '_blank', 'noopener'))
+  const other = await opened
+  await other.waitForSelector('h1')
+  await stopped(run, 2)
+  await holdTheWayIn(run.electron)
+  await cards(run.electron)[0]!.locator('#restart').click()
+  await until(async () => {
+    const labels = await Promise.all(cards(run.electron).map((view) => view.locator('#restart').innerText()))
+    return labels.join() === 'Restarting,Restarting'
+  }, 'both say that it restarts')
+  await until(() => askedIn(run.electron), 'the way in asked for')
+  await letIn(run.electron)
+  await until(() => cards(run.electron).length === 0, 'both cards gone')
+  for (const page of [run.page, other]) await until(async () => (await page.evaluate(async () => (await fetch('/api/spaces')).status).catch(() => 0)) === 200, 'the page answers')
+  await quit(run)
+})
+
+test('with the card shown, the menu does nothing to the page beneath', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  const address = await newPage(run.page, 'Beneath')
+  await run.page.evaluate(() => ((window as unknown as { marker?: number }).marker = 1))
+  await stopped(run)
+  const before = run.electron.windows().length
+  for (const label of ['Reload', 'Find in Page…', 'Downloads', 'Zoom In', 'Home', 'Back']) {
+    await run.electron.evaluate(({ Menu, BrowserWindow }, label) => {
+      const item = Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).find((i) => i.label === label)!
+      const window = BrowserWindow.getAllWindows()[0]!
+      item.click(undefined, window, window.webContents)
+    }, label)
+  }
+  await run.page.waitForTimeout(1_000)
+  assert.equal(run.page.url(), address)
+  assert.equal(await run.page.evaluate(() => (window as unknown as { marker?: number }).marker), 1)
+  assert.equal(await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getZoomFactor()), 1)
+  assert.equal(run.electron.windows().length, before)
+  await quit(run)
+})
+
+test('the card has the keyboard only with its window; Tab stays in it and Escape does nothing', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await run.electron.evaluate(({ app, BrowserWindow }) => {
+    const seen = globalThis as { focused?: number }
+    seen.focused = 0
+    BrowserWindow.getAllWindows()[0]!.isFocused = () => false
+    app.on('web-contents-created', (_event, contents) => {
+      const focus = contents.focus.bind(contents)
+      contents.focus = () => {
+        seen.focused!++
+        focus()
+      }
+    })
+  })
+  const focused = () => run.electron.evaluate(() => (globalThis as { focused?: number }).focused!)
+  await stopped(run)
+  await run.page.waitForTimeout(500)
+  assert.equal(await focused(), 0, 'it took the keyboard from another program')
+  await run.electron.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]!
+    window.isFocused = () => true
+    window.emit('focus')
+  })
+  await until(async () => (await focused()) > 0, 'the keyboard with the window', 2_000)
+
+  const [view] = cards(run.electron)
+  const active = () => view!.evaluate(() => document.activeElement?.id)
+  assert.equal(await active(), 'title')
+  // As a keyboard's keys come.
+  const press = (keyCode: string) =>
+    run.electron.evaluate(({ webContents }, keyCode) => {
+      const card = webContents.getAllWebContents().find((c) => c.getURL().endsWith('crash.html'))!
+      card.sendInputEvent({ type: 'keyDown', keyCode })
+      card.sendInputEvent({ type: 'keyUp', keyCode })
+    }, keyCode)
+  for (const id of ['quit', 'copy', 'restart', 'quit']) {
+    await press('Tab')
+    await until(async () => (await active()) === id, `Tab to ${id}`, 2_000)
+  }
+  await press('Escape')
+  await view!.waitForTimeout(500)
+  assert.deepEqual(await titles(run.electron), [stoppedTitle])
+  assert.equal((await enginePids(run.electron)).length, 0)
+  await quit(run)
+})
+
+test('the engine stops again while Restart is under way: the card stays, and Restart works', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await stopped(run)
+  await holdTheWayIn(run.electron, true)
+  await cards(run.electron)[0]!.locator('#restart').click()
+  await until(() => askedIn(run.electron), 'the way in asked for')
+  await stopEngine(run)
+  const label = () => cards(run.electron)[0]!.locator('#restart').innerText()
+  await until(async () => (await label()) === 'Restart', 'told of the second stop')
+  await letIn(run.electron)
+  await run.page.waitForTimeout(1_500)
+  assert.deepEqual(await titles(run.electron), [stoppedTitle])
+  assert.equal(await label(), 'Restart')
+  await cards(run.electron)[0]!.locator('#restart').click()
+  await until(() => cards(run.electron).length === 0, 'the card gone')
+  await quit(run)
+})
+
+test('the process of the page beneath the card dies: no question, and Restart brings the page', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await run.electron.evaluate(({ dialog }) => {
+    dialog.showMessageBox = (async () => {
+      ;(globalThis as { boxes?: number }).boxes = 1
+      return { response: 0, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  })
+  await stopped(run)
+  await run.electron.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise<void>((resolve) => {
+        const contents = BrowserWindow.getAllWindows()[0]!.webContents
+        contents.once('render-process-gone', () => resolve())
+        contents.forcefullyCrashRenderer()
+      }),
+  )
+  await cards(run.electron)[0]!.locator('#restart').click()
+  await until(() => cards(run.electron).length === 0, 'the card gone')
+  await until(
+    () =>
+      run.electron.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]!.webContents
+        return !contents.isCrashed() && !contents.isLoading() && contents.executeJavaScript(`document.querySelector('h1') !== null`)
+      }),
+    'the page back',
+  )
+  assert.equal(await run.electron.evaluate(() => (globalThis as { boxes?: number }).boxes ?? 0), 0)
+  await quit(run)
+})
+
+test('with reduced motion the card comes and goes without a fade', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await stopped(run)
+  const [view] = cards(run.electron)
+  const animation = () => view!.evaluate(() => getComputedStyle(document.querySelector('main')!).animationName)
+  await view!.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.notEqual(await animation(), 'none')
+  await view!.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await animation(), 'none')
+  await view!.locator('#restart').click()
+  await until(() => cards(run.electron).length === 0, 'the card gone')
+  await quit(run)
+})

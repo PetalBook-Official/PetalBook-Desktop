@@ -57,18 +57,12 @@ main.leave {
     translate: 250%;
   }
 }
-#drag {
-  position: fixed;
-  inset: 0 0 auto;
-  height: 0;
-  -webkit-app-region: drag;
-}
 @media (prefers-reduced-motion: reduce) {
   main {
     transition: none;
   }
-  .bar i {
-    animation: none;
-    translate: 75%;
+  /* Standing still it would look like progress that is stuck; the line says enough. */
+  .bar {
+    display: none;
   }
 }

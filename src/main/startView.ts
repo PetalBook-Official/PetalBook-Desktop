@@ -2,11 +2,11 @@
 // not there yet. The page loads beneath it, and it goes when the page has drawn.
 // When that cannot be, it says so in the same window, with Restart, Copy Report
 // and Quit. Its preload and channel are out of the web content's reach.
-import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
-import { join } from 'node:path'
+import { BrowserWindow, ipcMain } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
+import { Layer } from './layer.ts'
 import type { Lang, Strings } from './strings.ts'
-import { filledIn, webPreferences } from './windows.ts'
+import { filledIn } from './windows.ts'
 
 export interface StartHost {
   lang: Lang
@@ -23,13 +23,11 @@ export interface StartHost {
 interface Cover {
   window: BrowserWindow
   // None once its own process has died.
-  view: WebContentsView | undefined
+  layer: Layer | undefined
   mode: 'starting' | 'failed'
   // Asked for with Restart: what says that it is starting is there at once.
   again: boolean
   shown: boolean
-  // The page has faded out.
-  gone?: () => void
   // The page beneath is drawn, and the cover fades.
   lifting: boolean
   // The process of the page beneath died once while it was waited for.
@@ -40,15 +38,11 @@ interface Cover {
   // Settles when the start under way is over for this window.
   ended: Promise<void>
   end(): void
-  place(): void
-  focus(): void
 }
 
-// How long the page beneath may take to draw after it has loaded, and the
-// start screen to fade.
+// How long the page beneath may take to draw after it has loaded.
 const drawLimit = 5_000
 const frameLimit = 100
-const fadeLimit = 500
 
 // Settles when the page has drawn its heading. It is asked from here, as the
 // timers of a page that nobody can see are slowed down, and such a page draws no
@@ -81,7 +75,7 @@ export class StartView {
     this.host = host
     ipcMain.handle('petalbook:start', (event, action: unknown) => {
       const cover = this.cover
-      if (!cover || event.sender !== cover.view?.webContents || event.senderFrame !== event.sender.mainFrame) return null
+      if (!cover || event.sender !== cover.layer?.contents || event.senderFrame !== event.sender.mainFrame) return null
       const s = this.host.strings
       if (action === 'info')
         return {
@@ -101,7 +95,7 @@ export class StartView {
       else if (action === 'copy') this.host.copyDiagnostics()
       else if (action === 'quit' && this.host.alone()) this.host.quit()
       else if (action === 'quit') cover.window.close()
-      else if (action === 'gone') cover.gone?.()
+      else if (action === 'gone') cover.layer?.left()
       return null
     })
   }
@@ -109,18 +103,9 @@ export class StartView {
   // Covers a window that is not shown yet, and shows it.
   open(window: BrowserWindow, mode: Cover['mode'] = 'starting'): void {
     this.drop()
-    const place = () => {
-      const [width = 0, height = 0] = window.getContentSize()
-      this.cover?.view?.setBounds({ x: 0, y: 0, width, height })
-    }
     const blank = window.webContents.getURL() ? Promise.resolve() : window.loadURL('about:blank').catch(() => {})
-    // Windows and Linux give the keyboard to the page beneath whenever the
-    // window gets it; after that, it is handed back.
-    const focus = () => setImmediate(() => this.cover === cover && cover.view?.webContents.focus())
-    const cover: Cover = { window, view: undefined, mode, again: false, shown: false, lifting: false, lost: false, blank, ...ending(), place, focus }
+    const cover: Cover = { window, layer: undefined, mode, again: false, shown: false, lifting: false, lost: false, blank, ...ending() }
     this.cover = cover
-    window.on('resize', place)
-    window.on('focus', focus)
     window.once('closed', () => {
       if (this.cover === cover) this.drop()
     })
@@ -171,7 +156,7 @@ export class StartView {
     if (!cover || cover.mode === 'failed') return
     cover.mode = 'failed'
     cover.end()
-    if (cover.view) this.load(cover)
+    if (cover.layer) this.load(cover)
     else this.make(cover)
   }
 
@@ -198,22 +183,16 @@ export class StartView {
     if (!cover || (window && cover.window !== window)) return
     this.cover = undefined
     cover.end()
-    const view = cover.view
-    cover.view = undefined
-    if (!cover.window.isDestroyed()) {
-      this.show(cover)
-      cover.window.off('resize', cover.place)
-      cover.window.off('focus', cover.focus)
-      if (view) cover.window.contentView.removeChildView(view)
-      if (cover.window.isFocused()) cover.window.webContents.focus()
-    }
-    view?.webContents.close()
+    const layer = cover.layer
+    cover.layer = undefined
+    this.show(cover)
+    layer?.remove()
   }
 
   // For the smoke test: shows the failure and returns the label of Restart.
   async check(window: BrowserWindow): Promise<string> {
     this.open(window, 'failed')
-    const label = await filledIn(this.cover!.view!.webContents, "document.getElementById('restart')?.textContent")
+    const label = await filledIn(this.cover!.layer!.contents, "document.getElementById('restart')?.textContent")
     this.drop()
     return label
   }
@@ -227,36 +206,25 @@ export class StartView {
   }
 
   private make(cover: Cover): void {
-    const view = new WebContentsView({ webPreferences: webPreferences('start.cjs') })
-    cover.view = view
-    // The page paints its own ground, and fades to what is beneath.
-    view.setBackgroundColor('#00000000')
-    // Zoom is kept for all the shell's own files together.
-    view.webContents.on('dom-ready', () => view.webContents.setZoomFactor(1))
-    view.webContents.on('render-process-gone', (_event, { reason }) => {
-      if (reason === 'clean-exit' || cover.view !== view) return
-      cover.view = undefined
+    const layer: Layer = new Layer(cover.window, 'start', {}, () => {
+      if (cover.layer !== layer) return
+      cover.layer = undefined
       this.show(cover)
-      cover.window.contentView.removeChildView(view)
-      view.webContents.close()
+      layer.remove()
     })
-    cover.window.contentView.addChildView(view)
-    cover.place()
+    cover.layer = layer
     this.load(cover)
   }
 
   private load(cover: Cover): void {
-    const contents = cover.view!.webContents
+    const layer = cover.layer!
     // Shown also when the page does not load: the window has its ground.
-    void contents
-      .loadFile(join(__dirname, 'pages', 'start.html'))
-      .catch(() => {})
-      .then(() => {
-        if (this.cover !== cover || cover.view?.webContents !== contents) return
-        const first = !cover.shown
-        this.show(cover)
-        if (first || (cover.mode === 'failed' && cover.window.isFocused())) contents.focus()
-      })
+    void layer.load().then(() => {
+      if (this.cover !== cover || cover.layer !== layer) return
+      const first = !cover.shown
+      this.show(cover)
+      if (first || (cover.mode === 'failed' && cover.window.isFocused())) layer.contents.focus()
+    })
   }
 
   // Once: it may have been minimised since.
@@ -268,11 +236,7 @@ export class StartView {
 
   private async lift(cover: Cover): Promise<void> {
     cover.lifting = true
-    if (cover.view) {
-      const gone = new Promise<void>((resolve) => (cover.gone = resolve))
-      cover.view.webContents.send('petalbook:start-leave')
-      await Promise.race([gone, delay(fadeLimit, undefined, { ref: false })])
-    }
+    await cover.layer?.leave()
     // It may have failed while it faded.
     if (this.cover !== cover || cover.mode !== 'starting') return
     this.drop()

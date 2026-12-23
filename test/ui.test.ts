@@ -66,6 +66,19 @@ test('every item has a label in the language; developer tools only when not pack
   assert.ok(flat(menuTemplate('linux', strings.en, actions, true)).some((i) => i.role === 'toggleDevTools'))
 })
 
+// Not the role, which reloads the page also beneath what covers it.
+test('Reload is the app’s own, with the key it has everywhere', () => {
+  let reloads = 0
+  const own = { reload: () => void reloads++ } as unknown as MenuActions
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const item = flat(menuTemplate(platform, strings.en, own, false)).find((i) => i.label === strings.en.reload)!
+    assert.equal(item.role, undefined)
+    assert.equal(item.accelerator, 'CmdOrCtrl+R')
+    ;(item.click as () => void)()
+  }
+  assert.equal(reloads, 3)
+})
+
 function fakeWindow(closesAfter: number) {
   let tries = 0
   let destroyed = false

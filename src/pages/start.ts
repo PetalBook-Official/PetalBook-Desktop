@@ -1,6 +1,10 @@
+import { element, fill, type PanelWords, wire } from './panel.ts'
+
 declare const petalbookStart: {
   info(): Promise<
-    Record<'lang' | 'line' | 'title' | 'body' | 'restart' | 'copy' | 'copied' | 'quit', string> & {
+    PanelWords & {
+      lang: string
+      line: string
       mode: 'starting' | 'failed'
       again: boolean
       strip: number
@@ -12,8 +16,6 @@ declare const petalbookStart: {
   gone(): Promise<void>
   onLeave(handler: () => void): void
 }
-
-const element = (id: string) => document.getElementById(id) as HTMLButtonElement
 
 // A start quicker than this shows the mark alone, so that nothing flickers.
 const slowAfter = 1_000
@@ -43,21 +45,10 @@ void petalbookStart.info().then((s) => {
     )
     return
   }
-  for (const id of ['title', 'body', 'restart', 'copy', 'quit'] as const) element(id).textContent = s[id]
-  element('restart').addEventListener('click', () => {
-    element('restart').disabled = true
-    void petalbookStart.restart()
-  })
-  element('copy').addEventListener('click', () => {
-    // The shorter answer must not move the other buttons under the pointer.
-    element('copy').style.minWidth = `${element('copy').getBoundingClientRect().width}px`
-    void petalbookStart.copy().then(() => (element('copy').textContent = s.copied))
-  })
-  element('quit').addEventListener('click', () => void petalbookStart.quit())
+  fill(s)
+  wire(petalbookStart, () => s)
   element('mark').hidden = true
   element('failed').hidden = false
   // So that neither space nor Enter presses a button.
   element('title').focus()
 })
-
-export {}

@@ -8,8 +8,9 @@
     <link rel="stylesheet" href="crash.css" />
   </head>
   <body>
-    <!-- Hidden until it is filled: its height is the window's. -->
-    <main class="panel" hidden>
+    <!-- Takes the place of the title row, by which the window is moved. -->
+    <div id="drag"></div>
+    <main class="panel" role="alertdialog" aria-modal="true" aria-labelledby="title" aria-describedby="body" hidden>
       <img src="icon.svg" alt="" width="64" height="64" />
       <h1 id="title" tabindex="-1"></h1>
       <p id="body"></p>

@@ -7,6 +7,7 @@ import type { Strings } from './strings.ts'
 export interface MenuActions {
   saveFile(): void
   find(): void
+  reload(): void
   downloads(): void
   // Zoom level steps of the window's page; 0 puts it back.
   zoom(step: number): void
@@ -69,7 +70,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   const view: MenuItemConstructorOptions = {
     label: s.view,
     submenu: [
-      { role: 'reload', label: s.reload },
+      // Not the role: it reloads the page also beneath what covers it.
+      { label: s.reload, accelerator: 'CmdOrCtrl+R', click: () => actions.reload() },
       line,
       // Not the roles: they zoom whatever has the keyboard, the list of
       // downloads or the find bar among them.

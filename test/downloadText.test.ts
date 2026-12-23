@@ -141,7 +141,7 @@ test('an app folder that cannot be used, and a resume with the engine stopped, h
   assert.equal(rowOf(entry({ state: 'failed', failure: 'folder' }), en, 'darwin').line, 'PetalBook cannot use its downloads folder')
   assert.equal(rowOf(entry({ state: 'failed', failure: 'folder' }), zh, 'darwin').line, 'PetalBook 无法使用自己的下载文件夹')
   const note = (more: Partial<Entry>, s = en) => rowOf(entry(more), s, 'darwin').note
-  assert.equal(note({ state: 'disconnected', engineStopped: 'disconnected' }), 'The local engine stopped. Restart it to continue')
-  assert.equal(note({ state: 'paused', engineStopped: 'paused' }, zh), '本地引擎已停止，重新启动后才能继续')
+  assert.equal(note({ state: 'disconnected', engineStopped: 'disconnected' }), 'PetalBook stopped on this device. Restart it to continue')
+  assert.equal(note({ state: 'paused', engineStopped: 'paused' }, zh), '此设备上的 PetalBook 已停止，重新启动后才能继续')
   assert.equal(note({ state: 'running', engineStopped: 'paused' }), undefined)
 })
