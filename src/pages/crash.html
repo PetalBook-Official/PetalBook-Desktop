@@ -2,15 +2,18 @@
 <html>
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'" />
     <title>PetalBook</title>
+    <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="crash.css" />
   </head>
   <body>
-    <main>
-      <h1 id="title" tabindex="-1" autofocus></h1>
+    <!-- Hidden until it is filled: its height is the window's. -->
+    <main class="panel" hidden>
+      <img src="icon.svg" alt="" width="64" height="64" />
+      <h1 id="title" tabindex="-1"></h1>
       <p id="body"></p>
-      <div>
+      <div class="actions">
         <button id="quit" type="button"></button>
         <button id="copy" type="button"></button>
         <button id="restart" type="button" class="primary"></button>

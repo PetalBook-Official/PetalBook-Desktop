@@ -21,6 +21,8 @@ export interface Settings {
   // Ports given up, so that the page storage under them can be found.
   previousPorts?: number[]
   window?: SavedWindow
+  // The app's theme as its pages last told it, for what the shell shows first.
+  theme?: 'light' | 'dark' | 'system'
 }
 
 export const portRange = { from: 20_000, to: 30_000 }
@@ -78,6 +80,8 @@ export function loadSettings(file: string): Settings | null {
   if (Array.isArray(previous)) settings.previousPorts = previous.filter(isPort).slice(-10)
   const window = readWindow(value['window'])
   if (window) settings.window = window
+  const theme = value['theme']
+  if (theme === 'light' || theme === 'dark' || theme === 'system') settings.theme = theme
   return settings
 }
 

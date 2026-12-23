@@ -24,6 +24,12 @@ test('both tables have the same keys and no empty string', () => {
   for (const table of Object.values(strings)) for (const [key, value] of Object.entries(table)) assert.notEqual(value, '', key)
 })
 
+// What a person reads when the app starts or stops.
+test('the start screen and the view of a stop speak of no engine and trail no dots', () => {
+  const keys = ['startingLine', 'errorTitle', 'crashTitle', 'crashBody', 'restart', 'restarting', 'copyReport', 'copied', 'quitButton', 'findClose'] as const
+  for (const table of Object.values(strings)) for (const key of keys) assert.doesNotMatch(table[key] ?? 'engine', /engine|引擎|…|\.\.\./i, key)
+})
+
 const actions = new Proxy({}, { get: () => () => {} }) as MenuActions
 
 // What Electron gives a role when no accelerator is named.

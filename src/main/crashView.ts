@@ -1,24 +1,27 @@
-// The native view of an engine that is not there: slow to start, or stopped,
-// with Restart, Copy report and Quit. A page of the shell's own, with a preload and channel the web content cannot reach.
+// The native view of an engine that stopped with a page open, or could not be
+// started again for it: a sheet or box over the page, which stays as it is, with
+// Restart, Copy Report and Quit. A page of the shell's own, with a preload and
+// channel the web content cannot reach.
 import { BrowserWindow, ipcMain, nativeTheme } from 'electron'
 import { join } from 'node:path'
 import type { Lang, Strings } from './strings.ts'
 import { filledIn, webPreferences } from './windows.ts'
 
-export type CrashMode = 'starting' | 'startFailed' | 'crashed'
+export type CrashMode = 'startFailed' | 'crashed'
 
 export interface CrashHost {
   lang: Lang
   strings: Strings
   // The window it belongs to, and which waits for it.
   parent(): BrowserWindow | undefined
-  // The app has something else to show: the view is closed by itself, and
-  // closing it does not quit.
-  closable(): boolean
   restart(): Promise<void>
   copyDiagnostics(): void
   quit(): void
 }
+
+// The height is the page's to say, within these.
+const width = 460
+const heights = { least: 100, most: 600 }
 
 export class CrashView {
   private window: BrowserWindow | undefined
@@ -27,35 +30,37 @@ export class CrashView {
 
   constructor(host: CrashHost) {
     this.host = host
-    ipcMain.handle('petalbook:crash', async (event, action: unknown) => {
+    ipcMain.handle('petalbook:crash', async (event, action: unknown, value: unknown) => {
       if (event.sender !== this.window?.webContents || event.senderFrame !== event.sender.mainFrame) return null
       const s = this.host.strings
       if (action === 'info')
         return {
           lang: this.host.lang === 'zh' ? 'zh-CN' : 'en',
-          title: this.mode === 'starting' ? s.startingTitle : this.mode === 'startFailed' ? s.startFailedTitle : s.crashTitle,
-          body: this.mode === 'starting' ? s.startingBody : s.crashBody,
-          // An empty label hides its button.
-          restart: this.mode === 'starting' ? '' : s.restart,
+          title: this.mode === 'startFailed' ? s.errorTitle : s.crashTitle,
+          body: s.crashBody,
+          restart: s.restart,
           restarting: s.restarting,
-          copy: this.mode === 'starting' ? '' : s.copyReport,
+          copy: s.copyReport,
           copied: s.copied,
-          quit: this.host.closable() ? s.findClose : s.quitButton,
+          quit: s.quitButton,
         }
       if (action === 'restart') await this.host.restart()
       else if (action === 'copy') this.host.copyDiagnostics()
-      else if (action === 'quit' && this.host.closable()) this.window?.close()
       else if (action === 'quit') this.host.quit()
+      else if (action === 'height') this.fit(value)
       return null
     })
   }
 
-  show(mode: CrashMode): void {
-    void this.load(mode)
+  private fit(height: unknown): void {
+    const window = this.window
+    if (!window || typeof height !== 'number' || !(height >= heights.least && height <= heights.most)) return
+    window.setContentSize(width, Math.ceil(height))
+    if (!window.isVisible()) window.show()
   }
 
-  focus(): void {
-    this.window?.show()
+  show(mode: CrashMode): void {
+    void this.load(mode)
   }
 
   // The view itself, for a question when the app has no other window.
@@ -74,8 +79,9 @@ export class CrashView {
     }
     this.destroy()
     const window = new BrowserWindow({
-      width: 460,
-      height: 280,
+      width,
+      height: 300,
+      useContentSize: true,
       ...(parent ? { parent, modal: true } : {}),
       resizable: false,
       minimizable: false,
@@ -90,9 +96,9 @@ export class CrashView {
     this.window = window
     // Zoom is kept for all the shell's own files together.
     window.webContents.on('dom-ready', () => window.webContents.setZoomFactor(1))
-    window.once('ready-to-show', () => window.show())
+    // Shown when the page has said how high it is; this is for one that never does.
+    window.once('ready-to-show', () => setTimeout(() => !window.isDestroyed() && !window.isVisible() && window.show(), 1_000))
     window.on('close', (event) => {
-      if (this.host.closable()) return
       event.preventDefault()
       this.host.quit()
     })

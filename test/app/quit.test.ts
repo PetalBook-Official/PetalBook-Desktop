@@ -68,7 +68,12 @@ test('the engine killed while typing: crash view, Restart, the same page with th
   await run.page.keyboard.type(' Typed with no engine.')
   const view = await crash
   await view.locator('#restart').waitFor()
-  await until(async () => (await view.locator('#title').innerText()) === 'The local engine stopped', 'the title')
+  await until(async () => (await view.locator('#title').innerText()) === 'PetalBook stopped unexpectedly', 'the title')
+  // The sheet or box is as high as its text.
+  await until(async () => {
+    const content = await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))!.getContentSize()[1]!)
+    return Math.abs(content - (await view.evaluate(() => document.querySelector('main')!.getBoundingClientRect().height))) <= 1
+  }, 'the height of its text')
   await run.page.waitForTimeout(3_000)
   const closed = view.waitForEvent('close')
   // The view goes while the click is still being confirmed.

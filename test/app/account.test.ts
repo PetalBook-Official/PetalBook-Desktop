@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
-import { appRoot, args, enginePids, quit, trial, type Run, uncaught, until } from './helpers.ts'
+import { appRoot, args, enginePids, quit, startScreen, trial, type Run, uncaught, until } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -425,10 +425,11 @@ test('what the carrier lets through and what not', async (t) => {
 
   await t.test('this computer’s pages from the File menu, and both places at quit', async () => {
     assert.deepEqual(await enginePids(run.electron), [])
-    const opened = run.electron.waitForEvent('window', { timeout: 60_000 })
     await menu(run, ['Pages on This Computer', '本机页面'])
-    const local = await opened
-    await until(() => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(local.url()), 'this computer’s page', 60_000)
+    // Not the next window event, which may be the start screen's.
+    const find = () => run.electron.windows().find((w) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(w.url()))
+    await until(() => find() !== undefined && startScreen(run.electron) === undefined, 'this computer’s page', 60_000)
+    const local = find()!
     await local.waitForSelector('h1')
     assert.equal((await enginePids(run.electron)).length, 1)
     assert.equal(await local.evaluate(() => (window as any).petalbookShell.place), 'local')
@@ -483,24 +484,25 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   await new Promise((resolve) => holder.stdout.once('data', resolve))
 
   const run = await launch(own.dir, folder, started)
-  // The windows as they stand: the account's, and the engine's view if any.
+  // The windows as they stand: the account's, and this computer's on its start
+  // screen if any.
   const state = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
+      const covered = (w: Electron.BrowserWindow) => w.contentView.children.some((c) => (c as Electron.WebContentsView).webContents?.getURL().endsWith('start.html'))
       const all = BrowserWindow.getAllWindows()
-      const view = all.find((w) => w.webContents.getURL().endsWith('crash.html'))
-      const parent = view?.getParentWindow()?.webContents.getURL()
-      const account = all.find((w) => !/crash\.html$|\/s\//.test(w.webContents.getURL()))
-      return { view: view !== undefined, modal: view?.isModal() ?? false, parent: parent ?? null, account: account?.isEnabled() ?? null }
+      const local = all.find(covered)
+      const account = all.find((w) => !covered(w) && !/\/s\//.test(w.webContents.getURL()))
+      return { view: local !== undefined, modal: local?.isModal() ?? false, account: account?.isEnabled() ?? null }
     })
-  const alone = { view: true, modal: false, parent: null, account: true }
-  const view = () => run.electron.windows().find((w) => w.url().endsWith('crash.html'))
+  const alone = { view: true, modal: false, account: true }
+  const view = () => startScreen(run.electron)
   const title = async () => (await view()?.locator('#title').innerText().catch(() => '')) ?? ''
   const openLocal = () => menu(run, ['Pages on This Computer', '本机页面'])
 
   await openLocal()
-  await until(async () => /^(Starting PetalBook…|正在启动 PetalBook…)$/.test(await title()), 'the starting view')
+  await until(() => view() !== undefined, 'the start screen')
   assert.deepEqual(await state(), alone)
-  await until(async () => /could not start|无法启动/.test(await title()), 'the failure', 60_000)
+  await until(async () => /cannot start|无法启动/.test(await title()), 'the failure', 60_000)
   assert.deepEqual(await state(), alone)
   assert.match(await view()!.locator('#quit').innerText(), /^(Close|关闭)$/)
   await view()!.locator('#quit').click().catch(() => {})
@@ -511,14 +513,14 @@ test('an engine that does not start leaves the account alone', { skip: process.p
 
   // Asked for again; closed by its frame this time.
   await openLocal()
-  await until(async () => /could not start|无法启动/.test(await title()), 'the failure again', 60_000)
-  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))!.close())
+  await until(async () => /cannot start|无法启动/.test(await title()), 'the failure again', 60_000)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.contentView.children.length > 0)!.close())
   await until(async () => !(await state()).view, 'the view closed by its frame')
   assert.equal((await state()).account, true)
 
   // The folder is free again: Restart in the view opens the pages.
   await openLocal()
-  await until(async () => /could not start|无法启动/.test(await title()), 'the failure once more', 60_000)
+  await until(async () => /cannot start|无法启动/.test(await title()), 'the failure once more', 60_000)
   holder.stdin.end()
   await new Promise((resolve) => holder.once('exit', resolve))
   await view()!.locator('#restart').click().catch(() => {})
@@ -529,10 +531,14 @@ test('an engine that does not start leaves the account alone', { skip: process.p
   // An engine that stops is told of on this computer's window only.
   await menu(run, ['Your Account', '你的账号'])
   process.kill((await enginePids(run.electron))[0]!, 'SIGKILL')
-  await until(async () => (await state()).view, 'the stopped view')
-  const stopped = await state()
-  assert.equal(stopped.account, true)
-  assert.ok(stopped.parent && isLocal(stopped.parent), `on ${stopped.parent}`)
+  const stoppedOn = () =>
+    run.electron.evaluate(({ BrowserWindow }) => {
+      const view = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('crash.html'))
+      return view?.getParentWindow()?.webContents.getURL() ?? null
+    })
+  await until(async () => (await stoppedOn()) !== null, 'the stopped view')
+  assert.ok(isLocal((await stoppedOn())!))
+  assert.equal((await state()).account, true)
   await quit(run)
 })
 

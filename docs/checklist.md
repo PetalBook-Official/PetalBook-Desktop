@@ -9,6 +9,11 @@ system's version at the top of its column, and "ok" or what happened.
 |---|---|---|---|
 | Install as the README says; note the exact words of every warning | | The first build: SmartScreen says "Windows protected your PC" / "Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk."; after More info, "Publisher: Unknown publisher" and Run anyway. No UAC or firewall prompt. Nothing is to be seen for 20 to 30 s after Run anyway | |
 | First start shows the home page; menus and pages in the system's language | | ok in English; Chinese not tried | |
+| The start screen: the window appears at once where it was last closed, with the icon and name; after about a second the bar and line, and the mark does not move; the interface fades in with no white gap and the window does not move | | | |
+| A start that fails (rename `petalbook-engine`): the same window says that PetalBook cannot start; Copy Report, Restart and Quit work; switch to another app and back, then Tab: the buttons have the keyboard | | | |
+| The start screen and the stopped view, light and dark, in the app's theme (also set unlike the system's) | | | |
+| With reduced motion: the bar stands still and the interface comes without a fade | | | |
+| With a screen reader: the line of a slow start and the failure are spoken | | | |
 | Quit from the menu; no `petalbook-engine` process is left | | ok, about 0.9 s | |
 | Close the last window; the same | | ok (Alt+F4 just after typing), about 2 s | |
 | Type and quit at once; start again: the text is there | | ok, 3 of 3, about 2 s; an earlier try lost its last two letters, perhaps because the click overtook the keys | |
@@ -76,7 +81,7 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
 | A second window: its own row, colors and controls | | | |
 | A text file opened in its own window has the system's frame: its name is shown and it can be moved | | | |
-| The stopped view and the starting view have the system's frame; on macOS the stopped view is a sheet | | | |
+| The stopped view has the system's frame; on macOS it is a sheet. The start screen keeps the window's controls, and the window can be dragged by its top | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |
 
 ## Measured so far
@@ -105,7 +110,7 @@ Built as the README says, against a test server.
   back. Quitting with both open ends the app and the engine.
 - With the server unreachable, the app starts and quits normally.
 - With a local engine that cannot start (rename `petalbook-engine`), File >
-  Pages on This Computer opens a small window that says so; the account window
-  can be used meanwhile, and closing the small one does not quit the app.
+  Pages on This Computer opens a window that says so; the account window can be
+  used meanwhile, and closing the new one does not quit the app.
 - A file over the server's size limit: the page says that it is too large.
 - An attachment opened from a page is downloaded; a picture in a page is shown.

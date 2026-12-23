@@ -105,10 +105,19 @@ export async function standing(run: Run): Promise<string> {
   return `the main process does not answer\n${sample.stdout.split('\n').slice(0, 120).join('\n')}`
 }
 
-// The window on the place; a slow start shows a view of the shell's own first.
+// The start screen over a window, when there is one. Not firstWindow(), which may
+// be the window beneath it, with no page yet.
+export const startScreen = (electron: ElectronApplication): Page | undefined => electron.windows().find((w) => w.url().endsWith('start.html') && !w.isClosed())
+
+export async function startPage(electron: ElectronApplication): Promise<Page> {
+  await until(() => startScreen(electron) !== undefined, 'the start screen', 60_000)
+  return startScreen(electron)!
+}
+
+// The window on the place, once its start screen has gone.
 export async function placePage(electron: ElectronApplication): Promise<Page> {
   const find = () => electron.windows().find((w) => /^http:.*\/s\//.test(w.url()))
-  await until(() => find() !== undefined, 'the page of the place', 60_000)
+  await until(() => find() !== undefined && startScreen(electron) === undefined, 'the page of the place', 60_000)
   const page = find()!
   await page.waitForSelector('h1')
   return page

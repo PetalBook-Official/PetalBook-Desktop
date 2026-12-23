@@ -29,13 +29,13 @@ export async function bundle({ server, out }: { server: string | null; out: stri
   })
   await build({
     ...common,
-    entryPoints: ['src/preload/app.ts', 'src/preload/crash.ts', 'src/preload/find.ts', 'src/preload/downloads.ts'],
+    entryPoints: ['src/preload/app.ts', 'src/preload/crash.ts', 'src/preload/find.ts', 'src/preload/downloads.ts', 'src/preload/start.ts'],
     outdir: join(out, 'preload'),
     outExtension: { '.js': '.cjs' },
     platform: 'node',
     format: 'cjs',
     target: 'chrome140',
   })
-  await build({ ...common, entryPoints: ['src/pages/crash.ts', 'src/pages/find.ts', 'src/pages/downloads.ts'], outdir: join(out, 'pages'), format: 'iife', target: 'chrome140' })
+  await build({ ...common, entryPoints: ['src/pages/crash.ts', 'src/pages/find.ts', 'src/pages/downloads.ts', 'src/pages/start.ts'], outdir: join(out, 'pages'), format: 'iife', target: 'chrome140' })
   cpSync(join(root, 'src', 'pages'), join(out, 'pages'), { recursive: true, filter: (from) => !from.endsWith('.ts') })
 }
