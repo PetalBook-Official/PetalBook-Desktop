@@ -40,7 +40,7 @@ const http = createServer((request, response) => {
 const name = (version: string) => `PetalBook-${version}-linux-x86_64.AppImage`
 
 const builder = (version: string, args: string[]) =>
-  execFileSync(process.execPath, [join(appRoot, 'node_modules/electron-builder/cli.js'), '--config', 'electron-builder.json', '--publish', 'never', `-c.extraMetadata.version=${version}`, `-c.directories.output=${join(dir, 'out')}`, '--linux', ...args], { cwd: appRoot, stdio: ['ignore', 'ignore', 'inherit'] })
+  execFileSync(process.execPath, [join(appRoot, 'node_modules/electron-builder/cli.js'), '--config', 'electron-builder.json', '--publish', 'never', `-c.extraMetadata.version=${version}`, `-c.directories.output=${join(dir, 'out')}`, '-c.compression=store', '--linux', ...args], { cwd: appRoot, stdio: ['ignore', 'ignore', 'inherit'] })
 
 // The app is put together once; each version is that one with another number, and
 // with what change does to it.
@@ -84,8 +84,9 @@ function pids(): number[] {
     .filter((n) => /^\d+$/.test(n))
     .filter((n) => {
       try {
-        const line = readFileSync(`/proc/${n}/cmdline`, 'utf8').split('\0')
-        return line.includes(`--data-root=${data}`) && line[0]!.endsWith('/petalbook') && !line.some((a) => a.startsWith('--type='))
+        // Chromium may rewrite it with spaces between the arguments.
+        const line = readFileSync(`/proc/${n}/cmdline`, 'utf8').replaceAll('\0', ' ')
+        return line.includes(`--data-root=${data} `) && line.includes('/petalbook ') && !line.includes(' --type=')
       } catch {
         return false
       }
