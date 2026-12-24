@@ -1,6 +1,6 @@
 // The updater against a server on this computer, with keys made here.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -82,8 +82,8 @@ class Fake implements Installer {
   async current() {
     return null
   }
-  async install(_next: Kept, restart: boolean) {
-    this.done.push(`install${restart ? ' and start' : ''}`)
+  async install(_next: Kept, restart: () => boolean) {
+    this.done.push(`install${restart() ? ' and start' : ''}`)
     return this.works
   }
   async back() {
@@ -172,7 +172,7 @@ test('a good version is fetched with its way back, and installed when the app en
   assert.deepEqual(await u.look(), { mode: 'self', step: 'ready', version: '1.0.0', next: '1.1.0', progress: null, checkedAt: 42, problem: null, metered: false, returnedFrom: null })
   const steps = u.states.map((x) => x.step).filter((x, i, all) => x !== all[i - 1])
   assert.deepEqual(steps, ['checking', 'downloading', 'ready'])
-  assert.equal(await u.updates.end(false), true)
+  assert.equal(await u.updates.end(() => false), true)
   assert.deepEqual(u.installer.done, ['prepare 300000', 'install'])
   const { trial } = loadRecord(dir)
   assert.equal(trial?.version, '1.1.0')
@@ -186,7 +186,7 @@ test('nothing new, a lower version and the running one: nothing is fetched', asy
   const u = updater(folderFor(t), s.address)
   assert.equal((await u.look()).step, 'none')
   assert.deepEqual(s.seen.map((x) => x.path), ['updates.json'])
-  assert.equal(await u.updates.end(true), false)
+  assert.equal(await u.updates.end(() => true), false)
   assert.deepEqual(u.installer.done, [])
 })
 
@@ -270,7 +270,7 @@ test('leaving in the middle of a download ends it, and installs nothing', async 
   const u = updater(folderFor(t), s.address)
   await u.updates.check()
   assert.equal(u.updates.state().step, 'downloading')
-  assert.equal(await u.updates.end(true), false)
+  assert.equal(await u.updates.end(() => true), false)
   await u.updates.settled()
   assert.deepEqual(u.installer.done, [])
   assert.deepEqual(u.clock.pending(), [])
@@ -350,7 +350,7 @@ test('two starts that fail bring the version before back, which does not offer i
   const dir = folderFor(t)
   const first = updater(dir, s.address)
   await first.look()
-  await first.updates.end(true)
+  await first.updates.end(() => true)
 
   const start = (running: string) => {
     const record = loadRecord(dir)
@@ -400,7 +400,7 @@ test('a second start that fails while the app runs goes back at once; quitting e
   trial(1)
   const quits = run()
   quits.updates.started()
-  await quits.updates.end(false)
+  await quits.updates.end(() => false)
   assert.equal(loadRecord(dir).trial?.starts, 0)
 
   trial(1)
@@ -445,6 +445,229 @@ test('an installation that does not take place three times is left out', () => {
   assert.deepEqual(record.left, ['1.1.0'])
 })
 
+test('going back ends when the app cannot replace itself', async (t) => {
+  const dir = folderFor(t)
+  const file = join(dir, 'running.exe')
+  writeFileSync(file, old)
+  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, backs: 0, previous: { file, sha512: sha(old) } } })
+  // As src/main/updates/atStart.ts does, each round a start of the app.
+  const start = async () => {
+    const record = loadRecord(dir)
+    const say = begin(record, '1.1.0')
+    saveRecord(dir, record)
+    if (say === 'back') assert.equal(await goBack(dir, record, null), false)
+    return say
+  }
+  const said: string[] = []
+  while (said.at(-1) !== 'go' && said.length < 10) said.push(await start())
+  assert.deepEqual(said, ['back', 'back', 'go'])
+})
+
+test('a version that does not start and has no way back takes the repaired one', async (t) => {
+  const s = await server(t)
+  s.files.set('new.exe', next)
+  s.publish(1, [['1.1.1', [pack('new.exe', next)]]])
+  const previous = { file: '/nowhere/running.exe', sha512: sha(old) }
+  for (const way of [{ backs: 0 }, { backs: 2, previous }]) {
+    const dir = folderFor(t)
+    saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, ...way } })
+    const u = updater(dir, s.address, { running: '1.1.0' })
+    u.updates.failed()
+    assert.deepEqual([(await u.look()).step, u.updates.state().next], ['ready', '1.1.1'])
+    assert.equal(await u.updates.end(() => true), true)
+    assert.equal(loadRecord(dir).trial?.version, '1.1.1')
+  }
+})
+
+test('while a way back is kept the list is not asked for every minute, and soon after it is over', async (t) => {
+  const s = await server(t)
+  s.files.set('new.exe', next)
+  s.publish(1, [['1.1.1', [pack('new.exe', next)]]])
+  const dir = folderFor(t)
+  const file = join(dir, 'running.exe')
+  writeFileSync(file, old)
+  const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0 }
+  saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { ...trial, previous: { file, sha512: sha(old) } } })
+  const u = updater(dir, s.address, { running: '1.1.0' })
+  assert.equal((await u.look()).step, 'none')
+  assert.deepEqual(u.clock.pending(), [periods.usual])
+  u.updates.started()
+  u.clock.advance(periods.sure)
+  assert.deepEqual(u.clock.pending(), [periods.first])
+
+  // Without a way back too, a start that may still turn out good is waited for.
+  const other = folderFor(t)
+  saveRecord(other, { v: 1, serial: 0, left: [], failures: {}, trial })
+  const v = updater(other, s.address, { running: '1.1.0' })
+  v.updates.started()
+  assert.equal((await v.look()).step, 'none')
+  v.clock.advance(periods.sure)
+  assert.equal((await v.look()).step, 'ready')
+})
+
+test('a full disk is not held against a version', async (t) => {
+  const s = await server(t)
+  s.files.set('new.exe', next)
+  s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
+  const full = Object.assign(new Error('no space left on device'), { code: 'ENOSPC', syscall: 'copyfile' })
+  const dir = folderFor(t)
+  const u = updater(dir, s.address)
+  for (const error of [full, full, Object.assign(new Error('input/output error'), { code: 'EIO' })]) {
+    u.installer.failPrepare = error
+    assert.equal((await u.look()).problem, error === full ? 'space' : 'failed')
+  }
+  u.installer.failPrepare = null
+  assert.equal((await u.look()).step, 'ready')
+  assert.deepEqual(loadRecord(dir).left, [])
+
+  // The trial start itself had no room, and could not say so.
+  let room = 1000
+  const other = folderFor(t)
+  const v = updater(other, s.address, { room: async () => room })
+  v.installer.failPrepare = new Error('does not start')
+  for (let i = 0; i < 3; i++) assert.equal((await v.look()).problem, 'space')
+  assert.deepEqual(loadRecord(other).left, [])
+  room = 1e9
+  for (let i = 0; i < 2; i++) assert.equal((await v.look()).problem, 'failed')
+  assert.deepEqual(loadRecord(other).left, ['1.1.0'])
+})
+
+// Answers when it is told to.
+function gate() {
+  let open = () => {}
+  const opened = new Promise<void>((resolve) => (open = resolve))
+  return { open, opened }
+}
+const soon = async (what: () => boolean) => {
+  for (let i = 0; !what(); i++) {
+    assert.ok(i < 500, 'it did not happen')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
+test('a release taken out while it is downloaded is not made ready', async (t) => {
+  const s = await server(t)
+  const g = gate()
+  s.files.set('new.exe', (request, response) => void g.opened.then(() => ranged(next)(request, response)))
+  s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
+  const u = updater(folderFor(t), s.address)
+  await u.updates.check()
+  await soon(() => s.seen.some((x) => x.path === 'new.exe'))
+  s.publish(2, [])
+  await u.updates.check()
+  assert.equal(u.updates.state().step, 'none')
+  g.open()
+  await u.updates.settled()
+  assert.deepEqual([u.updates.state().step, u.updates.state().problem], ['none', null])
+  assert.deepEqual(u.installer.done, [])
+  assert.equal(await u.updates.end(() => false), false)
+})
+
+test('a release taken out while it is tried is not made ready; one that replaces it is', async (t) => {
+  const s = await server(t)
+  const newer = randomBytes(2000)
+  s.files.set('new.exe', next)
+  s.files.set('newer.exe', newer)
+  for (const later of [[], [['1.2.0', [pack('newer.exe', newer)]]]] as [string, Package[]][][]) {
+    s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
+    const u = updater(folderFor(t), s.address)
+    const g = gate()
+    const done: number[] = []
+    let forgotten = 0
+    u.installer.prepare = async (kept) => {
+      done.push(readFileSync(kept.file).length)
+      if (done.length === 1) await g.opened
+    }
+    u.installer.forget = () => void forgotten++
+    await u.updates.check()
+    await soon(() => done.length === 1)
+    s.publish(2, later)
+    await u.updates.check()
+    forgotten = 0
+    g.open()
+    await u.updates.settled()
+    assert.ok(forgotten > 0)
+    assert.deepEqual([u.updates.state().step, u.updates.state().next], later.length ? ['ready', '1.2.0'] : ['none', null])
+    assert.deepEqual(done, later.length ? [300_000, 2000] : [300_000])
+  }
+})
+
+test('a package that fails again and again is fetched later and later, until another is offered', async (t) => {
+  const s = await server(t)
+  s.files.set('new.exe', old)
+  s.publish(1, [['1.1.0', [pack('new.exe', randomBytes(1000))]]])
+  const u = updater(folderFor(t), s.address)
+  for (const wait of [1, 2, 4, 8, 16, 24, 24]) {
+    assert.equal((await u.look()).problem, 'refused')
+    assert.deepEqual(u.clock.pending(), [wait * periods.retry])
+  }
+  s.publish(2, [['1.1.1', [pack('new.exe', randomBytes(1000))]]])
+  await u.look()
+  assert.deepEqual(u.clock.pending(), [periods.retry])
+  // The same for a trial start that comes at a bad moment.
+  s.publish(3, [['1.1.2', [pack('new.exe', old)]]])
+  u.installer.failPrepare = new NotNow('busy')
+  for (const wait of [1, 2, 4]) {
+    await u.look()
+    assert.deepEqual(u.clock.pending(), [wait * periods.retry])
+  }
+  u.installer.failPrepare = null
+  assert.equal((await u.look()).step, 'ready')
+  assert.deepEqual(u.clock.pending(), [periods.usual])
+})
+
+test('a download that ends during a look that fails is not shown as going on', async (t) => {
+  const s = await server(t)
+  let cut = () => {}
+  s.files.set('new.exe', (_request, response) => {
+    response.writeHead(200, { 'content-length': next.length })
+    response.write(next.subarray(0, 10))
+    cut = () => response.destroy()
+  })
+  s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
+  const u = updater(folderFor(t), s.address)
+  await u.updates.check()
+  await soon(() => s.seen.some((x) => x.path === 'new.exe'))
+  const g = gate()
+  s.files.set('updates.json', (_request, response) => void g.opened.then(() => response.destroy()))
+  const looking = u.updates.check()
+  cut()
+  await soon(() => u.updates.state().problem === 'offline')
+  g.open()
+  await looking
+  await u.updates.settled()
+  assert.deepEqual([u.updates.state().step, u.updates.state().progress, u.updates.state().problem], ['none', null, 'offline'])
+})
+
+test('an error of the server leaves what has arrived; only a range it cannot give does not', async (t) => {
+  const s = await server(t)
+  s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
+  const dir = folderFor(t)
+  const part = join(dir, '1.1.0.exe.part')
+  s.files.set('new.exe', broken(next, 120_000))
+  const u = updater(dir, s.address)
+  await u.look()
+  const fails = (status: number) => s.files.set('new.exe', (_request, response) => void response.writeHead(status).end())
+  for (const status of [503, 404]) {
+    fails(status)
+    await u.look()
+    assert.equal(readFileSync(part).length, 120_000)
+  }
+  fails(416)
+  await u.look()
+  assert.equal(existsSync(part), false)
+})
+
+test('an older list is refused also when only the list itself still knows the number', async (t) => {
+  const s = await server(t)
+  const dir = folderFor(t)
+  s.publish(5, [])
+  await updater(dir, s.address).look()
+  writeFileSync(join(dir, 'state.json'), '{"v":')
+  s.publish(2, [])
+  assert.equal((await updater(dir, s.address).look()).problem, 'refused')
+})
+
 const unix = { skip: process.platform === 'win32' }
 
 // A program that behaves as the app does with --smoke-test.
@@ -457,7 +680,7 @@ test('an AppImage: tried first, then in the place of the old file under its name
   const file = join(dir, 'My App 1.0.0.AppImage')
   writeFileSync(file, 'old', { mode: 0o755 })
   const started: string[] = []
-  const make = () => new AppImage(file, (f) => void started.push(f), trialStart(store, process.env))
+  const make = () => new AppImage(file, (f) => void started.push(f), trialStart(store, process.env), store)
   const put = (text: string): Kept => {
     writeFileSync(join(store, 'new.AppImage'), text)
     return { file: join(store, 'new.AppImage'), sha512: sha(Buffer.from(text)) }
@@ -467,7 +690,7 @@ test('an AppImage: tried first, then in the place of the old file under its name
   const kept = await image.current(store)
   await image.prepare(good)
   assert.equal(readFileSync(file, 'utf8'), 'old')
-  assert.equal(await image.install(good, true), true)
+  assert.equal(await image.install(good, () => true), true)
   assert.match(readFileSync(file, 'utf8'), /smoke/)
   assert.deepEqual(started, [file])
   assert.equal(await image.back({ file: kept, sha512: sha(Buffer.from('old')) }), true)
@@ -482,8 +705,92 @@ test('an AppImage: tried first, then in the place of the old file under its name
   await late.prepare(again)
   rmSync(file)
   writeFileSync(file, 'by hand')
-  assert.equal(await late.install(again, false), false)
+  assert.equal(await late.install(again, () => false), false)
   assert.equal(readFileSync(file, 'utf8'), 'by hand')
+})
+
+test('an AppImage that was replaced since the app started is neither kept nor overwritten', unix, async (t) => {
+  const dir = folderFor(t)
+  const store = join(dir, 'updates')
+  mkdirSync(store)
+  const file = join(dir, 'a.AppImage')
+  writeFileSync(file, 'old', { mode: 0o755 })
+  const image = new AppImage(file, () => {}, async () => {}, store)
+  rmSync(file)
+  writeFileSync(file, 'newer, by hand')
+  writeFileSync(join(store, 'new.AppImage'), 'new')
+  await assert.rejects(image.current(store), NotNow)
+  await assert.rejects(image.prepare({ file: join(store, 'new.AppImage'), sha512: sha(Buffer.from('new')) }), NotNow)
+  assert.equal(readFileSync(file, 'utf8'), 'newer, by hand')
+  assert.deepEqual(readdirSync(dir).sort(), ['a.AppImage', 'updates'])
+})
+
+test('two data folders with one AppImage leave each other\'s prepared file alone', unix, async (t) => {
+  const dir = folderFor(t)
+  const s = await server(t)
+  s.files.set('new.AppImage', next)
+  s.publish(1, [['1.1.0', [pack('new.AppImage', next)]]])
+  const file = join(dir, 'a.AppImage')
+  writeFileSync(file, 'old', { mode: 0o755 })
+  const copy = (name: string) => updater(join(dir, name), s.address, { installer: new AppImage(file, () => {}, async () => {}, join(dir, name)) })
+  const a = copy('a')
+  assert.equal((await a.look()).step, 'ready')
+  copy('b')
+  // Gone all the same: nothing is installed, and the version is not to blame.
+  const beside = readdirSync(dir).filter((n) => n.endsWith('.new'))
+  assert.equal(beside.length, 1)
+  const held = readFileSync(join(dir, beside[0]!))
+  rmSync(join(dir, beside[0]!))
+  assert.equal(await a.updates.end(() => true), false)
+  assert.deepEqual(loadRecord(join(dir, 'a')).failures, {})
+  assert.equal(loadRecord(join(dir, 'a')).trial, undefined)
+  writeFileSync(join(dir, beside[0]!), held, { mode: 0o755 })
+  assert.equal(await a.updates.end(() => true), true)
+  assert.deepEqual(readFileSync(file), next)
+})
+
+test('asked to start again while the new file is still being checked, the app does', unix, async (t) => {
+  const dir = folderFor(t)
+  const file = join(dir, 'a.AppImage')
+  writeFileSync(file, 'old', { mode: 0o755 })
+  const started: string[] = []
+  const image = new AppImage(file, (f) => void started.push(f), async () => {}, dir)
+  const kept = { file: join(dir, 'new'), sha512: sha(next) }
+  writeFileSync(kept.file, next)
+  await image.prepare(kept)
+  let again = false
+  const installing = image.install(kept, () => again)
+  again = true
+  assert.equal(await installing, true)
+  assert.deepEqual(started, [file])
+  const quits = new AppImage(file, () => assert.fail('nobody asked for it'), async () => {}, dir)
+  await quits.prepare(kept)
+  assert.equal(await quits.install(kept, () => false), true)
+
+  const ran: string[][] = []
+  const nsis = new Nsis(dir, async (_file, args) => (ran.push(args), true))
+  again = false
+  const running = nsis.install(kept, () => again)
+  again = true
+  await running
+  assert.deepEqual(ran, [['/S', '--updated', '--force-run']])
+})
+
+test('a trial start: only what the version does itself counts against it', unix, async (t) => {
+  const dir = folderFor(t)
+  const file = join(dir, 'program')
+  const run = async (text: string): Promise<Error> => {
+    writeFileSync(file, text, { mode: 0o755 })
+    return trialStart(dir, process.env)(file).then(() => assert.fail('it passed'), (error: Error) => error)
+  }
+  const bad = (error: Error) => !(error instanceof NotNow) && (error as NodeJS.ErrnoException).code === undefined
+  assert.ok((await run(`${program('{"ok":false,"late":true}')}exit 1\n`)) instanceof NotNow)
+  // Ended from outside, as by a system that is out of memory.
+  assert.ok((await run('#!/bin/sh\nkill -9 $$\n')) instanceof NotNow)
+  assert.ok(bad(await run(`${program('{"ok":false}')}exit 1\n`)))
+  assert.ok(bad(await run('#!/bin/sh\nexit 0\n')))
+  assert.ok(bad(await run(program('null'))))
+  assert.ok(bad(await run('not a program')))
 })
 
 test('a trial start that hangs is ended, and says nothing against the version', unix, async (t) => {
@@ -527,10 +834,10 @@ test('Windows: the checked installer runs silently, and the copy of the old one 
   mkdirSync(join(dir, 'petalbook-desktop-updater'))
   writeFileSync(join(dir, 'petalbook-desktop-updater', 'installer.exe'), old)
   assert.deepEqual(readFileSync((await nsis.current(dir))!), old)
-  await nsis.install({ file, sha512: sha(next) }, false)
-  await nsis.install({ file, sha512: sha(next) }, true)
+  await nsis.install({ file, sha512: sha(next) }, () => false)
+  await nsis.install({ file, sha512: sha(next) }, () => true)
   assert.deepEqual(ran, [[file, '/S', '--updated'], [file, '/S', '--updated', '--force-run']])
-  assert.equal(await nsis.install({ file, sha512: sha(old) }, true), false)
+  assert.equal(await nsis.install({ file, sha512: sha(old) }, () => true), false)
   assert.equal(ran.length, 2)
   // The folder of the copy is the one the installer writes.
   assert.match(readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8'), /petalbook-desktop-updater/)
@@ -562,9 +869,9 @@ test('macOS: Squirrel gets the checked zip from this computer, and nobody else d
   assert.deepEqual(got, next)
   assert.equal(heard.size, 0)
   await assert.rejects(fetch(feed))
-  await squirrel.install({ file, sha512: sha(next) }, false)
+  await squirrel.install({ file, sha512: sha(next) }, () => false)
   assert.deepEqual(events, [])
-  await squirrel.install({ file, sha512: sha(next) }, true)
+  await squirrel.install({ file, sha512: sha(next) }, () => true)
   assert.deepEqual(events, ['quit and install'])
   await assert.rejects(squirrel.prepare({ file, sha512: sha(old) }), /changed/)
   updater.checkForUpdates = () => void heard.get('error')?.(new Error('Code signature did not pass validation') as never)
@@ -625,4 +932,25 @@ test('the list as the script makes it', (t) => {
   const three = withoutRelease(two, '1.2.0')
   assert.deepEqual([three.serial, three.releases.length], [3, 1])
   assert.deepEqual(readList(signList(three, key), [publicHalf(key)]), three)
+})
+
+test('the script changes the key: the old list is read with the old public half', (t) => {
+  const dir = folderFor(t)
+  const at = (name: string) => join(dir, name)
+  const [before, now] = [pair(), pair()]
+  writeFileSync(at('old.pem'), before.export({ type: 'pkcs8', format: 'pem' }))
+  writeFileSync(at('new.pem'), now.export({ type: 'pkcs8', format: 'pem' }))
+  for (const v of ['1.1.0', '1.2.0', '1.3.0']) writeFileSync(at(`PetalBook-${v}-win-x64.exe`), v)
+  const run = (...args: string[]) => spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/updateList.ts', import.meta.url)), ...args], { encoding: 'utf8' })
+  const add = (key: string, version: string, out: string, ...more: string[]) => run('add', '--key', at(key), '--version', version, '--files', dir, '--out', at(out), ...more)
+  const first = add('old.pem', '1.1.0', 'l1.json')
+  assert.equal(first.status, 0)
+  assert.match(first.stderr, /--list/)
+  const refused = add('new.pem', '1.2.0', 'l2.json', '--list', at('l1.json'))
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /--old-key/)
+  const second = add('new.pem', '1.2.0', 'l2.json', '--list', at('l1.json'), '--old-key', publicHalf(before))
+  assert.deepEqual([second.status, second.stderr], [0, ''])
+  const list = readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(now)])
+  assert.deepEqual([list.serial, list.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])
 })

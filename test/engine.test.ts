@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { Supervisor, type SupervisorOptions } from '../src/main/engine.ts'
+import { Supervisor, TooLate, type SupervisorOptions } from '../src/main/engine.ts'
 import { ManualClock } from './clock.ts'
 
 const fake = fileURLToPath(new URL('./fake-engine.ts', import.meta.url))
@@ -70,7 +70,7 @@ test('ready: the secret is the first line of stdin, 43 characters, and nowhere e
 test('slow: not ready within 30 s ends the start and leaves no child', async () => {
   const s = setup('silent')
   const started = s.supervisor.start()
-  const failed = assert.rejects(started, /did not become ready/)
+  const failed = assert.rejects(started, (error: Error) => error instanceof TooLate && /did not become ready/.test(error.message))
   await until(() => s.starts() === 1, 'the secret')
   s.clock.advance(29_999)
   assert.equal(s.supervisor.state, 'starting')

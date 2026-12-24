@@ -122,6 +122,6 @@ export function begin(record: UpdateRecord, running: string): 'go' | 'back' {
 export const failedTwice = (record: UpdateRecord, running: string): boolean =>
   record.trial?.version === running && record.trial.starts >= maxStarts && mayGoBack(record)
 
-function mayGoBack({ trial }: UpdateRecord): boolean {
+export function mayGoBack({ trial }: UpdateRecord): boolean {
   return trial?.previous !== undefined && trial.backs < maxBacks
 }

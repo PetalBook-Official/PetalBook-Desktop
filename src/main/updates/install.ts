@@ -2,6 +2,7 @@
 // (docs/updates.md). Nothing here decides whether to; every file is compared with
 // its hash again right before it is used.
 import { type ChildProcess, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, open, rm } from 'node:fs/promises'
 import { setPriority } from 'node:os'
@@ -17,8 +18,10 @@ export interface Installer {
   // of what runs, and not one that the list has to vouch for.
   current(folder: string): Promise<string | null>
   fromItself?: boolean
-  // At the end of the app. false: nothing was changed.
-  install(next: Kept, restart: boolean): Promise<boolean>
+  // At the end of the app. restart is asked once the file has been checked, right
+  // before the installation. false: nothing was changed, and the version is not to
+  // blame.
+  install(next: Kept, restart: () => boolean): Promise<boolean>
   // Puts the version before back and starts it once this process has ended.
   back(previous: Kept): Promise<boolean>
   // Drops what prepare() left beside the app.
@@ -89,6 +92,8 @@ async function copyWhole(from: string, to: string): Promise<void> {
   await handle.close()
 }
 
+const replaced = "the app's file was replaced since it started"
+
 export class AppImage implements Installer {
   readonly extension = 'AppImage'
   readonly fromItself = true
@@ -96,26 +101,39 @@ export class AppImage implements Installer {
   private readonly beside: string
   private readonly relaunch: (file: string) => void
   private readonly trialStart: (file: string) => Promise<void>
-  private before = ''
+  // The file this program was started from.
+  private readonly started: string | null
 
-  constructor(file: string, relaunch: (file: string) => void, trialStart: (file: string) => Promise<void>) {
+  // folder: of the updates, by which the file beside the app is told from the one
+  // of another copy of the app with its own data.
+  constructor(file: string, relaunch: (file: string) => void, trialStart: (file: string) => Promise<void>, folder: string) {
     this.file = file
-    this.beside = join(dirname(file), `.${basename(file)}.new`)
+    this.beside = join(dirname(file), `.${basename(file)}.${createHash('sha256').update(folder).digest('hex').slice(0, 8)}.new`)
     this.relaunch = relaunch
     this.trialStart = trialStart
+    this.started = this.stamp()
   }
 
-  private stamp(): string {
-    const { ino, size, mtimeMs } = statSync(this.file)
-    return `${ino} ${size} ${mtimeMs}`
+  private stamp(): string | null {
+    try {
+      const { ino, size, mtimeMs } = statSync(this.file)
+      return `${ino} ${size} ${mtimeMs}`
+    } catch {
+      return null
+    }
+  }
+
+  // false: somebody has put another file there since the app started.
+  private untouched(): boolean {
+    return this.started !== null && this.stamp() === this.started
   }
 
   async prepare(next: Kept): Promise<void> {
-    this.before = this.stamp()
-    await copyWhole(next.file, this.beside)
-    chmodSync(this.beside, statSync(this.file).mode | 0o700)
-    if (!(await isWhole({ ...next, file: this.beside }))) throw new NotNow('the copy is not whole')
+    if (!this.untouched()) throw new NotNow(replaced)
     try {
+      await copyWhole(next.file, this.beside)
+      chmodSync(this.beside, statSync(this.file).mode | 0o700)
+      if (!(await isWhole({ ...next, file: this.beside }))) throw new NotNow('the copy is not whole')
       await this.trialStart(this.beside)
     } catch (error) {
       this.forget()
@@ -126,14 +144,15 @@ export class AppImage implements Installer {
   async current(folder: string): Promise<string> {
     const kept = join(folder, 'running.AppImage')
     await copyWhole(this.file, kept)
+    // Of the running version only.
+    if (!this.untouched()) throw new NotNow(replaced)
     return kept
   }
 
-  async install(next: Kept, restart: boolean): Promise<boolean> {
-    // Somebody has put another file there meanwhile, or changed ours.
-    if (this.stamp() !== this.before || !(await isWhole({ ...next, file: this.beside }))) return false
+  async install(next: Kept, restart: () => boolean): Promise<boolean> {
+    if (!(await isWhole({ ...next, file: this.beside })) || !this.untouched()) return false
     renameSync(this.beside, this.file)
-    if (restart) this.relaunch(this.file)
+    if (restart()) this.relaunch(this.file)
     return true
   }
 
@@ -167,15 +186,27 @@ export function trialStart(folder: string, env: Record<string, string | undefine
     try {
       const ended = await ending(child, limit)
       if (ended === 'late') throw new NotNow('the trial start took too long')
-      const said = JSON.parse(readFileSync(join(data, 'smoke.json'), 'utf8')) as { ok?: unknown }
-      if (ended !== 0 || said.ok !== true) throw new Error('the new version does not start here')
+      // Not by itself: the system was out of memory, or is ending.
+      if (ended === 'SIGKILL' || ended === 'SIGTERM') throw new NotNow('the trial start was ended')
+      const said = saidIn(join(data, 'smoke.json'))
+      if (said?.late === true) throw new NotNow('the new version ran out of time')
+      if (ended !== 0 || said?.ok !== true) throw new Error('the new version does not start here')
     } finally {
       rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }
 }
 
-function ending(child: ChildProcess, limit: number): Promise<number | null | 'late'> {
+// null: nothing that can be read.
+function saidIn(file: string): { ok?: unknown; late?: unknown } | null {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function ending(child: ChildProcess, limit: number): Promise<number | NodeJS.Signals | null | 'late'> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       // It and all it started.
@@ -183,7 +214,7 @@ function ending(child: ChildProcess, limit: number): Promise<number | null | 'la
       resolve('late')
     }, limit)
     child.once('error', (error) => (clearTimeout(timer), reject(error)))
-    child.once('exit', (code) => (clearTimeout(timer), resolve(code)))
+    child.once('exit', (code, signal) => (clearTimeout(timer), resolve(signal ?? code)))
   })
 }
 
@@ -217,12 +248,14 @@ export class Nsis implements Installer {
     return copyWhole(this.copy, kept).then(() => kept, () => null)
   }
 
-  async install(next: Kept, restart: boolean): Promise<boolean> {
-    return (await isWhole(next)) && this.run(next.file, ['/S', '--updated', ...(restart ? ['--force-run'] : [])])
+  async install(next: Kept, restart: () => boolean): Promise<boolean> {
+    if (!(await isWhole(next))) return false
+    if (!(await this.run(next.file, ['/S', '--updated', ...(restart() ? ['--force-run'] : [])]))) throw new Error('the installer did not start')
+    return true
   }
 
   back(previous: Kept): Promise<boolean> {
-    return this.install(previous, true)
+    return this.install(previous, () => true)
   }
 
   forget(): void {}

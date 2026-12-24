@@ -90,7 +90,7 @@ async function receive(fetch: Fetch, url: string, want: Package, part: string, f
     const response = await fetch(url, options(signal, from > 0 ? { range: `bytes=${from}-` } : {}))
     if (!response.ok || !response.body) {
       // 416: what is there cannot be continued.
-      if (from > 0) await rm(part, { force: true })
+      if (from > 0 && response.status === 416) await rm(part, { force: true })
       throw new Offline(`the package was not served (HTTP ${response.status})`)
     }
     // A server that knows no ranges, or answers another one, sends it all again.

@@ -35,7 +35,10 @@ to release it: a version that cannot update itself would stay behind for good.
   at build time replaces the file. It takes this computer's own address only and
   marks the build as a development build, which a release refuses.
 - Several keys may be listed, so that a new one can be brought in: first a
-  version that knows both, then lists signed with the new one.
+  version that knows both, then lists signed with the new one. The first of those
+  is made from the last list of the old key: `--key <new key> --list <the current
+  updates.json> --old-key <public half of the old key>`. The numbers go on that way;
+  a list begun anew would be refused as older.
 
 ## The list
 
@@ -68,15 +71,17 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 - A package is at `<address>/<name>`; a name holds letters, digits, `.`, `_`
   and `-` only.
 - `serial` grows with every list. A list with a smaller one than the app has seen
-  is refused.
+  is refused. The app knows the number from its own state and from the last list,
+  which it keeps, so losing one of them does not matter.
 - A version is three numbers. Only one higher than the running one is taken, and
   this is looked at again just before it is installed.
 - `system`, when given, is the oldest system version it runs on; an older system
   is offered the newest release that suits it.
 - Earlier releases stay in the list: the way back on Windows and macOS is the
   package of the version that runs. A release that is taken out is no longer
-  offered, and one already downloaded is dropped at the next check (on macOS not
-  once it is ready: the system has it then).
+  offered; its download is ended, and one already downloaded or ready is dropped, as
+  soon as a check has read the list (on macOS not once it is ready: the system has it
+  then).
 
 Not covered: someone who controls the address or the network can withhold a new
 list, which looks the same as being offline. The time of the last check that
@@ -85,11 +90,14 @@ worked is in the state below.
 ## What happens
 
 1. 30 seconds after the start and then every 4 hours the list is fetched. After
-   a failure it is tried again after 10 minutes, then at growing intervals.
+   a failure it is tried again after 10 minutes, then at growing intervals up to 4
+   hours. Failures of the list and of a package are counted apart: a good list does
+   not make a package that fails be fetched sooner.
 2. The package goes into the folder `updates` of the app's data. An interrupted
-   download goes on where it stopped, also after a restart. On a metered
-   connection (known on Windows, and on Linux with NetworkManager) the app only
-   says that there is a version, until the person asks for it.
+   download goes on where it stopped, also after a restart and after an error of the
+   server. On a metered connection (known on Windows, and on Linux with
+   NetworkManager) the app only says that there is a version, until the person asks
+   for it.
 3. Size and SHA-512 are compared with the signed list. What differs is deleted.
    Nothing is run or handed on before, and the hash is taken again right before
    the installation.
@@ -110,7 +118,7 @@ sees the network address it comes from.
 
 | | How | Only tells |
 |---|---|---|
-| Linux, AppImage | The new file is placed beside the old one, started once out of sight with an empty data folder (`--smoke-test`) and, if that works, takes the old one's name with one rename. The file's name stays as it is, also with a version in it, because shortcuts point there | its folder cannot be written |
+| Linux, AppImage | The new file is placed beside the old one (under a name of its own for each data folder), started once out of sight with an empty data folder (`--smoke-test`) and, if that works, takes the old one's name with one rename. The file's name stays as it is, also with a version in it, because shortcuts point there | its folder cannot be written |
 | Linux, .deb | | always: the system's package tool installs it |
 | Windows | The installer runs silently (`/S --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
 | macOS | Squirrel.Mac takes the zip from an address on this computer | the build has no Developer ID signature, it runs from the disk image, or the folder cannot be written |
@@ -123,20 +131,30 @@ there is a certificate the app on macOS only tells.
 project page. Nothing is downloaded.
 
 Later versions must keep `--smoke-test` with `--data-root`, and `smoke.json` with
-its `ok`: the version before relies on them.
+its `ok` and `late` (only the time ran out): the version before relies on them.
 
 ## When it goes wrong
 
 - No network, a refused list, a full disk, a package that differs: the running
   version goes on, and it is tried again later.
+- A version whose trial start fails twice is left out. What is not its fault does
+  not count: a full disk or another error of a file, a trial that ran out of time or
+  was ended from outside, an AppImage that was replaced since the app started.
 - An installation that did not take place is tried three times, then this version
-  is left out.
+  is left out. It does not count when the new file is missing or has changed.
 - **A version that fails to start twice is replaced by the one before, and is not
   offered again** (a later one is). A start is counted before anything else of the
   app runs, and counts as a success once the page has been there for 10 seconds.
-  Quitting earlier counts as neither. When the second start fails while the app can
-  still say so (the engine does not start), it goes back at once; otherwise at the
+  Quitting earlier counts as neither. An engine that ends within these 10 seconds is
+  a failed start. When the second start fails while the app can still say so (the
+  engine does not start or does not stay), it goes back at once; otherwise at the
   third start.
+- Going back is tried twice, also when the app cannot replace itself at that moment
+  (its folder has become read-only). After that the version starts as it is and says
+  what is wrong.
+- As long as going back is possible, no further version is fetched. When it is not
+  (nothing to go back to, or tried twice), a later version is taken as usual, as it
+  may be the repair.
 - For this the version before is kept until the new one has started: on Linux a
   copy of the file, on Windows its installer (the one electron-builder's installer
   leaves in `%LOCALAPPDATA%\petalbook-desktop-updater`), on macOS its zip. If it is
@@ -217,6 +235,7 @@ Only this menu item, chosen by a person, answers with a message box.
    Control and some virus scanners stop unsigned installers.
 5. For each release, with the packages of all systems in one folder:
    `node scripts/updateList.ts add --key updates-key.pem --version 1.1.0 --files <folder> --list <the current updates.json> --out updates.json`.
+   Without `--list` a new list is begun, which is right only for the very first.
    Upload the packages first, the list last. `withdraw` with the same options (without
    `--files`) takes a release out.
 6. Go through the update rows of [the checklist](checklist.md).

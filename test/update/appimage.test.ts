@@ -60,8 +60,17 @@ function pack(version: string, change?: (unpacked: string) => void): void {
 }
 
 function publish(version: string): void {
-  list.serial++
   list.releases.unshift({ version, date: '2027-01-01', packages: packagesIn(served, version, '13.0') })
+  sign()
+}
+
+function withdraw(version: string): void {
+  list.releases = list.releases.filter((r) => r.version !== version)
+  sign()
+}
+
+function sign(): void {
+  list.serial++
   writeFileSync(join(served, 'updates.json'), signList(list, privateKey))
 }
 
@@ -117,8 +126,8 @@ const state = (page: Page) => call(page, 'update.state')
 const record = () => JSON.parse(readFileSync(join(data, 'updates', 'state.json'), 'utf8'))
 
 async function ready(page: Page, version: string): Promise<void> {
-  await call(page, 'update.check')
-  await until(async () => (await state(page)).step === 'ready', `${version} ready`, 180_000)
+  // Again and again: a look that began before the list was published knows nothing of it.
+  await until(async () => (await call(page, 'update.check')).step === 'ready', `${version} ready`, 180_000)
   assert.equal((await state(page)).next, version)
 }
 
@@ -139,14 +148,20 @@ before(async () => {
   chmodSync(app, 0o755)
   pack('0.1.1')
   // Starts out of sight, and not in earnest.
-  pack('0.1.2', (unpacked) => {
+  const instead = (does: string) => (unpacked: string) => {
     const engine = join(unpacked, 'resources', 'engine', 'petalbook-engine')
     renameSync(engine, `${engine}-real`)
-    writeFileSync(engine, `#!/bin/sh\ncase "$*" in */updates/trial*) exec "$0-real" "$@";; esac\necho 'error: broken' >&2\nexit 1\n`, { mode: 0o755 })
-  })
+    writeFileSync(engine, `#!/bin/sh\ncase "$*" in */updates/trial*) exec "$0-real" "$@";; esac\n${does}\n`, { mode: 0o755 })
+  }
+  const broken = instead(`echo 'error: broken' >&2\nexit 1`)
+  pack('0.1.2', broken)
   pack('0.1.3')
   // Not even out of sight.
   pack('0.1.4', (unpacked) => writeFileSync(join(unpacked, 'resources', 'app.asar'), 'nothing'))
+  // Is ready, and ends soon after.
+  pack('0.1.5', instead('exec timeout -s KILL 8 "$0-real" "$@"'))
+  pack('0.1.6', broken)
+  pack('0.1.7')
 }, { timeout: 3_600_000 })
 
 after(async () => {
@@ -228,4 +243,70 @@ test('a version whose program does not run at all never takes the place', { skip
   assert.equal((await state(page!)).step, 'none')
   await quit()
   assert.ok(readFileSync(app).equals(readFileSync(join(served, name('0.1.1')))))
+  withdraw('0.1.4')
+})
+
+test('a version whose engine ends soon after it was ready is no good one', { skip }, async () => {
+  start()
+  const [page] = await pages()
+  publish('0.1.5')
+  await ready(page!, '0.1.5')
+  await quit()
+  start()
+  const [stopped] = await pages(1, /crash\.html$/)
+  // Longer than a version needs to be there to have started.
+  await new Promise((resolve) => setTimeout(resolve, 12_000))
+  assert.deepEqual([record().trial?.version, record().trial?.starts], ['0.1.5', 1])
+  await stopped!.locator('#quit').click().catch(() => {})
+  await gone()
+  assert.equal(record().trial?.starts, 1)
+  start()
+  await until(() => readFileSync(app).equals(readFileSync(join(served, name('0.1.1')))), 'the file of before', 90_000)
+  const [back] = await pages()
+  assert.deepEqual([(await state(back!)).version, (await state(back!)).returnedFrom], ['0.1.1', '0.1.5'])
+})
+
+test('no way back into a folder that cannot be written: the app says so, and takes the repaired version later', { skip: skip || process.getuid?.() === 0 }, async () => {
+  if (pids().length === 0) start()
+  const [page] = await pages()
+  publish('0.1.6')
+  await ready(page!, '0.1.6')
+  await quit()
+  const fails = async () => {
+    const [failed] = await pages(1, /start\.html$/)
+    await failed!.locator('#quit').waitFor({ timeout: 60_000 })
+    return failed!
+  }
+  const leave = async (failed: Page) => {
+    await failed.locator('#quit').click().catch(() => {})
+    await gone()
+  }
+  start()
+  await leave(await fails())
+  chmodSync(dir, 0o555)
+  try {
+    start()
+    await until(() => record().trial?.backs === 2, 'both ways back tried', 60_000)
+    const failed = await fails()
+    const [pid] = pids()
+    await new Promise((resolve) => setTimeout(resolve, 5_000))
+    assert.deepEqual(pids(), [pid])
+    await leave(failed)
+  } finally {
+    chmodSync(dir, 0o755)
+  }
+
+  publish('0.1.7')
+  start()
+  const failed = await fails()
+  // It has no page to ask: ready when the trial start is over.
+  const beside = () => readdirSync(dir).some((n) => n.endsWith('.new'))
+  await until(() => beside() && existsSync(join(data, 'updates', 'trial')), 'the trial start', 180_000)
+  await until(() => !existsSync(join(data, 'updates', 'trial')), 'the end of the trial start', 180_000)
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  await leave(failed)
+  assert.ok(readFileSync(app).equals(readFileSync(join(served, name('0.1.7')))))
+  start()
+  const [repaired] = await pages()
+  assert.equal((await state(repaired!)).version, '0.1.7')
 })

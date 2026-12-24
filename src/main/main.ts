@@ -16,7 +16,7 @@ import { bridgeVersion, callsOf, channel, eventChannel, unsentChannel } from '..
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
-import { Supervisor, times } from './engine.ts'
+import { Supervisor, times, TooLate } from './engine.ts'
 import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
@@ -144,8 +144,12 @@ async function run(): Promise<void> {
     },
     onCrash: (reason) => {
       lastReason = reason
+      // A new version whose engine does not stay has not started.
+      const back = !quitting && updates?.failed()
       void typing.paused().then(() => {
-        if (!quitting && engine.state === 'crashed' && localShown()) showStopped('crashed')
+        if (quitting || engine.state !== 'crashed') return
+        if (back) void giveWay()
+        else if (localShown()) showStopped('crashed')
       })
     },
   })
@@ -353,9 +357,10 @@ async function run(): Promise<void> {
     await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
     ses.flushStorageData()
     finished = true
-    const startAgain = again || restarting
+    // The app may be started once more while the new version is still checked.
+    const startAgain = () => again || restarting
     if (hurry.signal.aborted) updates?.leave()
-    else if (!(await updates?.end(startAgain)) && startAgain) relaunch()
+    else if (!(await updates?.end(startAgain)) && startAgain()) relaunch()
     app.quit()
   }
 
@@ -456,7 +461,7 @@ async function run(): Promise<void> {
     } catch (error) {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
-      if (smokeTest) return smokeFailed(lastReason)
+      if (smokeTest) return smokeFailed(lastReason, error instanceof TooLate)
       // A new version that fails for the second time gives way to the one before.
       if (updates?.failed()) return giveWay()
       showStopped('startFailed')
@@ -734,9 +739,10 @@ async function run(): Promise<void> {
     window.webContents.on('did-navigate', canSave)
   })
 
-  // --smoke-test: load the app, say so in one line, quit.
-  function smokeFailed(reason: string): void {
-    report({ ok: false, reason })
+  // --smoke-test: load the app, say so in one line, quit. late: only the time ran
+  // out, which the version before does not hold against this one.
+  function smokeFailed(reason: string, late: boolean): void {
+    report({ ok: false, reason, late })
     void engine.stop().then(() => app.exit(1))
   }
   function report(result: object): void {
@@ -765,7 +771,7 @@ async function run(): Promise<void> {
     await quit({ ask: false })
   }
 
-  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time'), 60_000).unref()
+  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), 60_000).unref()
   updates?.start()
   // The server's window never waits for the engine.
   if (account && !smokeTest) {

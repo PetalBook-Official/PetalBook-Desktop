@@ -23,7 +23,7 @@ export async function installerHere(folder: string): Promise<Installer | null> {
   if (process.platform === 'linux') {
     const file = appImageFile(process.env, program)
     if (!file || !writable(dirname(file))) return null
-    return new AppImage(file, relaunch, trialStart(folder, process.env))
+    return new AppImage(file, relaunch, trialStart(folder, process.env), folder)
   }
   if (process.platform === 'win32') {
     const at = dirname(program)

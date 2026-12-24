@@ -6,7 +6,7 @@ import { createReadStream, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import type { Installer } from './install.ts'
+import { type Installer, NotNow } from './install.ts'
 import { isWhole, type Kept } from './state.ts'
 
 export interface AutoUpdater {
@@ -29,7 +29,7 @@ export class Squirrel implements Installer {
   // Squirrel unpacks it, compares its signature with the running app's and
   // installs it when the app ends.
   async prepare(next: Kept): Promise<void> {
-    if (!(await isWhole(next))) throw new Error('the package has changed')
+    if (!(await isWhole(next))) throw new NotNow('the package has changed')
     const secret = `/${randomBytes(32).toString('hex')}`
     let origin = ''
     const server = createServer((request, response) => {
@@ -66,8 +66,8 @@ export class Squirrel implements Installer {
     return join(folder, 'running.zip')
   }
 
-  async install(_next: Kept, restart: boolean): Promise<boolean> {
-    if (restart) this.updater.quitAndInstall()
+  async install(_next: Kept, restart: () => boolean): Promise<boolean> {
+    if (restart()) this.updater.quitAndInstall()
     return true
   }
 
