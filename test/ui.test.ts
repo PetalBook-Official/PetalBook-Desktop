@@ -234,10 +234,10 @@ test('the installer: words for both languages, and its copy goes with the app', 
   for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
   // Not when a new version replaces the app, which may have to come back from it.
   assert.match(script, /macro customUnInstall\n\s*\$\{ifNot\} \$\{isUpdated\}/)
-  assert.doesNotMatch(script, /macro customInstall\b/)
   // The copy, its folder once it is empty and what was downloaded of new versions;
-  // nothing else of the person's.
+  // nothing else of the person's. And the app's word to the installer.
   assert.deepEqual(script.split('\n').map((line) => line.trim()).filter((line) => /delete|rmdir/i.test(line) && !/^(;|LangString)/.test(line)), [
+    'Delete "$EXEDIR\\start"',
     'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
     'RMDir "$LOCALAPPDATA\\petalbook-desktop-updater"',
     'RMDir /r "$APPDATA\\${PRODUCT_FILENAME}\\updates"',

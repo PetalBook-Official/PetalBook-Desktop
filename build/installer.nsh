@@ -1,5 +1,33 @@
 ; What the installer does beyond electron-builder's own script.
 
+; Started with --start-only it ends before it does anything. The app does this with
+; a new version's installer, for Windows to look through it while the person still
+; works (src/main/updates/install.ts). Later versions must keep it.
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "--start-only" $R1
+    ${ifNot} ${errors}
+      SetErrorLevel 0
+      Quit
+    ${endif}
+    ClearErrors
+  !endif
+!macroend
+
+; The app was opened while this installer replaced it, and has left it to this one
+; to open the new version (givesWay in src/main/updates/install.ts).
+!macro customInstall
+  ${if} ${isUpdated}
+  ${andIf} ${FileExists} "$EXEDIR\start"
+    Delete "$EXEDIR\start"
+    ${ifNot} ${isForceRun}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "--updated"
+    ${endif}
+  ${endif}
+!macroend
+
 ; The installer keeps a copy of itself, from which the app comes back when a later
 ; version does not start (docs/updates.md). It goes with the app, but not when a
 ; new version replaces it: the old uninstaller runs then too. So does what the app

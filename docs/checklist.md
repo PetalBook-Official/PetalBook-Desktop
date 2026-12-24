@@ -107,22 +107,27 @@ test computer, serve a folder on port 8000 that answers `Range`, with the packag
 and the `updates.json` made by `scripts/updateList.ts` with 0.1.0 and 0.1.1.
 Delete the key and the packages afterwards.
 
+The Windows column is of the virtual machine above, with unsigned packages, Defender
+on and a busy host: its times are upper bounds. What is empty was not tried.
+
 | Check | macOS (signed) | Windows 11 |
 |---|---|---|
-| Install 0.1.0 for this user only. `%LOCALAPPDATA%\petalbook-desktop-updater\installer.exe` is there (Windows) | | |
-| Open two windows on different pages; Help (macOS: PetalBook) > Check for Updates…: a box says that 0.1.1 is being downloaded, the work goes on; then the menu has Restart to Update | | |
-| Type, and at once Restart to Update: no installer window, no UAC prompt; 0.1.1 opens with both windows and pages where they were and the text; note the seconds without a window | | |
-| Shortcuts, the taskbar pin and the entry in the system's list of apps still work; the list says 0.1.1 | | |
-| Install 0.1.0 again, let 0.1.1 get ready, quit: it is installed out of sight and nothing starts; the next start is 0.1.1 | | |
+| Install 0.1.0 for this user only. `%LOCALAPPDATA%\petalbook-desktop-updater\installer.exe` is there (Windows) | | ok; also in a folder with a space and Chinese letters, beside an installation for all users, which stays as it is |
+| Open two windows on different pages; Help (macOS: PetalBook) > Check for Updates…: a box says that 0.1.1 is being downloaded, the work goes on; then the menu has Restart to Update | | ok. 0.1.1 is also found without asking, 30 s after the start. The menu item comes about half a minute after the download: Windows looks through the installer first |
+| Type, and at once Restart to Update: no installer window, no UAC prompt; 0.1.1 opens with both windows and pages where they were and the text; note the seconds without a window | | ok, all the text is there. 46 to 81 s without a window, and nothing says so meanwhile. Fixed: 26 s more of it was the look through the installer, now done before; the window used last lay behind the other one |
+| Shortcuts, the taskbar pin and the entry in the system's list of apps still work; the list says 0.1.1 | | the desktop shortcut and the list: ok; the pin was not tried |
+| Install 0.1.0 again, let 0.1.1 get ready, quit: it is installed out of sight and nothing starts; the next start is 0.1.1 | | ok, about 50 s out of sight. The first start afterwards can take 25 s |
 | The same, but shut the computer down instead of quitting: the shutdown is not held up; the app starts afterwards | | |
-| The same, but start the app within two seconds of quitting: note what happens, and that the next start works | | |
-| Put 0.1.2 in the list, let it get ready, quit, start twice: at the second failure 0.1.1 comes back by itself, with the pages, and Check for Updates… says that it is the newest | | |
-| Stop the server during a download, start it again, Check for Updates…: it goes on (the server's log shows a range) | | |
+| The same, but start the app within two seconds of quitting: note what happens, and that the next start works | | Fixed: the old version opened and was ended by the installer, each time. Now it gives way, and the installer opens 0.1.1 when it is done (48 s after quitting). In the few seconds without a program file Windows itself says "Problem with Shortcut" and offers to delete it: No |
+| Put 0.1.2 in the list, let it get ready, quit, start twice: at the second failure 0.1.1 comes back by itself, with the pages, and Check for Updates… says that it is the newest | | ok, about 55 to 90 s until 0.1.1 is back (once 4 minutes, while the host was building). Fixed: Restart in "PetalBook cannot start" did not count as the second start |
+| Stop the server during a download, start it again, Check for Updates…: it goes on (the server's log shows a range) | | ok (the network was cut): 67 MB were kept and it went on from there |
 | A metered connection (Windows: in the network's settings): the menu has Download Update, and nothing is fetched before | not on macOS | |
-| Installed for all users: the menu has only Get the New Version… | | |
+| Installed for all users: the menu has only Get the New Version… | | ok. Fixed: in a folder with Chinese letters on an English system it took itself for an installation of this user, and the restart asked for an administrator |
 | Run from the disk image, and an ad hoc signed build: only Get the New Version… | | does not apply |
-| Uninstall: `petalbook-desktop-updater` and `%APPDATA%\PetalBook\updates` are gone, the pages are kept | | |
-| Note what SmartScreen, Smart App Control and Defender say to the unsigned installer when the app runs it | | |
+| A list changed after signing, an older list, a package with other bytes: refused, the running version goes on | | ok; the package is deleted |
+| Start the app while it runs, its window minimized: the window comes to the front, with one engine | | ok |
+| Uninstall: `petalbook-desktop-updater` and `%APPDATA%\PetalBook\updates` are gone, the pages are kept | | ok |
+| Note what SmartScreen, Smart App Control and Defender say to the unsigned installer when the app runs it | | nothing at all, and no UAC prompt: the file does not carry the mark of a download. Opened by hand with that mark: the SmartScreen words at the top of this page. Smart App Control was only evaluating; with it on this is not tried |
 
 ## Measured so far
 

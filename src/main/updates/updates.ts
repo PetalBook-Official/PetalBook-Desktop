@@ -123,6 +123,11 @@ export class Updates {
     }
   }
 
+  // The version that is fetched once the running one has proved itself.
+  later(): string | null {
+    return this.held ? (this.offer?.version ?? null) : null
+  }
+
   // Looks from now on by itself.
   start(): void {
     this.again(periods.first)
@@ -161,6 +166,16 @@ export class Updates {
     this.failedStart = true
     this.unsure()
     return failedTwice(this.record, this.o.running)
+  }
+
+  // Restart was pressed where the app says that it cannot start or has stopped: a
+  // further start of this version, although the app itself has not ended.
+  startedOver(): void {
+    const { trial } = this.record
+    if (!this.failedStart || trial?.version !== this.o.running) return
+    this.failedStart = false
+    trial.starts++
+    this.save()
   }
 
   // Puts the version before back, which starts once the app has ended.

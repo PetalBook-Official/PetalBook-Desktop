@@ -117,6 +117,34 @@ test('windows that were kept with their pages, as before an update, open them on
   assert.deepEqual([kept.length, kept.some((w) => w.path !== undefined)], [3, false])
 })
 
+test('windows that come back stay behind the one last used', async (t) => {
+  const { app, run } = await start(t)
+  await added(run, () => newWindow(run))
+  await run.page.waitForTimeout(800)
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+
+  // A window that is shown lies on top on Windows, also one that does not get the
+  // keyboard. There is no order to ask for without a display: only what was called.
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(
+    first,
+    `globalThis.raised = []
+    require('electron').app.on('browser-window-created', (_event, window) => {
+      for (const name of ['show', 'showInactive', 'moveTop']) {
+        const call = window[name].bind(window)
+        window[name] = () => (globalThis.raised.push(name + ' ' + window.id), call())
+      }
+    })`,
+  )
+  const again = await app.launch({}, [], first)
+  await count(again, 2)
+  const raised = () => again.electron.evaluate(() => (globalThis as unknown as { raised: string[] }).raised)
+  await until(async () => (await raised()).some((call) => call.startsWith('showInactive')), 'the second window')
+  const [used] = await windows(again)
+  assert.equal((await raised()).at(-1), `moveTop ${used!.id}`)
+})
+
 test('the first window closed: the place kept is that of the one left', async (t) => {
   const { app, run } = await start(t)
   await added(run, () => newWindow(run))

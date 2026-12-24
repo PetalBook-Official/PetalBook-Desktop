@@ -120,7 +120,7 @@ sees the network address it comes from.
 |---|---|---|
 | Linux, AppImage | The new file is placed beside the old one (under a name of its own for each data folder), started once out of sight with an empty data folder (`--smoke-test`) and, if that works, takes the old one's name with one rename. The file's name stays as it is, also with a version in it, because shortcuts point there | its folder cannot be written |
 | Linux, .deb | | always: the system's package tool installs it |
-| Windows | The installer runs silently (`/S --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
+| Windows | The installer is started once out of sight as soon as it is there (`--start-only`, which ends at once), because Windows looks through a new program at its first start, for half a minute at times. Then it runs silently (`/S /currentuser --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
 | macOS | Squirrel.Mac takes the zip from an address on this computer | the build has no Developer ID signature, it runs from the disk image, or the folder cannot be written |
 
 **macOS needs a signed build.** Squirrel.Mac takes a version only if it satisfies
@@ -131,7 +131,8 @@ there is a certificate the app on macOS only tells.
 project page. Nothing is downloaded.
 
 Later versions must keep `--smoke-test` with `--data-root`, and `smoke.json` with
-its `ok` and `late` (only the time ran out): the version before relies on them.
+its `ok` and `late` (only the time ran out), and in the Windows installer
+`--start-only` and the file `start` beside it (below): the version before relies on them.
 
 ## When it goes wrong
 
@@ -146,9 +147,9 @@ its `ok` and `late` (only the time ran out): the version before relies on them.
   offered again** (a later one is). A start is counted before anything else of the
   app runs, and counts as a success once the page has been there for 10 seconds.
   Quitting earlier counts as neither. An engine that ends within these 10 seconds is
-  a failed start. When the second start fails while the app can still say so (the
-  engine does not start or does not stay), it goes back at once; otherwise at the
-  third start.
+  a failed start, and Restart in the window that says so is the next one. When the
+  second start fails while the app can still say so (the engine does not start or
+  does not stay), it goes back at once; otherwise at the third start.
 - Going back is tried twice, also when the app cannot replace itself at that moment
   (its folder has become read-only). After that the version starts as it is and says
   what is wrong.
@@ -168,8 +169,12 @@ Limits:
 - Going back brings back the program, not the data. **A version must leave the
   data readable for the one before it**, at least until it has started once. That
   is a rule for the engine, not something the shell can check.
-- Starting the app on Windows while it is being installed (some seconds after
-  quitting) can fail; the next try works.
+- Opened on Windows while its installer is at work (up to a minute after quitting),
+  the app ends at once and leaves the file `start` beside the installer, which then
+  opens the new version. For some seconds there is no program file at all: Windows
+  then says that the shortcut has a problem. Later it works.
+- A restart on Windows takes up to a minute or more without any window, most of it
+  Windows looking through the new files.
 - A program that runs with the person's rights can change the app and its folder.
   The checks protect the way from us to the computer, not against that.
 

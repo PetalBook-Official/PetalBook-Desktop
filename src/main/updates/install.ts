@@ -3,11 +3,11 @@
 // its hash again right before it is used.
 import { type ChildProcess, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { copyFile, open, rm } from 'node:fs/promises'
 import { setPriority } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
-import { isWhole, type Kept } from './state.ts'
+import { isWhole, type Kept, type UpdateRecord } from './state.ts'
 
 export interface Installer {
   // Of a package file in the updates folder.
@@ -230,18 +230,79 @@ function hand(program: string, args: string[]): Promise<boolean> {
   })
 }
 
+// Windows looks through a new program when it is first started, and the one that
+// starts it stands still meanwhile: half a minute for an installer. So another
+// program starts it, while the person works, and it ends at once (build/installer.nsh).
+// What comes of it says nothing: whatever stops it here is met again when it is
+// installed. No /S: an installer that did not know the switch would then install.
+function startFirst(file: string): Promise<void> {
+  return new Promise((resolve) => {
+    const shell = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'cmd.exe')
+    // The path by a variable, which is put in when the line has been read: any
+    // letters are allowed in it.
+    const child = spawn(shell, ['/d', '/v:on', '/s', '/c', '""!PETALBOOK_INSTALLER!" /NCRC --start-only"'], {
+      env: { ...process.env, PETALBOOK_INSTALLER: file },
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      timeout: 180_000,
+    })
+    child.once('error', () => resolve())
+    child.once('exit', () => resolve())
+  })
+}
+
+// Whether the uninstaller is one of an installation for all users. query runs
+// reg.exe and gives its exit code, or what else came of it. Its output is of no use:
+// it has question marks for letters that the console's code page lacks.
+export async function forAllUsers(uninstaller: string, query: (args: string[]) => Promise<unknown>): Promise<boolean> {
+  // 1: nothing was found.
+  return (await query(['query', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', '/s', '/f', uninstaller, '/d'])) !== 1
+}
+
+// Windows lets nobody write to a program that runs. Only this answer counts: a
+// file that may not be written for another reason says nothing.
+function inUse(file: string): boolean {
+  try {
+    closeSync(openSync(file, 'r+'))
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EBUSY'
+  }
+}
+
+// An installer that has not ended by then hangs.
+const longest = 10 * 60_000
+
+// Whether an installer is replacing the running version at this moment: the app was
+// started again before it had ended. It would be killed by it, and the start would be
+// taken for an installation that did not take place. The installer opens the app
+// instead, for which this leaves a file beside it (build/installer.nsh).
+export function givesWay(folder: string, { trial }: UpdateRecord, running: string, busy = inUse, now = Date.now()): boolean {
+  if (!trial) return false
+  const file = running === trial.version ? trial.previous?.file : running === trial.from && trial.backs === 0 ? join(folder, `${trial.version}.exe`) : undefined
+  if (!file || !busy(file) || now - statSync(join(folder, 'state.json')).mtimeMs > longest) return false
+  writeFileSync(join(folder, 'start'), '')
+  return true
+}
+
 export class Nsis implements Installer {
   readonly extension = 'exe'
   // Where the installer keeps a copy of itself.
   private readonly copy: string
   private readonly run: typeof hand
+  private readonly first: typeof startFirst
 
-  constructor(localAppData: string, run = hand) {
+  constructor(localAppData: string, run = hand, first = startFirst) {
     this.copy = join(localAppData, 'petalbook-desktop-updater', 'installer.exe')
     this.run = run
+    this.first = first
   }
 
-  async prepare(): Promise<void> {}
+  async prepare(next: Kept): Promise<void> {
+    if (!(await isWhole(next))) throw new NotNow('the file is not whole')
+    await this.first(next.file)
+  }
 
   async current(folder: string): Promise<string | null> {
     const kept = join(folder, 'running.exe')
@@ -250,7 +311,9 @@ export class Nsis implements Installer {
 
   async install(next: Kept, restart: () => boolean): Promise<boolean> {
     if (!(await isWhole(next))) return false
-    if (!(await this.run(next.file, ['/S', '--updated', ...(restart() ? ['--force-run'] : [])]))) throw new Error('the installer did not start')
+    // For this user: it would otherwise take an installation for all users, when
+    // there is one too, and ask for an administrator.
+    if (!(await this.run(next.file, ['/S', '/currentuser', '--updated', ...(restart() ? ['--force-run'] : [])]))) throw new Error('the installer did not start')
     return true
   }
 

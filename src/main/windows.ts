@@ -295,7 +295,13 @@ export class Windows {
     // Maximizing shows a window: one that may yet go without a page waits.
     if (maximized && source && !covered) window.once('ready-to-show', () => window.maximize())
     else if (maximized) window.maximize()
-    if (!covered) window.once('ready-to-show', () => (saved ? window.showInactive() : window.show()))
+    if (!covered)
+      window.once('ready-to-show', () => {
+        if (!saved) return window.show()
+        window.showInactive()
+        // It lies on top all the same, over the one that has the keyboard.
+        this.current()?.moveTop()
+      })
     this.keepPlace(window)
 
     const contents = window.webContents

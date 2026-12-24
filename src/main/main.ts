@@ -69,7 +69,8 @@ async function refuseToStart(message: string): Promise<void> {
 // An AppImage launcher adds --no-sandbox by itself where user namespaces are
 // restricted; the app does not run that way.
 if (goingBack) {
-  // The version before is being brought back, and this one ends.
+  // The version before is being brought back, or an installer is still at work, and
+  // this one ends.
 } else if (app.isPackaged && sandboxOff) {
   void refuseToStart(s.noSandbox)
 } else if (rootProblem) {
@@ -207,10 +208,11 @@ async function run(): Promise<void> {
     if (!updates) return
     await updates.check()
     const { mode, step, next, version, problem } = updates.state()
+    const later = updates.later()
     const text =
-      step === 'ready' ? s.updateReady : step === 'downloading' ? s.updateComing : step === 'available' ? (mode === 'tell' ? s.updateTell : s.updateMetered) : problem ? s.updateFailed : s.updateNone
+      step === 'ready' ? s.updateReady : step === 'downloading' || later ? s.updateComing : step === 'available' ? (mode === 'tell' ? s.updateTell : s.updateMetered) : problem ? s.updateFailed : s.updateNone
     const window = windows.current()
-    if (window && !quitting) await dialog.showMessageBox(window, { type: 'info', message: text.replace('{version}', next ?? version), noLink: true })
+    if (window && !quitting) await dialog.showMessageBox(window, { type: 'info', message: text.replace('{version}', next ?? later ?? version), noLink: true })
   }
 
   const ses = session.fromPartition('persist:local')
@@ -413,7 +415,11 @@ async function run(): Promise<void> {
     )
 
   // After a start still on its way out, which would be taken for this one.
-  const restart = () => void Promise.resolve(opening).then(openLocal)
+  const restart = () =>
+    void Promise.resolve(opening).then(() => {
+      updates?.startedOver()
+      return openLocal()
+    })
 
   const crashView = new CrashView({
     lang,

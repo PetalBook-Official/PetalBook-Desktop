@@ -13,7 +13,7 @@ import { bundle, developmentMark } from '../scripts/bundle.ts'
 import { packagesIn, publicHalf, signList, withoutRelease, withRelease } from '../scripts/updateList.ts'
 import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
-import { AppImage, appImageFile, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
+import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
 import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
@@ -411,6 +411,22 @@ test('a second start that fails while the app runs goes back at once; quitting e
   assert.equal(existsSync(kept), false)
 })
 
+test('Restart where the app says that it cannot start is a second start', async (t) => {
+  const dir = folderFor(t)
+  const kept = join(dir, 'running.exe')
+  writeFileSync(kept, old)
+  const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0, previous: { file: kept, sha512: sha(old) } }
+  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial })
+  const { updates } = updater(dir, 'http://127.0.0.1:1', { running: '1.1.0' })
+  // Nothing has failed yet.
+  updates.startedOver()
+  assert.equal(loadRecord(dir).trial?.starts, 1)
+  assert.equal(updates.failed(), false)
+  updates.startedOver()
+  assert.equal(loadRecord(dir).trial?.starts, 2)
+  assert.equal(updates.failed(), true)
+})
+
 test('while the running version is on trial nothing touches its way back', async (t) => {
   const dir = folderFor(t)
   const s = await server(t)
@@ -421,9 +437,12 @@ test('while the running version is on trial nothing touches its way back', async
   saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.0.0', from: '0.9.0', starts: 1, backs: 0, previous: { file, sha512: sha(old) } } })
   const u = updater(dir, s.address)
   assert.equal((await u.look()).step, 'none')
+  // Whoever asks is not told that there is none.
+  assert.equal(u.updates.later(), '1.1.0')
   assert.deepEqual(readFileSync(file), old)
   u.updates.started()
   u.clock.advance(periods.sure)
+  assert.equal(u.updates.later(), null)
   assert.equal((await u.look()).step, 'ready')
 })
 
@@ -773,7 +792,7 @@ test('asked to start again while the new file is still being checked, the app do
   const running = nsis.install(kept, () => again)
   again = true
   await running
-  assert.deepEqual(ran, [['/S', '--updated', '--force-run']])
+  assert.deepEqual(ran, [['/S', '/currentuser', '--updated', '--force-run']])
 })
 
 test('a trial start: only what the version does itself counts against it', unix, async (t) => {
@@ -836,11 +855,71 @@ test('Windows: the checked installer runs silently, and the copy of the old one 
   assert.deepEqual(readFileSync((await nsis.current(dir))!), old)
   await nsis.install({ file, sha512: sha(next) }, () => false)
   await nsis.install({ file, sha512: sha(next) }, () => true)
-  assert.deepEqual(ran, [[file, '/S', '--updated'], [file, '/S', '--updated', '--force-run']])
+  // Without /currentuser it would take the one installed for all users, when there
+  // is one too, and ask for an administrator.
+  assert.deepEqual(ran, [[file, '/S', '/currentuser', '--updated'], [file, '/S', '/currentuser', '--updated', '--force-run']])
   assert.equal(await nsis.install({ file, sha512: sha(old) }, () => true), false)
   assert.equal(ran.length, 2)
   // The folder of the copy is the one the installer writes.
   assert.match(readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8'), /petalbook-desktop-updater/)
+})
+
+test('Windows: a new installer is started once beforehand, when Windows looks through it', async (t) => {
+  const dir = folderFor(t)
+  const started: string[] = []
+  const nsis = new Nsis(dir, async () => assert.fail('nothing is installed yet'), async (file) => void started.push(file))
+  const file = join(dir, 'new.exe')
+  writeFileSync(file, next)
+  await nsis.prepare({ file, sha512: sha(next) })
+  assert.deepEqual(started, [file])
+  await assert.rejects(nsis.prepare({ file, sha512: sha(old) }), NotNow)
+  assert.equal(started.length, 1)
+  // It ends before it does anything, and before it is asked who it is for.
+  const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
+  assert.match(script, /!macro preInit\n(?:(?!!macroend)[\s\S])*"--start-only"(?:(?!!macroend)[\s\S])*Quit/)
+})
+
+test('Windows: installed for all users, whatever letters its folder has', async () => {
+  const asked: string[][] = []
+  const at = 'C:\\应用 程序\\PetalBook\\Uninstall PetalBook.exe'
+  const query = (code: number | string | null) => async (args: string[]) => (asked.push(args), code)
+  // reg.exe writes such letters as question marks: only how it ends says something.
+  assert.equal(await forAllUsers(at, query(0)), true)
+  assert.equal(await forAllUsers(at, query(1)), false)
+  // It could not be asked: better only to tell.
+  for (const code of ['ENOENT', null]) assert.equal(await forAllUsers(at, query(code)), true)
+  assert.deepEqual(asked[0], ['query', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', '/s', '/f', at, '/d'])
+})
+
+test('Windows: the app opened while its installer is at work gives way, and only then', (t) => {
+  const dir = folderFor(t)
+  const installer = join(dir, '1.1.0.exe')
+  const previous = { file: join(dir, 'running.exe'), sha512: '' }
+  const asked = join(dir, 'start')
+  const way = (running: string, busy: string | null, over = {}, later = 0) => {
+    rmSync(asked, { force: true })
+    const record = { v: 1 as const, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 0, backs: 0, previous, ...over } }
+    saveRecord(dir, record)
+    const gives = givesWay(dir, record, running, busy === null ? undefined : (file) => file === busy, Date.now() + later)
+    // Then the installer is told to open the app.
+    assert.equal(existsSync(asked), gives)
+    return gives
+  }
+  assert.equal(way('1.0.0', installer), true)
+  // One that hangs must not keep the app from opening for ever.
+  assert.equal(way('1.0.0', installer, {}, 11 * 60_000), false)
+  // Opened by the installer itself, which has not quite ended.
+  assert.equal(way('1.1.0', installer), false)
+  assert.equal(way('1.0.0', previous.file, { starts: 2, backs: 1 }), false)
+  // On the way back.
+  assert.equal(way('1.1.0', previous.file, { starts: 2, backs: 1 }), true)
+  assert.equal(givesWay(dir, { v: 1, serial: 1, left: [], failures: {} }, '1.0.0', () => true), false)
+  // A file that is not there, or merely is, is no installer at work.
+  assert.equal(way('1.0.0', null), false)
+  writeFileSync(installer, old)
+  assert.equal(way('1.0.0', null), false)
+  const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
+  assert.match(script, /!macro customInstall\n(?:(?!!macroend)[\s\S])*FileExists\} "\$EXEDIR\\start"/)
 })
 
 test('macOS: Squirrel gets the checked zip from this computer, and nobody else does', async (t) => {

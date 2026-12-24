@@ -5,7 +5,7 @@ import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { app, autoUpdater } from 'electron'
-import { AppImage, appImageFile, type Installer, Nsis, startAfter, trialStart, writable } from './install.ts'
+import { AppImage, appImageFile, forAllUsers, type Installer, Nsis, startAfter, trialStart, writable } from './install.ts'
 import { Squirrel } from './squirrel.ts'
 
 const run = promisify(execFile)
@@ -28,8 +28,10 @@ export async function installerHere(folder: string): Promise<Installer | null> {
   if (process.platform === 'win32') {
     const at = dirname(program)
     const local = process.env['LOCALAPPDATA']
-    // Without an uninstaller it was unpacked, not installed.
-    if (!local || !existsSync(join(at, `Uninstall ${app.getName()}.exe`)) || !writable(at) || (await forAll(at))) return null
+    const uninstaller = join(at, `Uninstall ${app.getName()}.exe`)
+    // Without an uninstaller it was unpacked, not installed. Installed for all
+    // users, the installer would ask for an administrator.
+    if (!local || !existsSync(uninstaller) || !writable(at) || (await forAllUsers(uninstaller, registry))) return null
     return new Nsis(local)
   }
   if (process.platform === 'darwin') {
@@ -51,12 +53,10 @@ function mayWrite(bundle: string): boolean {
   }
 }
 
-// Installed for all users: the installer would ask for an administrator.
-async function forAll(at: string): Promise<boolean> {
+// The exit code of reg.exe, or the error's when it did not run to its end.
+function registry(args: string[]): Promise<unknown> {
   const reg = join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'reg.exe')
-  const key = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall'
-  const { stdout } = await run(reg, ['query', key, '/s', '/f', at, '/d'], { windowsHide: true, timeout: 20_000 }).catch(() => ({ stdout: '' }))
-  return stdout.toLowerCase().includes(at.toLowerCase())
+  return run(reg, args, { windowsHide: true, timeout: 20_000 }).then(() => 0, (error: { code?: unknown }) => error.code)
 }
 
 // Squirrel.Mac takes a new version only from a build signed by a team.
