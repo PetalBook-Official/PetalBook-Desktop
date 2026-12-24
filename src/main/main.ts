@@ -1,8 +1,10 @@
 // PetalBook for the desktop: windows on the person's local spaces, served
 // by the engine as a child process (Core's docs/design/apps.md §6).
+// First, before anything of a new version can fail.
+import { goingBack } from './updates/atStart.ts'
 import { spawn } from 'node:child_process'
-import { accessSync, constants, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { release, tmpdir } from 'node:os'
+import { accessSync, constants, statSync, writeFileSync } from 'node:fs'
+import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -10,23 +12,27 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powe
 import core from '../../core.json'
 import { accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
-import { bridgeVersion, callsOf, channel, unsentChannel } from '../shared/bridge.ts'
+import { bridgeVersion, callsOf, channel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
-import { Supervisor, times } from './engine.ts'
+import { Supervisor, times, TooLate } from './engine.ts'
 import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
-import { jumpTasks, menuTemplate, newWindowSwitch } from './menu.ts'
+import { jumpTasks, menuTemplate, newWindowSwitch, updateItems } from './menu.ts'
 import { buildReport } from './report.ts'
+import { root, rootProblem, smokeTest } from './root.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
-import { choosePort, dataRoot, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
+import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { StartView } from './startView.ts'
 import { moveStorage } from './storage.ts'
 import { pickLanguage, strings } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
+import type { UpdateState } from '../shared/updates.ts'
+import { relaunch } from './updates/here.ts'
+import { makeUpdates } from './updates/service.ts'
 import { type Place, Windows } from './windows.ts'
 
 // Node makes the global one when it is first read. A client of the debugger that
@@ -35,32 +41,8 @@ import { type Place, Windows } from './windows.ts'
 Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
-const smokeTest = app.commandLine.hasSwitch('smoke-test')
 const noFrame = integrated(core, { packaged: app.isPackaged, trial: app.commandLine.hasSwitch('integrated-title-bar') })
 
-let root = ''
-let rootProblem = ''
-try {
-  root = dataRoot({
-    platform: process.platform,
-    appData: app.getPath('appData'),
-    home: app.getPath('home'),
-    env: process.env,
-    override: app.commandLine.getSwitchValue('data-root'),
-    ...(__DEV_SERVER__ ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
-  })
-  // Chromium's profile is kept apart from the person's pages; it also holds the
-  // single-instance lock, so it is set before that is asked for.
-  mkdirSync(join(root, 'chromium'), { recursive: true, mode: 0o700 })
-  accessSync(join(root, 'chromium'), constants.W_OK)
-  app.setPath('userData', join(root, 'chromium'))
-} catch (error) {
-  rootProblem = error instanceof Error ? error.message : String(error)
-  // For the message alone; never another data folder of this account.
-  const profile = mkdtempSync(join(tmpdir(), 'petalbook-'))
-  app.setPath('userData', profile)
-  app.on('quit', () => rmSync(profile, { recursive: true, force: true }))
-}
 if (process.platform === 'win32') app.setAppUserModelId(__DEV_SERVER__ ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
 noDictionaryDownloads()
 
@@ -86,7 +68,10 @@ async function refuseToStart(message: string): Promise<void> {
 
 // An AppImage launcher adds --no-sandbox by itself where user namespaces are
 // restricted; the app does not run that way.
-if (app.isPackaged && sandboxOff) {
+if (goingBack) {
+  // The version before is being brought back, or an installer is still at work, and
+  // this one ends.
+} else if (app.isPackaged && sandboxOff) {
   void refuseToStart(s.noSandbox)
 } else if (rootProblem) {
   void refuseToStart(`${s.noData}\n\n${rootProblem}`)
@@ -114,6 +99,8 @@ function findGit(packagedGit: string): GitProgram | null {
 }
 
 async function run(): Promise<void> {
+  // Asks the system how the app was installed, while the rest gets ready.
+  const updating = smokeTest ? Promise.resolve(null) : makeUpdates(root, (state) => tellUpdate(state))
   const paths = enginePaths({
     packaged: app.isPackaged,
     resources: process.resourcesPath,
@@ -158,8 +145,12 @@ async function run(): Promise<void> {
     },
     onCrash: (reason) => {
       lastReason = reason
+      // A new version whose engine does not stay has not started.
+      const back = !quitting && updates?.failed()
       void typing.paused().then(() => {
-        if (!quitting && engine.state === 'crashed' && localShown()) showStopped('crashed')
+        if (quitting || engine.state !== 'crashed') return
+        if (back) void giveWay()
+        else if (localShown()) showStopped('crashed')
       })
     },
   })
@@ -177,6 +168,8 @@ async function run(): Promise<void> {
   let finished = false
   // The end of the session was held up for unsent text.
   let held = false
+  // The app is to start again when it has ended.
+  let restarting = false
   // The app was started once more while this one was already on its way out.
   let again = false
   // The system is ending the session: nobody is asked, and the waits are short.
@@ -199,6 +192,28 @@ async function run(): Promise<void> {
     added: (window) => crashView.raise(window),
   })
   await downloads.prepare()
+
+  const updates = await updating
+  const noUpdates: UpdateState = { mode: 'off', step: 'none', version: app.getVersion(), next: null, progress: null, checkedAt: null, problem: null, metered: false, returnedFrom: null }
+  const updateState = () => updates?.state() ?? noUpdates
+  function tellUpdate(state: UpdateState): void {
+    for (const [id, visible] of Object.entries(updateItems(state))) {
+      const item = Menu.getApplicationMenu()?.getMenuItemById(id)
+      if (item) item.visible = visible
+    }
+    for (const { webContents } of windows.list()) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'update.changed', state)
+  }
+  // Asked for in the menu, where nothing else answers.
+  async function checkFromMenu(): Promise<void> {
+    if (!updates) return
+    await updates.check()
+    const { mode, step, next, version, problem } = updates.state()
+    const later = updates.later()
+    const text =
+      step === 'ready' ? s.updateReady : step === 'downloading' || later ? s.updateComing : step === 'available' ? (mode === 'tell' ? s.updateTell : s.updateMetered) : problem ? s.updateFailed : s.updateNone
+    const window = windows.current()
+    if (window && !quitting) await dialog.showMessageBox(window, { type: 'info', message: text.replace('{version}', next ?? later ?? version), noLink: true })
+  }
 
   const ses = session.fromPartition('persist:local')
   // A link followed, or text sent, while the engine is down still belongs to
@@ -286,7 +301,9 @@ async function run(): Promise<void> {
   // Quit without losing the last words (§6.3): close the windows while the
   // engine still runs, wait for what is being written, then stop it. When the
   // web knows the shell, app.quitting and app.readyToQuit go before this.
-  async function quit(options: { ask: boolean }): Promise<void> {
+  // restart: the app starts again, with its pages where they were.
+  async function quit(options: { ask: boolean; restart?: boolean }): Promise<void> {
+    if (options.restart) restarting = true
     if (!options.ask) {
       hurry.abort()
       // Nobody is asked about downloads either, and their parts go at once.
@@ -330,7 +347,7 @@ async function run(): Promise<void> {
     // wait for.
     const sending = running || (account !== null && windows.list('account').length > 0)
     downloads.giveUp()
-    if (!(await windows.closeAll({ hurry: hurry.signal, ...(sending ? {} : { deadline: 100 }) }))) {
+    if (!(await windows.closeAll({ hurry: hurry.signal, pages: restarting, ...(sending ? {} : { deadline: 100 }) }))) {
       quitting = false
       return stays()
     }
@@ -342,11 +359,10 @@ async function run(): Promise<void> {
     await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
     ses.flushStorageData()
     finished = true
-    if (again && !hurry.signal.aborted) {
-      // An AppImage runs from a mount that goes with this process.
-      const appImage = process.env['APPIMAGE']
-      app.relaunch(appImage ? { execPath: appImage } : {})
-    }
+    // The app may be started once more while the new version is still checked.
+    const startAgain = () => again || restarting
+    if (hurry.signal.aborted) updates?.leave()
+    else if (!(await updates?.end(startAgain)) && startAgain()) relaunch()
     app.quit()
   }
 
@@ -361,6 +377,7 @@ async function run(): Promise<void> {
   // The app is not quit after all. A window may have been opened for the
   // question, or the engine have stopped while it was asked.
   function stays(): void {
+    restarting = false
     windows.stays()
     if (engine.state === 'crashed') showStopped()
   }
@@ -398,7 +415,11 @@ async function run(): Promise<void> {
     )
 
   // After a start still on its way out, which would be taken for this one.
-  const restart = () => void Promise.resolve(opening).then(openLocal)
+  const restart = () =>
+    void Promise.resolve(opening).then(() => {
+      updates?.startedOver()
+      return openLocal()
+    })
 
   const crashView = new CrashView({
     lang,
@@ -440,13 +461,28 @@ async function run(): Promise<void> {
       // Not of an engine that stopped again meanwhile.
       if (!engine.ready) return
       crashView.drop()
-      if (!smokeTest && !quitting && localShown()) windows.restore(local)
+      if (quitting) return
+      if (!smokeTest && localShown()) windows.restore(local)
+      updates?.started()
     } catch (error) {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
-      if (smokeTest) return smokeFailed(lastReason)
+      if (smokeTest) return smokeFailed(lastReason, error instanceof TooLate)
+      // A new version that fails for the second time gives way to the one before.
+      if (updates?.failed()) return giveWay()
       showStopped('startFailed')
     }
+  }
+
+  async function giveWay(): Promise<void> {
+    quitting = true
+    await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 })
+    await engine.stop()
+    flushPages()
+    finished = true
+    // Not brought back: the next start decides again.
+    if (!(await updates?.back())) relaunch()
+    app.quit()
   }
 
   async function showPlace(): Promise<void> {
@@ -480,7 +516,12 @@ async function run(): Promise<void> {
     // Again for a window closed and asked for anew meanwhile. A window that was
     // closed is not made again unasked. An engine that was started since shows
     // the place itself.
-    while (engine.ready === ready && startView.waiting()) await startView.enter(await enterUrl(ready))
+    while (engine.ready === ready && startView.waiting()) {
+      const page = windows.pageOf(startView.waiting()!)
+      // The cookie first, then the page it had before an update.
+      if (page) await ses.fetch(await enterUrl(ready))
+      await startView.enter(page ?? (await enterUrl(ready)))
+    }
     if (open.length === 0) return
     // After a restart. A new cookie first; then each window loads its path
     // again. A page holding text the engine lacks refuses the reload, stays as
@@ -504,7 +545,8 @@ async function run(): Promise<void> {
   function showAccount(server: Place): void {
     const window = windows.lastUsed('account')
     if (window) return windows.focus(window)
-    void windows.show(`${server.origin()}/`, windows.open(`${server.origin()}/`, server))
+    const opened = windows.open(`${server.origin()}/`, server)
+    void windows.show(windows.pageOf(opened) ?? `${server.origin()}/`, opened)
     if (!smokeTest) windows.restore(server)
   }
 
@@ -551,6 +593,11 @@ async function run(): Promise<void> {
     downloadsState: () => downloads.icon(),
     mayShowDownloads: () => false,
     showDownloads: () => {},
+    updateState,
+    checkForUpdate: async () => updates?.check(),
+    downloadUpdate: () => void updates?.download(),
+    mayRestartToUpdate: () => false,
+    restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
   const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
     place?.id === 'account'
@@ -592,6 +639,7 @@ async function run(): Promise<void> {
     downloadsState: () => downloads.draws(window.webContents),
     mayShowDownloads: () => window.isFocused(),
     showDownloads: (icon) => downloads.toggle(window, icon),
+    mayRestartToUpdate: () => window.isFocused() && updateState().step === 'ready',
   })
   const calls = callsOf(process.platform, noFrame)
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
@@ -666,6 +714,16 @@ async function run(): Promise<void> {
           showData: () => void shell.openPath(root),
           copyDiagnostics,
           projectPage: () => void shell.openExternal(projectPage),
+          ...(updates
+            ? {
+                update: {
+                  check: () => void checkFromMenu(),
+                  restart: () => void quit({ ask: true, restart: true }),
+                  download: () => void updates.download(),
+                  get: () => void shell.openExternal(projectPage),
+                },
+              }
+            : {}),
           ...(account ? { account: () => showAccount(account.place), localPages: showLocalPages } : {}),
         },
         !app.isPackaged,
@@ -687,9 +745,10 @@ async function run(): Promise<void> {
     window.webContents.on('did-navigate', canSave)
   })
 
-  // --smoke-test: load the app, say so in one line, quit.
-  function smokeFailed(reason: string): void {
-    report({ ok: false, reason })
+  // --smoke-test: load the app, say so in one line, quit. late: only the time ran
+  // out, which the version before does not hold against this one.
+  function smokeFailed(reason: string, late: boolean): void {
+    report({ ok: false, reason, late })
     void engine.stop().then(() => app.exit(1))
   }
   function report(result: object): void {
@@ -718,9 +777,13 @@ async function run(): Promise<void> {
     await quit({ ask: false })
   }
 
-  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time'), 60_000).unref()
+  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), 60_000).unref()
+  updates?.start()
   // The server's window never waits for the engine.
-  if (account && !smokeTest) return showAccount(account.place)
+  if (account && !smokeTest) {
+    updates?.started()
+    return showAccount(account.place)
+  }
   await openLocal()
   if (smokeTest && engine.ready) await smoke()
 }

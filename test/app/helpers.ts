@@ -119,7 +119,7 @@ export async function placePage(electron: ElectronApplication): Promise<Page> {
   const find = () => electron.windows().find((w) => /^http:.*\/s\//.test(w.url()))
   await until(() => find() !== undefined && startScreen(electron) === undefined, 'the page of the place', 60_000)
   const page = find()!
-  await page.waitForSelector('h1')
+  await page.waitForSelector('h1:visible, .ProseMirror:visible')
   return page
 }
 

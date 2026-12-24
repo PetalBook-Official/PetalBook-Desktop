@@ -62,7 +62,10 @@ interface Child {
   exited: Promise<string>
 }
 
-type Attempt = { ready: Ready } | { failed: string; exited: boolean; waited?: boolean }
+// Nothing went wrong but the time: this computer may only be slow.
+export class TooLate extends Error {}
+
+type Attempt = { ready: Ready } | { failed: string; exited: boolean; waited?: boolean; late?: boolean }
 
 export class Supervisor {
   state: EngineState = 'idle'
@@ -151,7 +154,7 @@ export class Supervisor {
         }
       }
       this.state = 'crashed'
-      throw new Error(result.failed)
+      throw result.late ? new TooLate(result.failed) : new Error(result.failed)
     }
   }
 
@@ -212,7 +215,7 @@ export class Supervisor {
       }
     }
     await this.end(child, times.grace)
-    return { failed, exited: false }
+    return { failed, exited: false, late: typeof line === 'object' }
   }
 
   private async end(child: Child, timeout: number): Promise<void> {

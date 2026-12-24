@@ -1,24 +1,49 @@
 ; What the installer does beyond electron-builder's own script.
 
-; The packager keeps a copy of the whole installer for an updater. This app has
-; none yet, and the uninstaller would leave the copy behind.
-!macro removeInstallerCopy
-  ${if} $installMode == "all"
-    SetShellVarContext current
-  ${endif}
-  Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
-  RMDir "$LOCALAPPDATA\petalbook-desktop-updater"
-  ${if} $installMode == "all"
-    SetShellVarContext all
-  ${endif}
+; Started with --start-only it ends before it does anything. The app does this with
+; a new version's installer, for Windows to look through it while the person still
+; works (src/main/updates/install.ts). Later versions must keep it.
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "--start-only" $R1
+    ${ifNot} ${errors}
+      SetErrorLevel 0
+      Quit
+    ${endif}
+    ClearErrors
+  !endif
 !macroend
 
+; The app was opened while this installer replaced it, and has left it to this one
+; to open the new version (givesWay in src/main/updates/install.ts).
 !macro customInstall
-  !insertmacro removeInstallerCopy
+  ${if} ${isUpdated}
+  ${andIf} ${FileExists} "$EXEDIR\start"
+    Delete "$EXEDIR\start"
+    ${ifNot} ${isForceRun}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "--updated"
+    ${endif}
+  ${endif}
 !macroend
 
+; The installer keeps a copy of itself, from which the app comes back when a later
+; version does not start (docs/updates.md). It goes with the app, but not when a
+; new version replaces it: the old uninstaller runs then too. So does what the app
+; has downloaded of a new version.
 !macro customUnInstall
-  !insertmacro removeInstallerCopy
+  ${ifNot} ${isUpdated}
+    ${if} $installMode == "all"
+      SetShellVarContext current
+    ${endif}
+    Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+    RMDir "$LOCALAPPDATA\petalbook-desktop-updater"
+    RMDir /r "$APPDATA\${PRODUCT_FILENAME}\updates"
+    ${if} $installMode == "all"
+      SetShellVarContext all
+    ${endif}
+  ${endif}
 !macroend
 
 !ifdef BUILD_UNINSTALLER

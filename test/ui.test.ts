@@ -227,17 +227,20 @@ test('what interrupts typing waits for a pause, but not for ever', async () => {
   assert.equal(shown, true)
 })
 
-test('the installer: words for both languages, and the kept copy of it goes', () => {
+test('the installer: words for both languages, and its copy goes with the app', () => {
   const { nsis } = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { nsis: { installerLanguages: string[] } }
   assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN'])
   const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
   for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
-  // At the end of installing, and when a copy an older version left is uninstalled.
-  assert.equal(script.match(/insertmacro removeInstallerCopy/g)?.length, 2)
-  // That copy and its folder once it is empty, and nothing else of the person's.
+  // Not when a new version replaces the app, which may have to come back from it.
+  assert.match(script, /macro customUnInstall\n\s*\$\{ifNot\} \$\{isUpdated\}/)
+  // The copy, its folder once it is empty and what was downloaded of new versions;
+  // nothing else of the person's. And the app's word to the installer.
   assert.deepEqual(script.split('\n').map((line) => line.trim()).filter((line) => /delete|rmdir/i.test(line) && !/^(;|LangString)/.test(line)), [
+    'Delete "$EXEDIR\\start"',
     'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
     'RMDir "$LOCALAPPDATA\\petalbook-desktop-updater"',
+    'RMDir /r "$APPDATA\\${PRODUCT_FILENAME}\\updates"',
   ])
   const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
   assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])

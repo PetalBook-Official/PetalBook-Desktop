@@ -2,7 +2,7 @@
 // time, and back after a restart.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
 import type { AddressInfo } from 'node:net'
@@ -93,6 +93,56 @@ test('two windows come back after a restart, each where it was', async (t) => {
   await until(async () => (await windows(again)).every((w) => /\/s\//.test(w.url)), 'both pages')
   const found = (await windows(again)).map((w) => w.bounds).sort((p, q) => p.x - q.x)
   assert.deepEqual(found, places)
+})
+
+test('windows that were kept with their pages, as before an update, open them once', async (t) => {
+  const { app, run } = await start(t)
+  const paths = [new URL(await newPage(run.page, 'One')).pathname, new URL(await newPage(run.page, 'Two')).pathname]
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+  const file = join(app.data, 'app.json')
+  const settings = JSON.parse(readFileSync(file, 'utf8'))
+  const place = { x: 40, y: 50, width: 800, height: 600, maximized: false }
+  settings.windows = [{ ...place, path: paths[0] }, { ...place, x: 300, path: paths[1] }, { ...place, x: 400, path: '//elsewhere.example/' }]
+  writeFileSync(file, JSON.stringify(settings))
+
+  const again = await app.launch()
+  await count(again, 3)
+  const open = async () => (await windows(again)).map((w) => new URL(w.url || 'about:blank').pathname)
+  await until(async () => (await open()).filter((path) => paths.includes(path)).length === 2, 'both pages')
+  await until(async () => (await windows(again)).every((w) => w.url.startsWith('http://127.0.0.1:')), 'no other site')
+  await again.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await again.exited
+  const kept = JSON.parse(readFileSync(file, 'utf8')).windows as { path?: string }[]
+  assert.deepEqual([kept.length, kept.some((w) => w.path !== undefined)], [3, false])
+})
+
+test('windows that come back stay behind the one last used', async (t) => {
+  const { app, run } = await start(t)
+  await added(run, () => newWindow(run))
+  await run.page.waitForTimeout(800)
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+
+  // A window that is shown lies on top on Windows, also one that does not get the
+  // keyboard. There is no order to ask for without a display: only what was called.
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(
+    first,
+    `globalThis.raised = []
+    require('electron').app.on('browser-window-created', (_event, window) => {
+      for (const name of ['show', 'showInactive', 'moveTop']) {
+        const call = window[name].bind(window)
+        window[name] = () => (globalThis.raised.push(name + ' ' + window.id), call())
+      }
+    })`,
+  )
+  const again = await app.launch({}, [], first)
+  await count(again, 2)
+  const raised = () => again.electron.evaluate(() => (globalThis as unknown as { raised: string[] }).raised)
+  await until(async () => (await raised()).some((call) => call.startsWith('showInactive')), 'the second window')
+  const [used] = await windows(again)
+  assert.equal((await raised()).at(-1), `moveTop ${used!.id}`)
 })
 
 test('the first window closed: the place kept is that of the one left', async (t) => {

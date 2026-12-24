@@ -1,0 +1,246 @@
+# The app updates itself
+
+[中文](updates.zh-CN.md)
+
+The app looks for a new version by itself, fetches it quietly and, once it is
+ready, offers a restart. Nobody is asked anything, and it never restarts by
+itself. This describes the desktop app only; how the web app shows it is Core's.
+
+## The updater is our own
+
+| | electron-updater 6.8 (the stable line) | Our own |
+|---|---|---|
+| Who is believed | the server: the list with the hashes is not signed (that comes with version 7, an alpha). An AppImage has no check beyond it | a key built into the app |
+| An old list served again | not noticed | refused |
+| A version that does not start | nothing | the one before comes back |
+| An interrupted download | starts again | goes on |
+| What is sent | an identifier of the installation | platform, architecture, version |
+| Only the difference | yes | no: whole files (105 to 140 MB) |
+
+What is hard to get right stays with the packager and the system: the NSIS
+installer replaces the app on Windows, Electron's `autoUpdater` (Squirrel.Mac)
+on macOS. Ours is the list, the download, the checks and the way back
+(`src/main/updates/`). It needs no further package. Fetching only the difference
+can be added later without a change to the list's meaning for older apps.
+
+## The address and the keys
+
+`build/updates.json` holds the address and the public keys; both are compiled in.
+While its address is `null` the app has no updater, and the release check refuses
+to release it: a version that cannot update itself would stay behind for good.
+
+- The address is https. Redirects are not followed. It has nothing to do with
+  the server an account is on, and no page or server can change it.
+- For trials `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
+  at build time replaces the file. It takes this computer's own address only and
+  marks the build as a development build, which a release refuses.
+- Several keys may be listed, so that a new one can be brought in: first a
+  version that knows both, then lists signed with the new one. The first of those
+  is made from the last list of the old key: `--key <new key> --list <the current
+  updates.json> --old-key <public half of the old key>`. The numbers go on that way;
+  a list begun anew would be refused as older.
+
+## The list
+
+`<address>/updates.json`, at most 1 MiB:
+
+```json
+{ "signed": "<the list, as text>", "signatures": ["<base64>"] }
+```
+
+A signature is Ed25519 over the bytes `petalbook-desktop-updates-v1\n` followed by
+the text of `signed`. One signature by one of the app's keys is enough. The text:
+
+```json
+{
+  "v": 1,
+  "serial": 12,
+  "releases": [
+    {
+      "version": "1.1.0",
+      "date": "2027-02-01",
+      "packages": [
+        { "os": "linux", "arch": "x64", "name": "PetalBook-1.1.0-linux-x86_64.AppImage", "size": 126877696, "sha512": "<hex>" },
+        { "os": "mac", "arch": "arm64", "name": "PetalBook-1.1.0-mac-arm64.zip", "size": 127926272, "sha512": "<hex>", "system": "13.0" }
+      ]
+    }
+  ]
+}
+```
+
+- A package is at `<address>/<name>`; a name holds letters, digits, `.`, `_`
+  and `-` only.
+- `serial` grows with every list. A list with a smaller one than the app has seen
+  is refused. The app knows the number from its own state and from the last list,
+  which it keeps, so losing one of them does not matter.
+- A version is three numbers. Only one higher than the running one is taken, and
+  this is looked at again just before it is installed.
+- `system`, when given, is the oldest system version it runs on; an older system
+  is offered the newest release that suits it.
+- Earlier releases stay in the list: the way back on Windows and macOS is the
+  package of the version that runs. A release that is taken out is no longer
+  offered; its download is ended, and one already downloaded or ready is dropped, as
+  soon as a check has read the list (on macOS not once it is ready: the system has it
+  then).
+
+Not covered: someone who controls the address or the network can withhold a new
+list, which looks the same as being offline. The time of the last check that
+worked is in the state below.
+
+## What happens
+
+1. 30 seconds after the start and then every 4 hours the list is fetched. After
+   a failure it is tried again after 10 minutes, then at growing intervals up to 4
+   hours. Failures of the list and of a package are counted apart: a good list does
+   not make a package that fails be fetched sooner.
+2. The package goes into the folder `updates` of the app's data. An interrupted
+   download goes on where it stopped, also after a restart and after an error of the
+   server. On a metered connection (known on Windows, and on Linux with
+   NetworkManager) the app only says that there is a version, until the person asks
+   for it.
+3. Size and SHA-512 are compared with the signed list. What differs is deleted.
+   Nothing is run or handed on before, and the hash is taken again right before
+   the installation.
+4. The version is made ready (below), and the app says so.
+5. **Restart to update** goes the way of Quit: unfinished downloads are asked
+   about, unsent text is sent or kept, windows are closed, the engine stops.
+   Whoever keeps a window open there cancels the restart. Afterwards every
+   window opens with its page where it was. Not pressed, the version is installed
+   at the next quit, and the next start is an ordinary one. When the system ends
+   the session nothing is installed (except on macOS); that waits for the next quit.
+
+What is sent is a request for these files with
+`User-Agent: PetalBook/<version> (<os>; <arch>)`: no cookie, no identifier, no
+language, nothing about accounts or pages. As with every request, the server
+sees the network address it comes from.
+
+## By system
+
+| | How | Only tells |
+|---|---|---|
+| Linux, AppImage | The new file is placed beside the old one (under a name of its own for each data folder), started once out of sight with an empty data folder (`--smoke-test`) and, if that works, takes the old one's name with one rename. The file's name stays as it is, also with a version in it, because shortcuts point there | its folder cannot be written |
+| Linux, .deb | | always: the system's package tool installs it |
+| Windows | The installer is started once out of sight as soon as it is there (`--start-only`, which ends at once), because Windows looks through a new program at its first start, for half a minute at times. Then it runs silently (`/S /currentuser --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
+| macOS | Squirrel.Mac takes the zip from an address on this computer | the build has no Developer ID signature, it runs from the disk image, or the folder cannot be written |
+
+**macOS needs a signed build.** Squirrel.Mac takes a version only if it satisfies
+the code signature of the running one, which an ad hoc signature never does. Until
+there is a certificate the app on macOS only tells.
+
+"Only tells" means: the state says that there is a version and the menu opens the
+project page. Nothing is downloaded.
+
+Later versions must keep `--smoke-test` with `--data-root`, and `smoke.json` with
+its `ok` and `late` (only the time ran out), and in the Windows installer
+`--start-only` and the file `start` beside it (below): the version before relies on them.
+
+## When it goes wrong
+
+- No network, a refused list, a full disk, a package that differs: the running
+  version goes on, and it is tried again later.
+- A version whose trial start fails twice is left out. What is not its fault does
+  not count: a full disk or another error of a file, a trial that ran out of time or
+  was ended from outside, an AppImage that was replaced since the app started.
+- An installation that did not take place is tried three times, then this version
+  is left out. It does not count when the new file is missing or has changed.
+- **A version that fails to start twice is replaced by the one before, and is not
+  offered again** (a later one is). A start is counted before anything else of the
+  app runs, and counts as a success once the page has been there for 10 seconds.
+  Quitting earlier counts as neither. An engine that ends within these 10 seconds is
+  a failed start, and Restart in the window that says so is the next one. When the
+  second start fails while the app can still say so (the engine does not start or
+  does not stay), it goes back at once; otherwise at the third start.
+- Going back is tried twice, also when the app cannot replace itself at that moment
+  (its folder has become read-only). After that the version starts as it is and says
+  what is wrong.
+- As long as going back is possible, no further version is fetched. When it is not
+  (nothing to go back to, or tried twice), a later version is taken as usual, as it
+  may be the repair.
+- For this the version before is kept until the new one has started: on Linux a
+  copy of the file, on Windows its installer (the one electron-builder's installer
+  leaves in `%LOCALAPPDATA%\petalbook-desktop-updater`), on macOS its zip. If it is
+  not there it is fetched first, with the same checks. A running version that the
+  list does not hold is updated without a way back.
+
+Limits:
+
+- On Windows and macOS a version whose program does not even get as far as our
+  first line cannot bring the old one back. On Linux the trial start catches it.
+- Going back brings back the program, not the data. **A version must leave the
+  data readable for the one before it**, at least until it has started once. That
+  is a rule for the engine, not something the shell can check.
+- Opened on Windows while its installer is at work (up to a minute after quitting),
+  the app ends at once and leaves the file `start` beside the installer, which then
+  opens the new version. For some seconds there is no program file at all: Windows
+  then says that the shortcut has a problem. Later it works.
+- A restart on Windows takes up to a minute or more without any window, most of it
+  Windows looking through the new files.
+- A program that runs with the person's rights can change the app and its folder.
+  The checks protect the way from us to the computer, not against that.
+
+## For the web app (Core)
+
+Calls of `window.petalbookShell` (bridge 1; listed in `calls`, so an older app
+is recognized by their absence). None takes a payload.
+
+| Call | Answer |
+|---|---|
+| `update.state` | the state below |
+| `update.check` | looks now; answers with the state when the look is over, not the download |
+| `update.download` | downloads what was only told because of a metered connection; answers with the state at once |
+| `update.restart` | restarts into the version that is ready. `denied` when none is, or when the window is not in front. The answer may not arrive, as the page is closed |
+
+The event `update.changed` carries the state whenever it changes, to every window.
+
+```ts
+interface UpdateState {
+  // self: the app updates itself. tell: it only says that there is a version.
+  // off: this build has no updater; show nothing.
+  mode: 'self' | 'tell' | 'off'
+  step: 'none' | 'checking' | 'available' | 'downloading' | 'ready'
+  // The running version.
+  version: string
+  // The new one, from 'available' on; otherwise null.
+  next: string | null
+  // 0 to 1 while downloading, otherwise null.
+  progress: number | null
+  // The last look that worked, ms since 1970, or null.
+  checkedAt: number | null
+  // Why the last look or download did not work, or null. offline: no answer.
+  // refused: signature, serial or hash. space: the disk is full.
+  problem: 'offline' | 'refused' | 'space' | 'failed' | null
+  // 'available' in mode self: waits for update.download.
+  metered: boolean
+  // The version that did not start and was replaced by this one, or null.
+  returnedFrom: string | null
+}
+```
+
+- The foot of the sidebar shows a line with a button only at `step: 'ready'`.
+- Settings > About shows `version`, `checkedAt`, a button for `update.check`, and
+  what `step`, `problem` and `returnedFrom` say. At `available` in mode `tell` it
+  says that a version exists; in mode `self` (metered) it offers `update.download`.
+- While a newer version than the ready one is downloaded, `ready` stays.
+
+Until then the menu has it: Help (macOS: the app's menu) > Check for Updates…,
+and, when it applies, Restart to Update, Download Update or Get the New Version….
+Only this menu item, chosen by a person, answers with a message box.
+
+## Before a release
+
+1. Decide the address and write it to `build/updates.json`. It must serve
+   `updates.json` uncached, and should answer `Range`.
+2. Make a key where it will stay, never on a build server, and keep a copy apart:
+   `openssl genpkey -algorithm ed25519 -out updates-key.pem`. Without it no installed
+   app can be updated again. `node scripts/updateList.ts key --key updates-key.pem`
+   prints the public half for `build/updates.json`.
+3. macOS: a Developer ID certificate, hardened runtime and notarization
+   (`electron-builder.json`, `scripts/sign.cjs` sign ad hoc today).
+4. Windows: a code signing certificate. Updating works without it, but Smart App
+   Control and some virus scanners stop unsigned installers.
+5. For each release, with the packages of all systems in one folder:
+   `node scripts/updateList.ts add --key updates-key.pem --version 1.1.0 --files <folder> --list <the current updates.json> --out updates.json`.
+   Without `--list` a new list is begun, which is right only for the very first.
+   Upload the packages first, the list last. `withdraw` with the same options (without
+   `--files`) takes a release out.
+6. Go through the update rows of [the checklist](checklist.md).

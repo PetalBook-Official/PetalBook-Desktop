@@ -22,7 +22,7 @@
     "onlyLoadAppFromAsar": true
   },
   "mac": {
-    "target": ["dmg"],
+    "target": ["dmg", "zip"],
     "category": "public.app-category.productivity",
     "icon": "build/PetalBook.icon",
     "identity": "-",

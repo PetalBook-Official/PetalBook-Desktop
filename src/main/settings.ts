@@ -13,7 +13,8 @@ export interface Rect {
 }
 
 // account: it showed the server's place.
-export type SavedWindow = Rect & { maximized: boolean; account?: true }
+// path: of its page, to be opened there at the next start.
+export type SavedWindow = Rect & { maximized: boolean; account?: true; path?: string }
 
 export interface Settings {
   v: 1
@@ -57,9 +58,9 @@ const isPort = (v: unknown): v is number => Number.isInteger(v) && (v as number)
 
 function readWindow(v: unknown): SavedWindow | undefined {
   if (typeof v !== 'object' || v === null) return undefined
-  const { x, y, width, height, maximized, account } = v as Record<string, unknown>
+  const { x, y, width, height, maximized, account, path } = v as Record<string, unknown>
   if (![x, y, width, height].every(Number.isInteger)) return undefined
-  return { x: x as number, y: y as number, width: width as number, height: height as number, maximized: maximized === true, ...(account === true ? { account } : {}) }
+  return { x: x as number, y: y as number, width: width as number, height: height as number, maximized: maximized === true, ...(account === true ? { account } : {}), ...(typeof path === 'string' ? { path } : {}) }
 }
 
 // loadSettings returns null when there is no usable file; an unusable one is
