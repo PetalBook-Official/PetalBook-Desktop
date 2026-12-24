@@ -1,5 +1,60 @@
 ; What the installer does beyond electron-builder's own script.
 
+!include "LogicLib.nsh"
+!ifndef BUILD_UNINSTALLER
+  !include "updating.nsh"
+!endif
+
+; Whether the app still runs. electron-builder asks PowerShell for it, three times
+; here and three times in the uninstaller of the version before: 20 seconds of an
+; update. An app that replaces itself is ending already, and Windows lets nobody
+; write to a program that runs, so its files tell it at once. Only when they stay in
+; use for 10 seconds is it done the long way, which ends the app.
+!include "getProcessInfo.nsh"
+Var pid
+Var inUse
+Var waited
+
+!macro tryFile FILE
+  ${if} $inUse == 0
+  ${andIf} ${FileExists} "${FILE}"
+    ClearErrors
+    FileOpen $R0 "${FILE}" a
+    ${if} ${errors}
+      StrCpy $inUse 1
+    ${else}
+      FileClose $R0
+    ${endif}
+    ClearErrors
+  ${endif}
+!macroend
+
+!macro customCheckAppRunning
+  ; Here electron-builder's macros are known and not used yet.
+  !ifndef BUILD_UNINSTALLER
+    !include "extract.nsh"
+  !endif
+  StrCpy $inUse 1
+  ${if} ${isUpdated}
+    StrCpy $waited 0
+    ${do}
+      StrCpy $inUse 0
+      !insertmacro tryFile "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      !insertmacro tryFile "$INSTDIR\resources\engine\petalbook-engine.exe"
+      ${if} $inUse == 0
+      ${orIf} $waited >= 100
+        ${exitDo}
+      ${endif}
+      IntOp $waited $waited + 1
+      Sleep 100
+    ${loop}
+  ${endif}
+  ${if} $inUse == 1
+    !insertmacro IS_POWERSHELL_AVAILABLE
+    !insertmacro _CHECK_APP_RUNNING
+  ${endif}
+!macroend
+
 ; Started with --start-only it ends before it does anything. The app does this with
 ; a new version's installer, for Windows to look through it while the person still
 ; works (src/main/updates/install.ts). Later versions must keep it.
@@ -9,6 +64,10 @@
     ClearErrors
     ${GetOptions} $R0 "--start-only" $R1
     ${ifNot} ${errors}
+      ${GetOptions} $R0 "--updating" $R1
+      ${ifNot} ${errors}
+        Call showUpdating
+      ${endif}
       SetErrorLevel 0
       Quit
     ${endif}

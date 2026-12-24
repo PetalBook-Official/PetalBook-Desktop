@@ -127,12 +127,35 @@ sees the network address it comes from.
 the code signature of the running one, which an ad hoc signature never does. Until
 there is a certificate the app on macOS only tells.
 
+**The window during a restart on Windows.** Replacing the app takes half a minute to a
+minute, so a small window says "Updating PetalBook" meanwhile (`build/updating.nsh`).
+
+- It is the new version's installer once more, started with `--start-only --updating`:
+  the file has just been checked, Windows has looked through it, and it lies outside
+  the folder that is replaced. electron-builder's own progress window was not taken: it
+  is the whole wizard, in the language of Windows, without a dark look, and it ends
+  with the installer, before the app is there.
+- The app passes texts, theme and place on in variables of the environment
+  (`PETALBOOK_…`, `showWhile` in `install.ts`). Closing the window changes nothing.
+- It goes when a window of the app is on the screen. When the installer ends with an
+  error, or no window comes within 90 seconds of its end, or after 10½ minutes in all,
+  it goes too and starts the app that is there, old or new. When there is none left it
+  says that PetalBook must be installed again.
+- It comes with a restart and with the way back, never when a version is installed at
+  quit.
+
+**What the installer leaves out when the app replaces itself** (`build/installer.nsh`,
+`build/extract.nsh`): it sees from the app's files whether the app still runs, where
+electron-builder starts PowerShell six times (20 s), and it unpacks right into the
+emptied folder instead of unpacking and then copying.
+
 "Only tells" means: the state says that there is a version and the menu opens the
 project page. Nothing is downloaded.
 
 Later versions must keep `--smoke-test` with `--data-root`, and `smoke.json` with
 its `ok` and `late` (only the time ran out), and in the Windows installer
-`--start-only` and the file `start` beside it (below): the version before relies on them.
+`--start-only`, `--updating` with its variables, and the file `start` beside it
+(below): the version before relies on them.
 
 ## When it goes wrong
 
@@ -169,12 +192,16 @@ Limits:
 - Going back brings back the program, not the data. **A version must leave the
   data readable for the one before it**, at least until it has started once. That
   is a rule for the engine, not something the shell can check.
-- Opened on Windows while its installer is at work (up to a minute after quitting),
+- Opened on Windows while its installer is at work (up to half a minute after quitting),
   the app ends at once and leaves the file `start` beside the installer, which then
   opens the new version. For some seconds there is no program file at all: Windows
   then says that the shortcut has a problem. Later it works.
-- A restart on Windows takes up to a minute or more without any window, most of it
-  Windows looking through the new files.
+- A restart on Windows takes half a minute to a minute, most of it Windows looking
+  through the new program at its first start. The window above is there from about a
+  second after the last one closed; on a busy disk it took 6 seconds, as the
+  installer's hash is taken first.
+- Opened after a quit while the installer works, the app shows nothing until the new
+  version opens (about 15 s, then its first start).
 - A program that runs with the person's rights can change the app and its folder.
   The checks protect the way from us to the computer, not against that.
 

@@ -6,13 +6,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, win32 } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { bundle, developmentMark } from '../scripts/bundle.ts'
 import { packagesIn, publicHalf, signList, withoutRelease, withRelease } from '../scripts/updateList.ts'
 import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
+import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
 import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
@@ -787,12 +788,12 @@ test('asked to start again while the new file is still being checked, the app do
   assert.equal(await quits.install(kept, () => false), true)
 
   const ran: string[][] = []
-  const nsis = new Nsis(dir, async (_file, args) => (ran.push(args), true))
+  const nsis = new Nsis(dir, shown, async (_file, args) => (ran.push(args), 7))
   again = false
   const running = nsis.install(kept, () => again)
   again = true
   await running
-  assert.deepEqual(ran, [['/S', '/currentuser', '--updated', '--force-run']])
+  assert.deepEqual(ran[0], ['/S', '/currentuser', '--updated', '--force-run'])
 })
 
 test('a trial start: only what the version does itself counts against it', unix, async (t) => {
@@ -843,10 +844,51 @@ test('an AppImage is known by its mount, not by an inherited variable', unix, (t
   assert.equal(appImageFile({}, '/opt/PetalBook/petalbook'), null)
 })
 
+const shown = () => ({ title: 'Updating', line: 'It opens by itself', failed: 'Install it again', font: 'Segoe UI', theme: 'dark' as const, program: 'C:\\应用 程序\\PetalBook.exe', x: 10, y: -20 })
+
+test('Windows: the window of an update knows what it waits for, and only a restart has one', async (t) => {
+  const dir = folderFor(t)
+  const file = join(dir, 'new.exe')
+  writeFileSync(file, next)
+  const kept = { file, sha512: sha(next) }
+  const variables: (Record<string, string> | undefined)[] = []
+  let second = 8
+  const nsis = new Nsis(dir, shown, async (_file, args, env) => (variables.push(env), args.includes('--updating') ? second : 7))
+  assert.equal(await nsis.install(kept, () => false), true)
+  assert.deepEqual(variables, [undefined])
+  assert.equal(await nsis.back(kept), true)
+  assert.deepEqual(variables[2], {
+    PETALBOOK_TITLE: 'Updating', PETALBOOK_LINE: 'It opens by itself', PETALBOOK_FAILED: 'Install it again', PETALBOOK_FONT: 'Segoe UI',
+    PETALBOOK_THEME: 'dark', PETALBOOK_PROGRAM: 'C:\\应用 程序\\PetalBook.exe', PETALBOOK_X: '10', PETALBOOK_Y: '-20', PETALBOOK_INSTALLER: '7',
+  })
+  // Every one of them is read there, and no other.
+  const script = readFileSync(new URL('../build/updating.nsh', import.meta.url), 'utf8')
+  assert.deepEqual([...new Set(script.match(/PETALBOOK_[A-Z]+/g))].sort(), Object.keys(variables[2]!).sort())
+  // It waits longer than the app gives way, or the app it starts would end at once.
+  assert.ok(Number(/!define UPD_LONGEST (\d+)/.exec(script)?.[1]) > 10 * 60_000)
+  // Without the window the version is installed all the same, and without the
+  // installer there is none.
+  second = 0
+  assert.equal(await nsis.install(kept, () => true), true)
+  let runs = 0
+  const broken = new Nsis(dir, () => assert.fail('no window'), async () => (runs++, 0))
+  await assert.rejects(broken.install(kept, () => true))
+  assert.equal(runs, 1)
+  const unknown = new Nsis(dir, () => { throw new Error('no screen') }, async () => 7)
+  assert.equal(await unknown.install(kept, () => true), true)
+})
+
+test('Windows: the installer looks at the files that run', () => {
+  const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
+  const { engine } = enginePaths({ packaged: true, resources: '$INSTDIR\\resources', appRoot: '', platform: 'win32', arch: 'x64', path: win32 })
+  assert.ok(script.includes(`!insertmacro tryFile "${engine}"`), engine)
+  assert.ok(script.includes('!insertmacro tryFile "$INSTDIR\\${APP_EXECUTABLE_FILENAME}"'))
+})
+
 test('Windows: the checked installer runs silently, and the copy of the old one is the way back', async (t) => {
   const dir = folderFor(t)
   const ran: string[][] = []
-  const nsis = new Nsis(dir, async (file, args) => (ran.push([file, ...args]), true))
+  const nsis = new Nsis(dir, shown, async (file, args) => (ran.push([file, ...args]), 7))
   const file = join(dir, 'new.exe')
   writeFileSync(file, next)
   assert.equal(await nsis.current(dir), null)
@@ -857,9 +899,10 @@ test('Windows: the checked installer runs silently, and the copy of the old one 
   await nsis.install({ file, sha512: sha(next) }, () => true)
   // Without /currentuser it would take the one installed for all users, when there
   // is one too, and ask for an administrator.
-  assert.deepEqual(ran, [[file, '/S', '/currentuser', '--updated'], [file, '/S', '/currentuser', '--updated', '--force-run']])
+  // For a restart alone, the same checked file also shows the window.
+  assert.deepEqual(ran, [[file, '/S', '/currentuser', '--updated'], [file, '/S', '/currentuser', '--updated', '--force-run'], [file, '/NCRC', '--start-only', '--updating']])
   assert.equal(await nsis.install({ file, sha512: sha(old) }, () => true), false)
-  assert.equal(ran.length, 2)
+  assert.equal(ran.length, 3)
   // The folder of the copy is the one the installer writes.
   assert.match(readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8'), /petalbook-desktop-updater/)
 })
@@ -867,7 +910,7 @@ test('Windows: the checked installer runs silently, and the copy of the old one 
 test('Windows: a new installer is started once beforehand, when Windows looks through it', async (t) => {
   const dir = folderFor(t)
   const started: string[] = []
-  const nsis = new Nsis(dir, async () => assert.fail('nothing is installed yet'), async (file) => void started.push(file))
+  const nsis = new Nsis(dir, shown, async () => assert.fail('nothing is installed yet'), async (file) => void started.push(file))
   const file = join(dir, 'new.exe')
   writeFileSync(file, next)
   await nsis.prepare({ file, sha512: sha(next) })
@@ -913,6 +956,9 @@ test('Windows: the app opened while its installer is at work gives way, and only
   assert.equal(way('1.0.0', previous.file, { starts: 2, backs: 1 }), false)
   // On the way back.
   assert.equal(way('1.1.0', previous.file, { starts: 2, backs: 1 }), true)
+  // Opened by the window of an update that did not take place, which runs from the
+  // installer's file.
+  assert.equal(givesWay(dir, loadRecord(dir), '1.1.0', () => true, Date.now(), ['PetalBook.exe', '--updated']), false)
   assert.equal(givesWay(dir, { v: 1, serial: 1, left: [], failures: {} }, '1.0.0', () => true), false)
   // A file that is not there, or merely is, is no installer at work.
   assert.equal(way('1.0.0', null), false)
