@@ -137,10 +137,19 @@ minute, so a small window says "Updating PetalBook" meanwhile (`build/updating.n
   with the installer, before the app is there.
 - The app passes texts, theme and place on in variables of the environment
   (`PETALBOOK_…`, `showWhile` in `install.ts`). Closing the window changes nothing.
+- It has the corners and the shadow of a dialog in the app, on Windows 10 too and
+  without a graphics driver, where Windows itself rounds nothing: it is one picture
+  with an alpha for each pixel, drawn once with GDI+, a part of Windows, at the
+  screen's scale. After that only the line is drawn. With the animations of Windows
+  turned off there is no line and no fade, and the window is that much lower. A click
+  on the shadow does not reach what is behind it.
+- Its title is the window's name, and the second line is there as text, for a screen
+  reader.
 - It goes when a window of the app is on the screen. When the installer ends with an
   error, or no window comes within 90 seconds of its end, or after 10½ minutes in all,
   it goes too and starts the app that is there, old or new. When there is none left it
-  says that PetalBook must be installed again.
+  says that PetalBook must be installed again, in an ordinary message box of Windows,
+  which the keyboard and a screen reader can use as it is.
 - It comes with a restart and with the way back, never when a version is installed at
   quit.
 
