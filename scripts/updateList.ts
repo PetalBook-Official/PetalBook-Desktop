@@ -1,6 +1,7 @@
 // Makes and signs the list of releases (docs/updates.md), where the key is kept:
 //   node scripts/updateList.ts key --key updates-key.pem
 //   node scripts/updateList.ts add --key … --version 1.1.0 --files <folder> [--list <the current one>] --out updates.json
+//     [--old-key <public half>]: the current list is signed with the key before
 //   node scripts/updateList.ts withdraw --key … --version 1.1.0 --list … --out …
 // It makes no key and prints none but the public half.
 import { createHash, createPrivateKey, createPublicKey, type KeyObject, sign } from 'node:crypto'
@@ -8,7 +9,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { compareVersions, isVersion, type List, type Os, type Package, readList, type Release, signedBytes } from '../src/main/updates/list.ts'
+import { compareVersions, isVersion, type List, type Os, type Package, readList, Refused, type Release, signedBytes } from '../src/main/updates/list.ts'
 
 export function publicHalf(key: KeyObject): string {
   return Buffer.from(createPublicKey(key).export({ format: 'jwk' }).x!, 'base64url').toString('base64')
@@ -55,7 +56,7 @@ export function withoutRelease(list: List, version: string): List {
 function main(): void {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { key: { type: 'string' }, version: { type: 'string' }, files: { type: 'string' }, list: { type: 'string' }, out: { type: 'string' } },
+    options: { key: { type: 'string' }, version: { type: 'string' }, files: { type: 'string' }, list: { type: 'string' }, out: { type: 'string' }, 'old-key': { type: 'string', multiple: true } },
   })
   const need = (name: 'key' | 'version' | 'files' | 'list' | 'out') => {
     const value = values[name]
@@ -65,9 +66,18 @@ function main(): void {
   const key = createPrivateKey(readFileSync(need('key')))
   const own = publicHalf(key)
   if (positionals[0] === 'key') return console.log(own)
-  const old = values.list ? readList(readFileSync(values.list, 'utf8'), [own]) : null
+  let old: List | null = null
+  if (values.list) {
+    try {
+      old = readList(readFileSync(values.list, 'utf8'), [own, ...(values['old-key'] ?? [])])
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error
+      throw new Error(`${values.list}: ${error.message}. If it is signed with the key before, give the public half of that one with --old-key`)
+    }
+  }
   let list: List
   if (positionals[0] === 'add') {
+    if (!old) console.error('No --list: this begins at number 1 and without earlier releases. An app that has seen another list refuses it.')
     const config = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { mac: { minimumSystemVersion: string } }
     const packages = packagesIn(need('files'), need('version'), config.mac.minimumSystemVersion)
     list = withRelease(old, { version: need('version'), date: new Date().toISOString().slice(0, 10), packages })
