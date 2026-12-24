@@ -6,6 +6,8 @@ import { callsOf } from '../src/shared/bridge.ts'
 const origin = 'http://127.0.0.1:23456'
 const good: Sender = { ownWindow: true, topFrame: true, origin, calls: callsOf('win32', true) }
 
+const update = { mode: 'self', step: 'ready', version: '1.0.0', next: '1.1.0', progress: null, checkedAt: 1, problem: null, metered: false, returnedFrom: null } as const
+
 function host() {
   const done: unknown[][] = []
   const h: BridgeHost = {
@@ -23,6 +25,11 @@ function host() {
     downloadsState: () => ({ state: 'active', progress: 0.5 }),
     mayShowDownloads: () => true,
     showDownloads: (icon) => void done.push(['downloads', icon]),
+    updateState: () => update,
+    checkForUpdate: async () => void done.push(['check']),
+    downloadUpdate: () => void done.push(['download']),
+    mayRestartToUpdate: () => true,
+    restartToUpdate: () => void done.push(['restart']),
   }
   return { h, done }
 }
@@ -62,6 +69,18 @@ test('the calls of this shell', async () => {
     ['menu', { x: 0, y: 0 }],
     ['menu', { x: 960, y: 640 }],
   ])
+})
+
+test('updates: the state, a look, and a restart only while one is ready and the window is in front', async () => {
+  const { h, done } = host()
+  for (const name of ['update.state', 'update.check', 'update.download']) assert.deepEqual(await handleCall(h, good, name, undefined), { ok: true, value: update })
+  assert.deepEqual(await handleCall(h, good, 'update.restart', {}), { ok: true, value: undefined })
+  assert.deepEqual(done, [['check'], ['download'], ['restart']])
+  const refused = await handleCall({ ...h, mayRestartToUpdate: () => false }, good, 'update.restart', undefined)
+  assert.equal(refused.ok === false && refused.code, 'denied')
+  // The page has no say in what is fetched.
+  for (const payload of [{ version: '9.9.9' }, { address: 'https://other.example' }, 'x']) assert.equal(await code('update.check', payload), 'denied')
+  assert.equal(done.length, 3)
 })
 
 test('a subframe, a foreign origin, another window and a stale engine origin are denied', async () => {

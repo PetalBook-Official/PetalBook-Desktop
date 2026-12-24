@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { accountArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
 import { closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
-import { classify, fileName } from './navigation.ts'
+import { classify, enginePath, fileName } from './navigation.ts'
 import { contextTemplate } from './menu.ts'
 import { cascadeWindow, maxWindows, placeWindow, type SavedWindow } from './settings.ts'
 import type { Strings } from './strings.ts'
@@ -86,6 +86,10 @@ export class Windows {
   private recent: BrowserWindow[] = []
   // Of an earlier run, not brought back yet.
   private earlier: SavedWindow[]
+  // Where a window is to open its page again; until it has.
+  private readonly paths = new Map<BrowserWindow, string>()
+  // The app starts again at once: the pages are kept with the places.
+  private withPages = false
   // While the app closes its windows, what was saved stays.
   private frozen = false
   private saving: NodeJS.Timeout | undefined
@@ -116,7 +120,17 @@ export class Windows {
     const mine = this.earlier.filter((w) => (w.account ? 'account' : 'local') === place.id)
     this.earlier = this.earlier.filter((w) => !mine.includes(w))
     const url = `${place.origin()}/`
-    for (const saved of mine) void this.show(url, this.open(url, place, false, undefined, saved))
+    for (const saved of mine) {
+      const window = this.open(url, place, false, undefined, saved)
+      void this.show(this.pageOf(window) ?? url, window)
+    }
+  }
+
+  // The page a window showed when the app was started again for an update.
+  pageOf(window: BrowserWindow): string | null {
+    const path = this.paths.get(window)
+    const origin = this.places.get(window)?.origin()
+    return path !== undefined && origin ? enginePath(path, origin) : null
   }
 
   // A window of a place, from the one it is asked from.
@@ -277,6 +291,7 @@ export class Windows {
     if (saved) this.recent.push(window)
     else this.recent.unshift(window)
     if (integrated) this.strips.set(window, usualHeight)
+    if (before?.path !== undefined) this.paths.set(window, before.path)
     // Maximizing shows a window: one that may yet go without a page waits.
     if (maximized && source && !covered) window.once('ready-to-show', () => window.maximize())
     else if (maximized) window.maximize()
@@ -293,8 +308,9 @@ export class Windows {
     contents.on('did-finish-load', () => {
       if (window.isVisible() && !window.isFocused()) tellFocus()
     })
-    contents.on('did-navigate', () => {
+    contents.on('did-navigate', (_event, url) => {
       this.unsent.delete(contents)
+      if (this.hasPage(url, place)) this.paths.delete(window)
       const file = this.file(window)
       if (file) window.setTitle(file)
     })
@@ -322,6 +338,7 @@ export class Windows {
       this.closing.delete(window)
       this.last.delete(window)
       this.strips.delete(window)
+      this.paths.delete(window)
       this.unsent.delete(contents)
       this.recent = this.recent.filter((w) => w !== window)
       // Not at once: a taskbar or a dock closes all one after the other, and then
@@ -340,7 +357,9 @@ export class Windows {
 
   // Closes every window, waiting for unsaved typing; false when the person
   // keeps them open.
-  async closeAll(options: { hurry: AbortSignal; deadline?: number }): Promise<boolean> {
+  // pages: they are to be opened again.
+  async closeAll({ pages = false, ...options }: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
+    this.withPages = pages
     this.savePlaces()
     this.frozen = true
     const windows = this.list()
@@ -359,6 +378,7 @@ export class Windows {
       this.closing.clear()
       this.stays()
       this.frozen = false
+      this.withPages = false
       this.savePlaces()
     }
     return closed
@@ -413,8 +433,20 @@ export class Windows {
       ...w.getNormalBounds(),
       maximized: w.isMaximized(),
       ...(this.places.get(w)?.id === 'account' ? { account: true } : {}),
+      ...this.pathOf(w),
     }))
     if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows))
+  }
+
+  private pathOf(window: BrowserWindow): { path?: string } {
+    const asked = this.paths.get(window)
+    if (asked !== undefined) return { path: asked }
+    const place = this.places.get(window)
+    const url = window.webContents.getURL()
+    if (!this.withPages || !place || !this.hasPage(url, place) || this.file(window) !== null) return {}
+    const { pathname, search, hash } = new URL(url)
+    const path = pathname + search + hash
+    return enginePath(path, `${place.origin()}`) ? { path } : {}
   }
 
   private keepPlace(window: BrowserWindow): void {

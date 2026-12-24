@@ -93,6 +93,37 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | With a screen reader the card is spoken as an alert dialog | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |
 
+## Updates
+
+What `npm run test:update` shows on Linux with the AppImage, by hand on the other
+systems. `updates.md` says what should happen.
+
+Prepare: make a throwaway key and print its public half as `updates.md` says. Set
+`PETALBOOK_UPDATES` to `http://localhost:8000` and that key, and run
+`npm run package -- --win --x64` (or `--mac --arm64`, signed) with `version` in
+`package.json` at 0.1.0, 0.1.1 and 0.1.2; keep each `out/PetalBook-*`. For 0.1.2,
+first replace `petalbook-engine` in `vendor-bin/` by a program that ends at once. On the
+test computer, serve a folder on port 8000 that answers `Range`, with the packages
+and the `updates.json` made by `scripts/updateList.ts` with 0.1.0 and 0.1.1.
+Delete the key and the packages afterwards.
+
+| Check | macOS (signed) | Windows 11 |
+|---|---|---|
+| Install 0.1.0 for this user only. `%LOCALAPPDATA%\petalbook-desktop-updater\installer.exe` is there (Windows) | | |
+| Open two windows on different pages; Help (macOS: PetalBook) > Check for Updates…: a box says that 0.1.1 is being downloaded, the work goes on; then the menu has Restart to Update | | |
+| Type, and at once Restart to Update: no installer window, no UAC prompt; 0.1.1 opens with both windows and pages where they were and the text; note the seconds without a window | | |
+| Shortcuts, the taskbar pin and the entry in the system's list of apps still work; the list says 0.1.1 | | |
+| Install 0.1.0 again, let 0.1.1 get ready, quit: it is installed out of sight and nothing starts; the next start is 0.1.1 | | |
+| The same, but shut the computer down instead of quitting: the shutdown is not held up; the app starts afterwards | | |
+| The same, but start the app within two seconds of quitting: note what happens, and that the next start works | | |
+| Put 0.1.2 in the list, let it get ready, quit, start twice: at the second failure 0.1.1 comes back by itself, with the pages, and Check for Updates… says that it is the newest | | |
+| Stop the server during a download, start it again, Check for Updates…: it goes on (the server's log shows a range) | | |
+| A metered connection (Windows: in the network's settings): the menu has Download Update, and nothing is fetched before | not on macOS | |
+| Installed for all users: the menu has only Get the New Version… | | |
+| Run from the disk image, and an ad hoc signed build: only Get the New Version… | | does not apply |
+| Uninstall: `petalbook-desktop-updater` and `%APPDATA%\PetalBook\updates` are gone, the pages are kept | | |
+| Note what SmartScreen, Smart App Control and Defender say to the unsigned installer when the app runs it | | |
+
 ## Measured so far
 
 Linux x64 (Ubuntu 26.04), without a display server, engine of Core v0.2.0, on a

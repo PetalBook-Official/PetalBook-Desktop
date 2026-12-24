@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { developmentMark } from './bundle.ts'
 import { checkOrigin } from './server.ts'
+import { updateSource } from './updateSource.ts'
 
 export const official = 'https://app.petalbook.app'
 const carrierMark = 'petalbook-carrier'
@@ -15,6 +16,9 @@ export function checkSources(root: string, env: Record<string, string | undefine
   if (existsSync(join(root, 'build', 'dev-server.json'))) throw new Error('build/dev-server.json exists: a release is never a development build')
   const given = (JSON.parse(readFileSync(join(root, 'build', 'server.json'), 'utf8')) as { origin?: unknown }).origin
   if (checkOrigin(given, { dev: false }) !== official) throw new Error(`build/server.json is not ${official}`)
+  if (env['PETALBOOK_UPDATES'] !== undefined) throw new Error('PETALBOOK_UPDATES is set: a release takes its updates from build/updates.json')
+  // Such a version would stay behind for good.
+  if (!updateSource({}, join(root, 'build', 'updates.json'))) throw new Error('build/updates.json has no address yet: a release must be able to update itself')
 }
 
 // One file of an app.asar: a header of JSON, then the files one after another.

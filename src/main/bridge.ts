@@ -1,6 +1,7 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
+import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
 import type { TitleBar } from './titleBar.ts'
@@ -43,6 +44,13 @@ export interface BridgeHost {
   showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
   // Of the calling window; this computer's when not said.
   placeKind?(): 'local' | 'account'
+  updateState(): UpdateState
+  // Resolves when the look is over.
+  checkForUpdate(): Promise<void>
+  downloadUpdate(): void
+  // A version is ready, and the window is in front.
+  mayRestartToUpdate(): boolean
+  restartToUpdate(): void
   // The rest is of the calling window; lengths are CSS px of its page.
   setTitleBar(bar: TitleBar): void
   pageSize(): { width: number; height: number }
@@ -145,6 +153,25 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     // A px more, for a zoomed page's lengths are not whole.
     const inside = within(x, page.width) && within(y, page.height) && within(width, page.width - x + 1) && within(height, page.height - y + 1)
     host.showDownloads(inside ? { x, y, width, height } : null)
+  },
+  'update.state': (host, payload) => {
+    nothing(payload)
+    return host.updateState()
+  },
+  'update.check': async (host, payload) => {
+    nothing(payload)
+    await host.checkForUpdate()
+    return host.updateState()
+  },
+  'update.download': (host, payload) => {
+    nothing(payload)
+    host.downloadUpdate()
+    return host.updateState()
+  },
+  'update.restart': (host, payload) => {
+    nothing(payload)
+    if (!host.mayRestartToUpdate()) throw new Denied('No version is ready, or the window is not in front.')
+    host.restartToUpdate()
   },
 }
 

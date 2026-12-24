@@ -2,6 +2,7 @@
 // languages are right on Windows and Linux. No accelerator takes a key the
 // page handles itself.
 import type { MenuItemConstructorOptions } from 'electron'
+import type { UpdateState } from '../shared/updates.ts'
 import type { Strings } from './strings.ts'
 
 // Started with this, a second run of the app asks the first for a new window.
@@ -21,6 +22,8 @@ export interface MenuActions {
   showData(): void
   copyDiagnostics(): void
   projectPage(): void
+  // All only in a build that has an updater.
+  update?: { check(): void; restart(): void; download(): void; get(): void }
   // Both only where there is a server's place beside this computer's.
   account?(): void
   localPages?(): void
@@ -29,10 +32,21 @@ export interface MenuActions {
 export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: MenuActions, developer: boolean): MenuItemConstructorOptions[] {
   const mac = platform === 'darwin'
   const line: MenuItemConstructorOptions = { type: 'separator' }
+  const { update } = actions
+  // The last three are shown while they apply (updateItems).
+  const updates: MenuItemConstructorOptions[] = update
+    ? [
+        { id: 'updateCheck', label: s.updateCheck, click: () => update.check() },
+        { id: 'updateRestart', label: s.updateRestart, visible: false, click: () => update.restart() },
+        { id: 'updateDownload', label: s.updateDownload, visible: false, click: () => update.download() },
+        { id: 'updateGet', label: s.updateGet, visible: false, click: () => update.get() },
+      ]
+    : []
   const appMenu: MenuItemConstructorOptions = {
     label: 'PetalBook',
     submenu: [
       { role: 'about', label: s.about },
+      ...updates,
       line,
       { role: 'services', label: s.services },
       line,
@@ -112,12 +126,22 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
     label: s.help,
     role: 'help',
     submenu: [
+      ...(mac || updates.length === 0 ? [] : [...updates, line]),
       { label: s.showData, click: () => actions.showData() },
       { label: s.copyDiagnostics, click: () => actions.copyDiagnostics() },
       { label: s.projectPage, click: () => actions.projectPage() },
     ],
   }
   return [...(mac ? [appMenu] : []), file, edit, view, go, window, help]
+}
+
+// Which of the items about updates are to be seen.
+export function updateItems(state: UpdateState): Record<string, boolean> {
+  return {
+    updateRestart: state.step === 'ready',
+    updateDownload: state.step === 'available' && state.mode === 'self',
+    updateGet: state.step === 'available' && state.mode === 'tell',
+  }
 }
 
 // The tasks of the app's icon in the Windows taskbar and Start menu.

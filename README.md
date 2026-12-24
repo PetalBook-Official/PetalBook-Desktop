@@ -6,13 +6,14 @@ The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
 **状态：S1 的本地模式已经写好，在 Linux 和 Windows 11（虚拟机）上跑过。** 无需登录、
-引擎在本机运行，可以同时开多个窗口。macOS 的安装包还没有在真机上检查过。没有签名，没有自动
-更新，还不能登录服务器账号。
+引擎在本机运行，可以同时开多个窗口。macOS 的安装包还没有在真机上检查过。没有签名，还不能登录
+服务器账号。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
 
 **Status: the local mode of S1 is written and has run on Linux and on Windows 11
 (a virtual machine).** No sign-in, the engine running on your computer, and
-as many windows as are wanted. The macOS packages have not yet been checked by hand. No signing, no updates and no
-server accounts yet.
+as many windows as are wanted. The macOS packages have not yet been checked by hand. No signing and no
+server accounts yet. Updating itself is written and waits for an address and a key
+([`docs/updates.md`](docs/updates.md)).
 
 ## 这个仓库放什么 / What this repository holds
 
@@ -100,6 +101,7 @@ npm start            # run unpackaged
 npm run check        # TypeScript
 npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
+npm run test:update  # Linux: packaged AppImages that update themselves
 npm run package -- --linux          # or --mac --arm64, --mac --x64, --win --x64
 npm run smoke        # check the packaged app of this system
 npm run icons        # redraw the pictures in build/ from build/icon.svg and icon-small.svg

@@ -1,24 +1,21 @@
 ; What the installer does beyond electron-builder's own script.
 
-; The packager keeps a copy of the whole installer for an updater. This app has
-; none yet, and the uninstaller would leave the copy behind.
-!macro removeInstallerCopy
-  ${if} $installMode == "all"
-    SetShellVarContext current
-  ${endif}
-  Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
-  RMDir "$LOCALAPPDATA\petalbook-desktop-updater"
-  ${if} $installMode == "all"
-    SetShellVarContext all
-  ${endif}
-!macroend
-
-!macro customInstall
-  !insertmacro removeInstallerCopy
-!macroend
-
+; The installer keeps a copy of itself, from which the app comes back when a later
+; version does not start (docs/updates.md). It goes with the app, but not when a
+; new version replaces it: the old uninstaller runs then too. So does what the app
+; has downloaded of a new version.
 !macro customUnInstall
-  !insertmacro removeInstallerCopy
+  ${ifNot} ${isUpdated}
+    ${if} $installMode == "all"
+      SetShellVarContext current
+    ${endif}
+    Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
+    RMDir "$LOCALAPPDATA\petalbook-desktop-updater"
+    RMDir /r "$APPDATA\${PRODUCT_FILENAME}\updates"
+    ${if} $installMode == "all"
+      SetShellVarContext all
+    ${endif}
+  ${endif}
 !macroend
 
 !ifdef BUILD_UNINSTALLER
