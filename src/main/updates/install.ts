@@ -218,17 +218,39 @@ function ending(child: ChildProcess, limit: number): Promise<number | NodeJS.Sig
   })
 }
 
-// Runs a program that outlives this one; false when it did not start.
-function hand(program: string, args: string[]): Promise<boolean> {
+// Runs a program that outlives this one; its number, or 0 when it did not start.
+function hand(program: string, args: string[], env?: Record<string, string>): Promise<number> {
   return new Promise((resolve) => {
-    const child = spawn(program, args, { detached: true, stdio: 'ignore' })
-    child.once('error', () => resolve(false))
+    const child = spawn(program, args, { detached: true, stdio: 'ignore', env: { ...process.env, ...env } })
+    child.once('error', () => resolve(0))
     child.once('spawn', () => {
       child.unref()
-      resolve(true)
+      resolve(child.pid ?? 0)
     })
   })
 }
+
+// What the window says and looks like that is there while the installer works.
+export interface Shown {
+  title: string
+  line: string
+  // When there is no app left to open.
+  failed: string
+  font: string
+  theme: 'light' | 'dark'
+  // The app's own file: the window goes when one of that program's is there.
+  program: string
+  // A place on the screen it is to be on, in pixels.
+  x: number
+  y: number
+}
+
+// Read by build/updating.nsh. The window belongs to the version that is installed, so
+// later versions must keep these names.
+const showWhile = (installer: number, shown: Shown): Record<string, string> => ({
+  ...Object.fromEntries(Object.entries(shown).map(([name, value]) => [`PETALBOOK_${name.toUpperCase()}`, String(value)])),
+  PETALBOOK_INSTALLER: String(installer),
+})
 
 // Windows looks through a new program when it is first started, and the one that
 // starts it stands still meanwhile: half a minute for an installer. So another
@@ -278,8 +300,9 @@ const longest = 10 * 60_000
 // started again before it had ended. It would be killed by it, and the start would be
 // taken for an installation that did not take place. The installer opens the app
 // instead, for which this leaves a file beside it (build/installer.nsh).
-export function givesWay(folder: string, { trial }: UpdateRecord, running: string, busy = inUse, now = Date.now()): boolean {
-  if (!trial) return false
+export function givesWay(folder: string, { trial }: UpdateRecord, running: string, busy = inUse, now = Date.now(), args = process.argv): boolean {
+  // Started by the installer, or by the window that waited for it in vain.
+  if (!trial || args.includes('--updated')) return false
   const file = running === trial.version ? trial.previous?.file : running === trial.from && trial.backs === 0 ? join(folder, `${trial.version}.exe`) : undefined
   if (!file || !busy(file) || now - statSync(join(folder, 'state.json')).mtimeMs > longest) return false
   writeFileSync(join(folder, 'start'), '')
@@ -290,10 +313,12 @@ export class Nsis implements Installer {
   readonly extension = 'exe'
   // Where the installer keeps a copy of itself.
   private readonly copy: string
+  private readonly shown: () => Shown
   private readonly run: typeof hand
   private readonly first: typeof startFirst
 
-  constructor(localAppData: string, run = hand, first = startFirst) {
+  constructor(localAppData: string, shown: () => Shown, run = hand, first = startFirst) {
+    this.shown = shown
     this.copy = join(localAppData, 'petalbook-desktop-updater', 'installer.exe')
     this.run = run
     this.first = first
@@ -313,8 +338,18 @@ export class Nsis implements Installer {
     if (!(await isWhole(next))) return false
     // For this user: it would otherwise take an installation for all users, when
     // there is one too, and ask for an administrator.
-    if (!(await this.run(next.file, ['/S', '/currentuser', '--updated', ...(restart() ? ['--force-run'] : [])]))) throw new Error('the installer did not start')
+    const again = restart()
+    const installer = await this.run(next.file, ['/S', '/currentuser', '--updated', ...(again ? ['--force-run'] : [])])
+    if (!installer) throw new Error('the installer did not start')
+    if (again) await this.show(next.file, installer).catch(() => {})
     return true
+  }
+
+  // Somebody waits: says so until the app is there again (build/updating.nsh). It is
+  // the installer's file once more, which has just been checked and lies outside the
+  // folder that is replaced. The installation does not depend on it.
+  private async show(file: string, installer: number): Promise<void> {
+    await this.run(file, ['/NCRC', '--start-only', '--updating'], showWhile(installer, this.shown()))
   }
 
   back(previous: Kept): Promise<boolean> {

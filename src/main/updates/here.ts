@@ -4,8 +4,9 @@ import { execFile } from 'node:child_process'
 import { accessSync, constants, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { app, autoUpdater } from 'electron'
-import { AppImage, appImageFile, forAllUsers, type Installer, Nsis, startAfter, trialStart, writable } from './install.ts'
+import { app, autoUpdater, nativeTheme, screen } from 'electron'
+import { pickLanguage, strings } from '../strings.ts'
+import { AppImage, appImageFile, forAllUsers, type Installer, Nsis, type Shown, startAfter, trialStart, writable } from './install.ts'
 import { Squirrel } from './squirrel.ts'
 
 const run = promisify(execFile)
@@ -32,7 +33,7 @@ export async function installerHere(folder: string): Promise<Installer | null> {
     // Without an uninstaller it was unpacked, not installed. Installed for all
     // users, the installer would ask for an administrator.
     if (!local || !existsSync(uninstaller) || !writable(at) || (await forAllUsers(uninstaller, registry))) return null
-    return new Nsis(local)
+    return new Nsis(local, shownHere)
   }
   if (process.platform === 'darwin') {
     const bundle = join(dirname(program), '..', '..')
@@ -41,6 +42,15 @@ export async function installerHere(folder: string): Promise<Installer | null> {
     return new Squirrel(autoUpdater)
   }
   return null
+}
+
+// On the screen with the pointer, by which the restart was just chosen.
+function shownHere(): Shown {
+  const lang = pickLanguage(app.getPreferredSystemLanguages())
+  const { updatingTitle: title, updatingLine: line, updatingFailed: failed } = strings[lang]
+  const { x, y } = screen.dipToScreenPoint(screen.getCursorScreenPoint())
+  const font = lang === 'zh' ? 'Microsoft YaHei UI' : 'Segoe UI'
+  return { title, line, failed, font, theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', program: app.getPath('exe'), x, y }
 }
 
 // Not by a trial file: a signed bundle takes none.
