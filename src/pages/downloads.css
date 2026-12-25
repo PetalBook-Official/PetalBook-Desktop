@@ -48,6 +48,8 @@ body {
   box-shadow:
     0 3px 10px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45)),
     0 0 2px light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.4));
+  /* It grows out of its button, whose middle is above its right end. */
+  transform-origin: calc(100% - 14px) -6px;
   /* Until the words and the rows are there. */
   opacity: 0;
 }

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { type TestContext, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { type List, listChanged, listChannel, type Row, type RowAction } from '../../src/shared/downloads.ts'
+import { type List, listChanged, listChannel, listClosing, type Row, type RowAction } from '../../src/shared/downloads.ts'
 import { trial, until } from './helpers.ts'
 
 const words = { lang: 'en', title: 'Downloads', empty: 'No downloads', clear: 'Clear Finished', close: 'Close' }
@@ -43,7 +43,11 @@ async function open(t: TestContext, rows: Row[], later = false) {
   const find = () => run.electron.windows().find((w) => w.url().endsWith('downloads.html'))
   await until(() => find() !== undefined, 'the list')
   const page = find()!
-  if (!later) await page.locator('#card.ready').waitFor()
+  if (!later) {
+    await page.locator('#card.ready').waitFor()
+    // Places and sizes are asked about once the card has its own.
+    await page.locator('#card').evaluate((card) => Promise.all(card.getAnimations().map((a) => a.finished)).then(() => {}))
+  }
   const change = (rows: Row[]) =>
     run.electron.evaluate(
       ({ webContents }, [channel, list]) => {
@@ -67,7 +71,7 @@ async function open(t: TestContext, rows: Row[], later = false) {
     })
   }
   const answer = () => run.electron.evaluate(() => (globalThis as unknown as { answer(): void }).answer())
-  return { page, change, arrived, done, answer }
+  return { page, change, arrived, done, answer, run }
 }
 
 // Everything put into the live region from now on, each time as one.
@@ -113,6 +117,35 @@ test('a row that goes leaves the keyboard on the next one', async (t) => {
   assert.equal(await active(page), '2')
   await change([])
   await until(async () => (await active(page)) === 'Close', 'the keyboard on Close')
+})
+
+test('the list comes out of its button and goes back in 150 ms, and a row leaves as fast', async (t) => {
+  const [a, b] = [running('1', 'one.zip'), running('2', 'two.zip')]
+  const { page, change, answer, run } = await open(t, [a, b], true)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => {
+    const moved: unknown[] = []
+    Object.assign(window, { moved })
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (frames, options) {
+      const { duration, easing } = options as KeyframeAnimationOptions
+      moved.push([this.tagName, duration, easing, JSON.stringify(frames).includes('scale(0.95)')])
+      return animate.call(this, frames, options)
+    }
+  })
+  const moved = () => page.evaluate(() => (window as unknown as { moved: unknown[] }).moved)
+  await answer()
+  await page.locator('#card.ready').waitFor()
+  assert.deepEqual(await moved(), [['MAIN', 150, 'cubic-bezier(.22,1,.36,1)', true]])
+  // Its button is at the right, above it.
+  assert.match(await page.locator('#card').evaluate((e) => getComputedStyle(e).transformOrigin), /^\d+(\.\d+)?px -6px$/)
+  await change([a])
+  await until(async () => (await item(page, '2').count()) === 0, 'the row gone')
+  await run.electron.evaluate(({ webContents }, channel) => {
+    webContents.getAllWebContents().find((c) => c.getURL().endsWith('downloads.html'))!.send(channel)
+  }, listClosing)
+  await until(async () => (await moved()).length === 3, 'the list leaving')
+  assert.deepEqual((await moved()).slice(1), [['LI', 150, 'ease-in', false], ['MAIN', 150, 'ease-out', true]])
 })
 
 test('reduced motion: rows come and go at once', async (t) => {
