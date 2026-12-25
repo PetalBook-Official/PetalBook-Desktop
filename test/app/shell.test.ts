@@ -41,6 +41,22 @@ test('first start: the home page, the bridge, and nothing of Node', async () => 
   assert.equal(seen.cookie.includes('pb_launch'), false)
 })
 
+// The web opens its settings on this (apps.md §7.2).
+test('the menu’s Settings tells the page to open them', async () => {
+  await run.page.evaluate(() => {
+    const got: unknown[] = []
+    Object.assign(window, { got })
+    ;(window as unknown as { petalbookShell: { on(n: string, h: (p: unknown) => void): void } }).petalbookShell.on('menu.command', (p) => got.push(p))
+  })
+  await run.electron.evaluate(({ Menu }) => {
+    const file = Menu.getApplicationMenu()?.items.find((i) => i.label === 'File')
+    file?.submenu?.items.find((i) => i.label === 'Settings…')?.click()
+  })
+  const got = () => run.page.evaluate(() => (window as unknown as { got: unknown[] }).got)
+  await until(async () => (await got()).length > 0, 'the command')
+  assert.deepEqual(await got(), [{ id: 'preferences' }])
+})
+
 test('the window is sandboxed, with context isolation and no Node', async () => {
   const prefs = await run.electron.evaluate(({ BrowserWindow }) => {
     const contents = BrowserWindow.getAllWindows()[0]?.webContents as unknown as { getLastWebPreferences(): Electron.WebPreferences }

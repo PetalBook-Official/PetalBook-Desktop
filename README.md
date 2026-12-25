@@ -166,6 +166,10 @@ this is rarely met.
   要等约两秒，让网页把草稿发给引擎。The pinned Core's web app does not know the
   shell yet: quitting right after typing takes about two seconds while the page
   sends its draft.
+- 同样因为这一点，菜单里的“设置…”在已打开的窗口里暂时没有反应，要等固定下一个 Core 发布；
+  macOS 上没有任何窗口时，它会新开一个设置页。For the same reason Settings… in
+  the menu does nothing in an open window until a newer Core release is pinned;
+  on macOS with no window open it opens one on the settings.
 - Windows 上还不能通过 ssh 同步（引擎传给 ssh 的 `NUL` 它打不开），要等 Core 修复；https 不受影响。
   On Windows, syncing over ssh does not work until Core is fixed (the engine
   names `NUL` to an ssh that cannot open it); https is not affected.
