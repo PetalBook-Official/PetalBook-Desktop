@@ -4,6 +4,10 @@
 }
 body {
   margin: 0;
+  overflow: hidden;
+}
+/* The ground is the bar's, not the page's, so that it fades with it. */
+#bar {
   height: 46px;
   display: flex;
   align-items: center;
@@ -35,4 +39,15 @@ button {
 }
 button:hover {
   background: light-dark(#f0f0f0, #2a2a2a);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #bar {
+    animation: arrive 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
 }

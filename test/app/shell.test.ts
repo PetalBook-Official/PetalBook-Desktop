@@ -112,6 +112,53 @@ test('find in page counts the matches', async () => {
   await bar.locator('#text').press('Escape').catch(() => {})
 })
 
+test('the find bar fades out after the page has the keyboard back, and opening it then leaves one', async () => {
+  const find = () =>
+    run.electron.evaluate(({ Menu }) => {
+      const edit = Menu.getApplicationMenu()?.items.find((i) => i.label === 'Edit')
+      edit?.submenu?.items.find((i) => i.label.startsWith('Find'))?.click()
+    })
+  // The shell's views of the bar, and whether the page has the keyboard.
+  const state = () =>
+    run.electron.evaluate(({ BrowserWindow, webContents }) => ({
+      bars: webContents.getAllWebContents().filter((c) => c.getURL().endsWith('find.html')).length,
+      shown: BrowserWindow.getAllWindows()[0]!.contentView.children.length,
+      page: BrowserWindow.getAllWindows()[0]!.webContents.isFocused(),
+    }))
+  await until(async () => (await state()).bars === 0, 'no bar')
+  const before = (await state()).shown
+  const opened = run.electron.waitForEvent('window', (w) => w.url().endsWith('find.html'))
+  await find()
+  const bar = await opened
+  await bar.locator('#text').fill('note')
+  // Held half way out, so that what happens meanwhile can be asked about. The
+  // answer of its page is taken from it, and the shell is left to its limit.
+  await bar.evaluate(() => {
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (frames, options) {
+      const made = animate.call(this, frames, options)
+      made.pause()
+      Object.assign(window, { duration: (options as KeyframeAnimationOptions).duration })
+      return made
+    }
+  })
+  const fading = await run.electron.evaluate(async ({ BrowserWindow, webContents }) => {
+    const bar = webContents.getAllWebContents().find((c) => c.getURL().endsWith('find.html'))!
+    await bar.executeJavaScript(`document.getElementById('close').click()`)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    return {
+      duration: await bar.executeJavaScript('window.duration'),
+      shown: BrowserWindow.getAllWindows()[0]!.contentView.children.length,
+      page: BrowserWindow.getAllWindows()[0]!.webContents.isFocused(),
+    }
+  })
+  assert.deepEqual(fading, { duration: 150, shown: before + 1, page: true })
+  await find()
+  await until(async () => JSON.stringify(await state()) === JSON.stringify({ bars: 1, shown: before + 1, page: false }), 'one bar')
+  await run.electron.evaluate(({ webContents }) => webContents.getAllWebContents().find((c) => c.getURL().endsWith('find.html'))!.executeJavaScript(`document.getElementById('close').click()`))
+  await until(async () => JSON.stringify(await state()) === JSON.stringify({ bars: 0, shown: before, page: true }), 'no bar, and the keyboard on the page')
+})
+
 test('a second start focuses the first and starts no engine', async () => {
   const electron = createRequire(import.meta.url)('electron') as string
   const before = await enginePids(run.electron)
