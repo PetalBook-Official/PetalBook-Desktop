@@ -22,8 +22,8 @@ export const integratedArgument = '--petalbook-integrated-title-bar'
 // Tells the preload that its window shows a server's pages.
 export const accountArgument = '--petalbook-place-account'
 
-// menu.command and nav.open come when the web listens to them.
-export const events: readonly string[] = ['app.focus', 'downloads.changed', 'update.changed']
+// nav.open comes when the web listens to it.
+export const events: readonly string[] = ['app.focus', 'downloads.changed', 'menu.command', 'update.changed']
 export const eventChannel = 'petalbook:event'
 
 export type ErrorCode = 'unsupported' | 'denied' | 'failed'

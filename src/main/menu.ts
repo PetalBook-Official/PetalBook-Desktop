@@ -10,6 +10,7 @@ export const newWindowSwitch = '--new-window'
 
 export interface MenuActions {
   newWindow(): void
+  settings(): void
   saveFile(): void
   find(): void
   reload(): void
@@ -33,6 +34,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   const mac = platform === 'darwin'
   const line: MenuItemConstructorOptions = { type: 'separator' }
   const { update } = actions
+  // The page's own settings. In the app's menu on macOS, else under File.
+  const settings: MenuItemConstructorOptions = { label: s.settings, accelerator: 'CmdOrCtrl+,', click: () => actions.settings() }
   // The last three are shown while they apply (updateItems).
   const updates: MenuItemConstructorOptions[] = update
     ? [
@@ -47,6 +50,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
     submenu: [
       { role: 'about', label: s.about },
       ...updates,
+      line,
+      settings,
       line,
       { role: 'services', label: s.services },
       line,
@@ -69,7 +74,7 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
       line,
       { role: 'close', label: s.closeWindow },
-      ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }]),
+      ...(mac ? [] : [line, settings, line, { role: 'quit' as const, label: s.quit }]),
     ],
   }
   const edit: MenuItemConstructorOptions = {

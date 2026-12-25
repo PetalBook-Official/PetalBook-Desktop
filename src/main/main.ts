@@ -683,6 +683,12 @@ async function run(): Promise<void> {
         s,
         {
           newWindow,
+          settings: () => {
+            const window = uncovered()
+            if (window) return window.webContents.send(eventChannel, 'menu.command', { id: 'preferences' })
+            // On macOS the menu is there without a window.
+            if (!windows.current()) windows.openStart('/settings')
+          },
           saveFile: () => {
             const window = uncovered()
             if (window) windows.saveFile(window)

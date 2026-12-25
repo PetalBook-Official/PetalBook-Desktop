@@ -29,7 +29,7 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
-  assert.deepEqual(events, ['app.focus', 'downloads.changed', 'update.changed'])
+  assert.deepEqual(events, ['app.focus', 'downloads.changed', 'menu.command', 'update.changed'])
 })
 
 test('the frame of a window', () => {
