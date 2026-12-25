@@ -305,6 +305,51 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   await electron.close()
 })
 
+// Writes down each part of the start screen that fades in, from its first load on.
+const arrivals = `
+const { app } = require('electron')
+globalThis.arrived = []
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('console-message', ({ message }) => message.startsWith('arrived ') && globalThis.arrived.push(message.slice(8)))
+  contents.on('dom-ready', () => {
+    if (!contents.getURL().endsWith('start.html')) return
+    void contents.executeJavaScript("addEventListener('animationstart', (e) => e.animationName === 'arrive' && console.log('arrived ' + e.target.id + ' ' + getComputedStyle(e.target).animationDuration), true)")
+  })
+})
+`
+
+test('the failure and the mark after Restart fade in; the first mark does not', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  await quit(await app.launch())
+  const release = await held(t, app.data)
+  const electron = await startWaiting(t, app.data, first(app.dir, arrivals))
+  const view = await startPage(electron)
+  await until(async () => (await view.locator('#title').innerText()) === 'PetalBook cannot start', 'the failure', 60_000)
+  const arrived = () => electron.evaluate(() => (globalThis as unknown as { arrived: string[] }).arrived)
+  await until(async () => (await arrived()).includes('failed 0.2s'), 'the fade of the failure', 5_000)
+  // The line of a slow start may have come before it.
+  const before = await arrived()
+  assert.deepEqual(before.filter((a) => a !== 'slow 0.2s'), ['failed 0.2s'])
+  // With less motion, nothing.
+  await view.emulateMedia({ reducedMotion: 'reduce' })
+  assert.deepEqual(
+    await view.evaluate(() => ['failed', 'slow', 'mark'].map((id) => {
+      const e = document.getElementById(id)!
+      e.classList.add('arrive')
+      return getComputedStyle(e).animationName
+    })),
+    ['none', 'none', 'none'],
+  )
+  await view.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.equal((await arrived()).some((a) => a.startsWith('mark')), false)
+  await release()
+  await view.locator('#restart').click().catch(() => {})
+  await placePage(electron)
+  assert.deepEqual((await arrived()).filter((a) => a.startsWith('mark')), ['mark 0.2s'])
+  await electron.close()
+})
+
 test('the start screen stays until the page has drawn', async (t) => {
   const app = trial()
   t.after(app.clean)

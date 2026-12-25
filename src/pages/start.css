@@ -58,6 +58,20 @@ main.leave {
     translate: 250%;
   }
 }
+/* What comes later than the mark fades in. #mark only after Restart, and then
+   the line is part of it: one surface fades once. */
+@media (prefers-reduced-motion: no-preference) {
+  #mark.arrive,
+  #mark:not(.arrive) #slow:not([hidden]),
+  #failed:not([hidden]) {
+    animation: arrive 200ms ease-out;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   main {
     transition: none;
