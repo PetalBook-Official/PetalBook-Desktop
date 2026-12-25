@@ -700,9 +700,25 @@ test('the dim fades with the card, and the page beneath is blurred only meanwhil
   })
   assert.ok(fading.running, 'the dim vanished at once')
   assert.notEqual(fading.ground, 'rgba(0, 0, 0, 0)')
+  // The blur on its way out, held half way and read there. No frames are drawn
+  // for sure here, so it is the animation that is asked.
+  await run.page.evaluate(() => {
+    const look = setInterval(() => {
+      const away = document.getAnimations().find((a) => (a as CSSAnimation).animationName === 'petalbook-unblur')
+      if (!away) return
+      clearInterval(look)
+      away.pause()
+      away.currentTime = 75
+      const half = getComputedStyle(document.documentElement, '::after').backdropFilter
+      Object.assign(window, { unblur: [away.effect!.getTiming().duration, half] })
+    }, 5)
+  })
   await cards(run.electron)[0]!.locator('#restart').click()
   await until(() => cards(run.electron).length === 0, 'the card gone')
   await until(async () => (await blur()) === 'none', 'the blur gone')
+  const [duration, half] = await run.page.evaluate(() => (window as unknown as { unblur?: [number, string] }).unblur ?? [0, 'none'])
+  assert.equal(duration, 150)
+  assert.match(half, /^blur\((?!0px|4px)/)
   assert.equal(await run.page.evaluate(() => (window as unknown as { marker?: number }).marker), 1)
   // Also asked to quit, it keeps the page: answered so that the run ends.
   await run.electron.evaluate(({ dialog }) => {

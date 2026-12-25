@@ -31,6 +31,18 @@ const blur = `html::after {
   }
 }`
 
+// Added over it while the card fades.
+const unblurring = `@media (prefers-reduced-motion: no-preference) {
+  html::after {
+    animation: petalbook-unblur 150ms ease-out forwards;
+  }
+}
+@keyframes petalbook-unblur {
+  to {
+    backdrop-filter: blur(0);
+  }
+}`
+
 // How long until a card whose process died again is made anew.
 const againAfter = 1_000
 
@@ -51,25 +63,42 @@ interface Cover {
   layer: Layer
   // It fades, and the page is as good as uncovered.
   leaving: boolean
-  // Takes the blur of the page away again.
-  unblur(): void
+  blur: Blur
   // Made in place of one whose own process died.
   remade: boolean
   closed(): void
 }
 
-// Blurs the page, also one loaded meanwhile; returns what takes it away.
-function blurred(contents: Electron.WebContents): () => void {
-  let added: Promise<string | undefined>
-  const add = () => (added = contents.insertCSS(blur, { cssOrigin: 'user' }).catch(() => undefined))
+interface Blur {
+  // Lets the blur go over the time the card takes to fade.
+  fade(): void
+  // Takes it away.
+  remove(): void
+}
+
+// Blurs the page, also one loaded meanwhile.
+function blurred(contents: Electron.WebContents): Blur {
+  const added: Promise<string | undefined>[] = []
+  const insert = (css: string) => contents.insertCSS(css, { cssOrigin: 'user' }).catch(() => undefined)
+  const add = () => void (added[0] = insert(blur))
   add()
   contents.on('dom-ready', add)
-  return () => {
-    if (contents.isDestroyed()) return
-    contents.off('dom-ready', add)
-    void added.then(async (key) => {
-      if (key && !contents.isDestroyed()) await contents.removeInsertedCSS(key).catch(() => {})
-    })
+  return {
+    fade() {
+      if (contents.isDestroyed()) return
+      // A page loaded from now on is not blurred anew.
+      contents.off('dom-ready', add)
+      added[1] = insert(unblurring)
+    },
+    remove() {
+      if (contents.isDestroyed()) return
+      contents.off('dom-ready', add)
+      // The blur itself first: without the other it would be there in full.
+      for (const one of added)
+        void one.then(async (key) => {
+          if (key && !contents.isDestroyed()) await contents.removeInsertedCSS(key).catch(() => {})
+        })
+    },
   }
 }
 
@@ -142,7 +171,7 @@ export class CrashView {
     for (const cover of this.all) {
       if (cover.leaving) continue
       cover.leaving = true
-      cover.unblur()
+      cover.blur.fade()
       void cover.layer.leave().then(() => this.remove(cover))
     }
   }
@@ -178,7 +207,7 @@ export class CrashView {
   private cover(window: BrowserWindow, remade = false): Cover {
     // Loading would otherwise take the keyboard, and bring the window forward.
     const layer = new Layer(window, 'crash', { focusOnNavigation: false }, () => this.lost(cover))
-    const cover: Cover = { window, layer, unblur: blurred(window.webContents), leaving: false, remade, closed: () => this.remove(cover) }
+    const cover: Cover = { window, layer, blur: blurred(window.webContents), leaving: false, remade, closed: () => this.remove(cover) }
     this.all.add(cover)
     window.once('closed', cover.closed)
     void layer.load().then(() => {
@@ -199,8 +228,8 @@ export class CrashView {
   private remove(cover: Cover): void {
     if (!this.all.delete(cover)) return
     if (!cover.window.isDestroyed()) cover.window.off('closed', cover.closed)
-    if (!cover.leaving) cover.unblur()
     // Not when a new card has taken its place meanwhile.
     cover.layer.remove(!this.of(cover.window))
+    cover.blur.remove()
   }
 }
