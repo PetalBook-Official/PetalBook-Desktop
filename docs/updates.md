@@ -259,7 +259,7 @@ interface UpdateState {
 - While a newer version than the ready one is downloaded, `ready` stays.
 
 Until then the menu has it: Help (macOS: the app's menu) > Check for Updates…,
-and, when it applies, Restart to Update, Download Update or Get the New Version….
+and, when it applies, Restart to Update, Download Update or Get the New Version.
 Only this menu item, chosen by a person, answers with a message box.
 
 ## Before a release

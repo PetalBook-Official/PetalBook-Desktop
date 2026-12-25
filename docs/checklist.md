@@ -76,6 +76,7 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | Hover and press each control; on Windows, the snap layouts over Maximize | | | |
 | Light, dark and "Match system"; change it in Settings and in the system while the app is open | | | |
 | Another app in front: the row and the controls are muted; back: they are not | | | |
+| Settings… (macOS: in the app's menu, elsewhere under File) and Command or Ctrl with the comma open the settings over the page; on macOS also with every window closed | | | |
 | Full screen and back; the menu bar and the controls on macOS come down at the top edge | | | |
 | Maximize, snap to a half, restore; on macOS also tile and Stage Manager: each time the bell is beside the controls | | | |
 | The menu button and Alt open the menu; its shortcuts work; macOS has its menu bar and no such button | | | |
@@ -124,8 +125,8 @@ on and a busy host: its times are upper bounds. What is empty was not tried.
 | Put 0.1.2 in the list, let it get ready, quit, start twice: at the second failure 0.1.1 comes back by itself, with the pages, and Check for Updates… says that it is the newest | | ok, about 55 to 90 s until 0.1.1 is back (once 4 minutes, while the host was building); with the new installer 28 s, with the small window (tried from a prepared state, without a broken engine). Fixed: Restart in "PetalBook cannot start" did not count as the second start |
 | Stop the server during a download, start it again, Check for Updates…: it goes on (the server's log shows a range) | | ok (the network was cut): 67 MB were kept and it went on from there |
 | A metered connection (Windows: in the network's settings): the menu has Download Update, and nothing is fetched before | not on macOS | |
-| Installed for all users: the menu has only Get the New Version… | | ok. Fixed: in a folder with Chinese letters on an English system it took itself for an installation of this user, and the restart asked for an administrator |
-| Run from the disk image, and an ad hoc signed build: only Get the New Version… | | does not apply |
+| Installed for all users: the menu has only Get the New Version | | ok. Fixed: in a folder with Chinese letters on an English system it took itself for an installation of this user, and the restart asked for an administrator |
+| Run from the disk image, and an ad hoc signed build: only Get the New Version | | does not apply |
 | A list changed after signing, an older list, a package with other bytes: refused, the running version goes on | | ok; the package is deleted |
 | Start the app while it runs, its window minimized: the window comes to the front, with one engine | | ok |
 | Uninstall: `petalbook-desktop-updater` and `%APPDATA%\PetalBook\updates` are gone, the pages are kept | | ok |

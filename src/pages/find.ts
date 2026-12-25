@@ -4,11 +4,22 @@ declare const petalbookFind: {
   next(text: string): Promise<void>
   previous(text: string): Promise<void>
   close(): Promise<void>
+  gone(): Promise<void>
+  onLeave(handler: () => void): void
   onFound(handler: (active: number, total: number) => void): void
 }
 
 const element = (id: string) => document.getElementById(id) as HTMLElement
 const input = element('text') as HTMLInputElement
+
+petalbookFind.onLeave(() => {
+  const bar = element('bar')
+  bar.inert = true
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return void petalbookFind.gone()
+  // From where it stands, also on its way in.
+  const away = bar.animate([{ opacity: 0, translate: '0 -8px' }], { duration: 150, easing: 'ease-out', fill: 'forwards' })
+  void away.finished.then(() => petalbookFind.gone())
+})
 
 void petalbookFind.info().then((s) => {
   input.placeholder = s.placeholder

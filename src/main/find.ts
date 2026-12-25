@@ -2,12 +2,23 @@
 // input is not among the things searched.
 import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { Strings } from './strings.ts'
 import { findPlace } from './titleBar.ts'
 import { filledIn, webPreferences } from './windows.ts'
 
+// How long its page has to fade.
+const fadeLimit = 500
+
+// A closed bar while it fades: no longer the window's bar.
+interface Leaving {
+  view: WebContentsView
+  faded(): void
+}
+
 export class FindBars {
   private readonly bars = new Map<BrowserWindow, WebContentsView>()
+  private readonly leaving = new Map<BrowserWindow, Leaving>()
   private readonly strings: Strings
   private readonly stripHeight: (window: BrowserWindow) => number
   private readonly changed: (window: BrowserWindow) => void
@@ -19,6 +30,11 @@ export class FindBars {
     this.stripHeight = stripHeight
     this.changed = changed
     ipcMain.handle('petalbook:find', (event, action: unknown, text: unknown) => {
+      if (action === 'gone') {
+        const gone = [...this.leaving.values()].find((l) => l.view.webContents === event.sender)
+        if (gone && event.senderFrame === event.sender.mainFrame) gone.faded()
+        return null
+      }
       const found = [...this.bars].find(([, view]) => view.webContents === event.sender)
       if (!found || event.senderFrame !== event.sender.mainFrame) return null
       const [window] = found
@@ -38,8 +54,13 @@ export class FindBars {
   open(window: BrowserWindow): void {
     const existing = this.bars.get(window)
     if (existing) return existing.webContents.focus()
+    // One that still fades goes at once: there is one bar.
+    const old = this.leaving.get(window)
+    if (old) this.remove(window, old.view)
     const view = new WebContentsView({ webPreferences: webPreferences('find.cjs') })
     this.bars.set(window, view)
+    // The page paints the bar and nothing behind it, which would show as it fades.
+    view.setBackgroundColor('#00000000')
     // Zoom is kept for all the shell's own files together.
     view.webContents.on('dom-ready', () => view.webContents.setZoomFactor(1))
     const place = () => this.place(window)
@@ -51,19 +72,24 @@ export class FindBars {
     }
     window.on('resize', place)
     window.webContents.on('found-in-page', result)
+    // A window that closes does not end a view's contents. After close() the
+    // view has none left, and asking it throws.
+    const closed = () => {
+      if (this.bars.get(window) === view) {
+        this.bars.delete(window)
+        view.webContents.close()
+      } else this.remove(window, view)
+    }
+    window.once('closed', closed)
     view.webContents.once('destroyed', () => {
       if (window.isDestroyed()) return
       window.off('resize', place)
+      window.off('closed', closed)
       window.webContents.off('found-in-page', result)
     })
-    // A window that closes does not end a view's contents. After close() the
-    // view has none left, and asking it throws.
-    window.once('closed', () => {
-      if (this.bars.get(window) !== view) return
-      this.bars.delete(window)
-      view.webContents.close()
-    })
-    void view.webContents.loadFile(join(__dirname, 'pages', 'find.html')).then(() => view.webContents.focus())
+    // Not when it was closed meanwhile: the page has the keyboard again.
+    const loaded = () => void (this.bars.get(window) === view && view.webContents.focus())
+    void view.webContents.loadFile(join(__dirname, 'pages', 'find.html')).then(loaded, () => {})
   }
 
   // Puts the bar where it belongs, after a change of the window or its title row.
@@ -91,9 +117,24 @@ export class FindBars {
     if (!view) return
     this.bars.delete(window)
     window.webContents.stopFindInPage('clearSelection')
-    window.contentView.removeChildView(view)
-    view.webContents.close()
+    // The page has the keyboard before the bar has faded.
     window.webContents.focus()
     this.changed(window)
+    void this.fade(window, view)
+  }
+
+  // Asks the bar's page to fade, waits for it a while, and takes the view away.
+  private async fade(window: BrowserWindow, view: WebContentsView): Promise<void> {
+    const faded = new Promise<void>((resolve) => this.leaving.set(window, { view, faded: resolve }))
+    view.webContents.send('petalbook:find-leave')
+    await Promise.race([faded, delay(fadeLimit, undefined, { ref: false })])
+    this.remove(window, view)
+  }
+
+  private remove(window: BrowserWindow, view: WebContentsView): void {
+    if (this.leaving.get(window)?.view !== view) return
+    this.leaving.delete(window)
+    if (!window.isDestroyed()) window.contentView.removeChildView(view)
+    view.webContents.close()
   }
 }

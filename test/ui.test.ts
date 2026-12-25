@@ -66,6 +66,23 @@ test('every item has a label in the language; developer tools only when not pack
   assert.ok(flat(menuTemplate('linux', strings.en, actions, true)).some((i) => i.role === 'toggleDevTools'))
 })
 
+test('Settings is in the app’s menu on macOS, else under File, with the comma', () => {
+  for (const [platform, menu] of [['darwin', 'PetalBook'], ['win32', strings.en.file], ['linux', strings.en.file]] as const) {
+    const at = menuTemplate(platform, strings.en, actions, false).filter((m) => flat([m]).some((i) => i.label === strings.en.settings))
+    assert.deepEqual(at.map((m) => m.label), [menu], platform)
+    assert.equal(flat(at).find((i) => i.label === strings.en.settings)?.accelerator, 'CmdOrCtrl+,')
+  }
+})
+
+// Dots say that the item asks for more before anything happens.
+test('only the items that ask for more end with dots', () => {
+  const asking = ['settings', 'saveFile', 'find', 'updateCheck'] as const
+  for (const s of Object.values(strings)) {
+    const all = (['darwin', 'win32', 'linux'] as const).flatMap((p) => flat(menuTemplate(p, s, actions, true))).map((i) => i.label ?? '')
+    assert.deepEqual([...new Set(all.filter((l) => /…|\.\.\./.test(l)))].sort(), asking.map((k) => s[k]).sort())
+  }
+})
+
 // Not the role, which reloads the page also beneath what covers it.
 test('Reload is the app’s own, with the key it has everywhere', () => {
   let reloads = 0
