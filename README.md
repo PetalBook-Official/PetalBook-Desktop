@@ -34,6 +34,11 @@ repository takes Core's release artefacts and never its source.
   其中 `titleBar` 表示这个发布的网页端会不会画窗口的标题行：为 `false` 时，窗口保留系统边框。
   Its `titleBar` says whether that release's web app draws the window's title
   row; with `false`, windows keep the system's frame.
+  `accountEngine` 表示这个发布的引擎有没有 `account` 命令，也就是能不能把服务器上的空间保留在这台电脑上：
+  为 `false` 时，应用不启动它，界面也不提供保留。
+  Its `accountEngine` says whether that release's engine has the `account` command,
+  which keeps spaces of the server on this computer; with `false` the app does not
+  start it and the interface offers no keeping.
 - 外壳和 Core 之间只有两条线：引擎的 `--app-launch` 启动协议，和网页端与外壳之间的桥。
   The only links to Core are the engine's `--app-launch` protocol and the
   bridge between the web app and the shell.
@@ -86,6 +91,10 @@ sandbox off.
 `~/.local/share/petalbook`（Linux，跟随 `XDG_DATA_HOME`）。页面是 `spaces/` 下的
 Git 仓库。菜单“帮助 > 打开数据文件夹”可以直接打开。
 Pages are Git repositories under `spaces/`. Help > Show Data Folder opens it.
+
+开发版保留在这台电脑上的服务器空间在 `account/` 下，macOS 的“时间机器”不备份它。
+The spaces of a server that the development app keeps are under `account/`, which
+Time Machine leaves out.
 
 卸载应用不会删除这个文件夹。Uninstalling the app keeps this folder.
 
@@ -144,6 +153,12 @@ The folder is copied anew at each start. Without `PETALBOOK_DEV_WEB` the interfa
 that `core.json` pins is used; that of Core v0.3.0 does not know the sign-in through
 the app and cannot sign in to a server, so the folder is needed until a newer Core is
 pinned.
+
+要试用保留在这台电脑上的空间，再用 `PETALBOOK_DEV_ENGINE` 写上你自己构建的引擎（在 Core 中运行
+`go build ./cmd/petalbook-engine`）；固定的引擎还没有这个命令。
+To try the spaces kept on this computer, name an engine you built as well, in
+`PETALBOOK_DEV_ENGINE` (`go build ./cmd/petalbook-engine` in Core); the pinned one
+does not have the command yet.
 
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
 同样写上这两个变量，结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；

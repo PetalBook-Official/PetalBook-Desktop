@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
@@ -179,15 +179,22 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
 
 // A folder that runs as the app: the development build for this server, the
 // stand-in's interface and the fetched engine.
-async function devApp(dir: string, origin: string): Promise<string> {
+// keeps: with an engine that keeps spaces, a stand-in in <app>/engine.
+async function devApp(dir: string, origin: string, keeps = false): Promise<string> {
   const app = join(dir, 'app')
-  await bundle({ server: origin, out: join(app, 'dist') })
+  await bundle({ server: origin, keepsSpaces: keeps, out: join(app, 'dist') })
   copyFileSync(join(appRoot, 'package.json'), join(app, 'package.json'))
   mkdirSync(join(app, 'vendor-bin', 'web', 'assets'), { recursive: true })
   writeFileSync(join(app, 'vendor-bin', 'web', 'index.html'), index)
   writeFileSync(join(app, 'vendor-bin', 'web', 'assets', 'app.js'), script)
   const target = `${process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux'}-${process.arch}`
-  symlinkSync(join(appRoot, 'vendor-bin', target), join(app, 'vendor-bin', target), 'junction')
+  if (keeps) {
+    mkdirSync(join(app, 'engine'))
+    copyFileSync(join(appRoot, 'test', 'app', 'stand-in-engine.mjs'), join(app, 'engine', 'stand-in.mjs'))
+    writeFileSync(join(app, 'engine', 'petalbook-engine'), `#!/bin/sh\nexec "${process.execPath}" "${join(app, 'engine', 'stand-in.mjs')}" "$@"\n`, { mode: 0o755 })
+    mkdirSync(join(app, 'vendor-bin', target))
+    symlinkSync(join(app, 'engine'), join(app, 'vendor-bin', target, 'engine'))
+  } else symlinkSync(join(appRoot, 'vendor-bin', target), join(app, 'vendor-bin', target), 'junction')
   return app
 }
 
@@ -661,7 +668,7 @@ test('what the carrier lets through and what not', async (t) => {
     assert.equal(await status('/assets/missing.js'), 404)
     assert.equal(await status('/%2e%2e%2f%2e%2e%2fpackage.json'), 404)
     assert.equal(await status('/..%2fdist%2fmain.cjs'), 404)
-    assert.deepEqual(await page.evaluate(() => fetch('/device/api/x').then(async (r) => [r.status, await r.json()])), [503, { error: 'not_available' }])
+    assert.deepEqual(await page.evaluate(() => fetch('/device/api/x').then(async (r) => [r.status, await r.json()])), [503, { error: 'closed' }])
     assert.equal(await page.evaluate(() => navigator.serviceWorker.register('/assets/app.js').then(() => 'registered', () => 'refused')), 'refused')
     assert.equal(server.seen.some((s) => !s.path.startsWith('/api/')), false)
   })
@@ -969,4 +976,84 @@ test('a certificate the system does not trust is not passed over', async (t) => 
   assert.equal(await run.page.evaluate(() => fetch('/api/session').then(() => 'answered', () => 'failed')), 'failed')
   assert.deepEqual(secure.seen, [])
   await quit(run)
+})
+
+test('the kept spaces: their engine answers the page alone, comes back by itself, and ends with the app', { skip: process.platform === 'win32' }, async (t) => {
+  const own = trial()
+  const server = standIn()
+  t.after(() => {
+    server.close()
+    own.clean()
+  })
+  const at = await server.listen()
+  server.state.apps = true
+  const kept = await devApp(own.dir, at, true)
+  const log = () => (existsSync(join(kept, 'engine', 'engine.log')) ? readFileSync(join(kept, 'engine', 'engine.log'), 'utf8').trim().split('\n') : [])
+  const run = await launch(own.dir, kept, started)
+  const { page } = run
+  const ask = (path: string, init: { method?: string; body?: string } = {}) =>
+    page.evaluate(([path, init]) => fetch(path, { ...init, headers: { 'PetalBook-Request': 'r1' } }).then(async (r) => [r.status, r.headers.get('petalbook-api'), await r.json()]), [path, init] as const)
+  // Nobody is signed in: no process, and no answer.
+  assert.deepEqual(await ask('/device/api/copies'), [503, null, { error: 'closed' }])
+  assert.deepEqual(log(), [])
+  await page.evaluate(() => {
+    const seen: unknown[] = ((globalThis as { seen?: unknown[] }).seen = [])
+    ;(globalThis as unknown as { petalbookShell: { on(name: string, fn: (v: unknown) => void): void } }).petalbookShell.on('copies.changed', (v) => seen.push(v))
+  })
+  await signIn(page)
+  await until(async () => (await ask('/device/api/copies'))[0] === 200, 'the engine')
+  assert.equal(await page.evaluate(() => JSON.stringify((globalThis as { seen?: unknown[] }).seen)), '[{"space":"s1","state":"ok"}]')
+  assert.match(log()[0]!, /^start account --dir .*data\/account --listen 127\.0\.0\.1:0 --app-launch /)
+
+  // A write as it is, without the cookies; and nothing of it is a page, a frame or another site's.
+  await ask('/device/api/spaces/s1/pages?x=%2F', { method: 'POST', body: '{"a":"字"}' })
+  assert.equal(log().at(-1), 'POST /device/api/spaces/s1/pages?x=%2F petalbook-request {"a":"字"}')
+  const before = log().length
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe')
+    frame.src = '/device/api/framed'
+    document.body.append(frame)
+    location.href = '/device/api/opened'
+  })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  assert.equal(page.url(), `${at}/`)
+  assert.equal(log().slice(before).some((line) => line.includes('/device/')), false)
+  // A request that the page gives up is given up there too.
+  await page.evaluate(async () => {
+    const stop = new AbortController()
+    setTimeout(() => stop.abort(), 200)
+    await fetch('/device/api/slow', { signal: stop.signal }).catch(() => {})
+  })
+  await until(() => log().includes('gave up /device/api/slow'), 'the end of the request')
+
+  // It is killed: back by itself. It cannot start any more: said once it has given up, until the person starts it.
+  const kill = async () => {
+    const pids = await run.electron.evaluate(() => (process as unknown as { _getActiveHandles(): { spawnargs?: string[]; pid?: number }[] })._getActiveHandles().filter((h) => h.spawnargs?.includes('account')).map((h) => h.pid!))
+    assert.equal(pids.length, 1)
+    process.kill(pids[0]!, 'SIGKILL')
+  }
+  await kill()
+  await until(async () => (await ask('/device/api/copies'))[0] === 200, 'the engine again')
+  writeFileSync(join(kept, 'engine', 'broken'), '')
+  await kill()
+  await until(async () => ((await ask('/device/api/copies'))[2] as { error?: string }).error === 'stopped', 'that it stays stopped', 40_000)
+  const restart = () => page.evaluate(() => (globalThis as unknown as { petalbookShell: { call(name: string): Promise<unknown> } }).petalbookShell.call('engine.restart').then(() => 'ok', (e: { code: string }) => e.code))
+  assert.equal(await restart(), 'failed')
+  rmSync(join(kept, 'engine', 'broken'))
+  assert.equal(await restart(), 'ok')
+  assert.equal((await ask('/device/api/copies'))[0], 200)
+
+  // Signing out: the engine first, and then the sign-in.
+  await page.evaluate(() => (globalThis as unknown as { petalbookShell: { call(name: string, payload: unknown): Promise<unknown> } }).petalbookShell.call('account.signOut', { keep: false, changes: 'send' }))
+  assert.ok(log().includes('signOut send'))
+  await until(() => log().at(-1) === 'end', 'the end of the process')
+  assert.deepEqual(await ask('/device/api/copies'), [503, null, { error: 'closed' }])
+  await quit(run)
+
+  // And with the app.
+  const again = await launch(own.dir, kept, started)
+  await signIn(again.page)
+  await until(() => log().at(-1)?.startsWith('open') === true, 'the account')
+  await quit(again)
+  assert.equal(log().at(-1), 'end')
 })

@@ -236,7 +236,8 @@ test('an account that does not open is tried again, and once a minute after that
   assert.equal(await page(), 'stopped')
   assert.deepEqual([disk.starts, news], [1, [{}]])
   clock.advance(accountTimes.again)
-  await until(() => engine.state === 'open')
+  await until(() => news.length > 1)
+  assert.equal(engine.state, 'open')
   assert.deepEqual(news.at(-1), { space: 's1', state: 'ready' })
 })
 

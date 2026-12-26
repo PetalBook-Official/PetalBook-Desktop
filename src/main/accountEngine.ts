@@ -185,8 +185,8 @@ export class AccountEngine {
       return null
     } catch (error) {
       const word = wordOf(error)
-      // The message may name files.
-      this.host.log(what, word)
+      // The message may name files. (What is only not to be done now is no fault.)
+      if (!['unsent', 'left', 'cancelled'].includes(word)) this.host.log(what, word)
       return word
     }
   }

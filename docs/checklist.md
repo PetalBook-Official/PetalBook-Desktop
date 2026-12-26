@@ -177,4 +177,24 @@ Built as the README says, against a test server.
 - macOS, and Linux with a keyring: signing in and out shows no question of the system
   for the keychain.
 - A file over the server's size limit: the page says that it is too large.
+
+With an engine that keeps spaces (`PETALBOOK_DEV_ENGINE`), and a space kept on this computer:
+
+- With the network off: write, quit, start, read and write again. With the network back,
+  the server has the text once.
+- End `petalbook-engine account` in the system's list of processes while writing: nothing is
+  said and the text is saved. Rename the engine's file and end it again: after about 15
+  seconds the row at the top says that PetalBook is not responding; with the name back,
+  Restart saves the text.
+- Sign out with changes that are not sent: send them, save them as files (the system's
+  dialog for a folder), delete them. Afterwards `account/` has nothing of the person. Sign in
+  as somebody else: nothing of the person before is shown.
+- Sleep for ten minutes with the lid closed, and wake on another network: what was written is
+  sent within a minute.
+- Behind a proxy set in the system, also one from an automatic configuration: the space is
+  kept and sent.
+- Windows, a metered connection: changes are sent; large files wait.
+- macOS: `tmutil isexcluded` says that `account` is excluded.
+- Windows: the data is in `%LOCALAPPDATA%`, and nothing of PetalBook is in `%APPDATA%`.
+- Shut the computer down just after typing, with the network off: the text is there at the next start.
 - An attachment opened from a page is downloaded; a picture in a page is shown.
