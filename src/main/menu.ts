@@ -92,6 +92,13 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { label: s.find, accelerator: 'CmdOrCtrl+F', click: () => actions.find() },
     ],
   }
+  // An item has one key, so the others are of items nobody sees. Plus stands on
+  // a key with =, which counts without Shift too. The number block has keys of
+  // its own, but on macOS, where the character counts and not the key.
+  const alsoZoom: [key: string, label: string, step: number][] = [
+    ['CmdOrCtrl+=', s.zoomIn, 0.5],
+    ...(mac ? [] : ([['CmdOrCtrl+numadd', s.zoomIn, 0.5], ['CmdOrCtrl+numsub', s.zoomOut, -0.5], ['CmdOrCtrl+num0', s.actualSize, 0]] as [string, string, number][])),
+  ]
   const view: MenuItemConstructorOptions = {
     label: s.view,
     submenu: [
@@ -103,6 +110,7 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { label: s.actualSize, accelerator: 'CmdOrCtrl+0', click: () => actions.zoom(0) },
       { label: s.zoomIn, accelerator: 'CmdOrCtrl+Plus', click: () => actions.zoom(0.5) },
       { label: s.zoomOut, accelerator: 'CmdOrCtrl+-', click: () => actions.zoom(-0.5) },
+      ...alsoZoom.map(([accelerator, label, step]) => ({ label, accelerator, visible: false, click: () => actions.zoom(step) })),
       line,
       { role: 'togglefullscreen', label: s.fullScreen },
       ...(developer ? [line, { role: 'toggleDevTools' as const, label: s.devTools }] : []),

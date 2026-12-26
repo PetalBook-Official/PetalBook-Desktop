@@ -96,6 +96,23 @@ test('Reload is the app’s own, with the key it has everywhere', () => {
   assert.equal(reloads, 3)
 })
 
+// Plus stands on a key with =, and a keyboard's number block has keys of its
+// own. On macOS those type the same characters, which are what counts there.
+test('zoom has the plain = key too, and off macOS the keys of the number block', () => {
+  const block = { 'CmdOrCtrl+numadd': 0.5, 'CmdOrCtrl+numsub': -0.5, 'CmdOrCtrl+num0': 0 }
+  for (const [platform, more] of [['darwin', {}], ['win32', block], ['linux', block]] as const) {
+    const steps: number[] = []
+    const own = { zoom: (step: number) => void steps.push(step) } as unknown as MenuActions
+    const items = flat(menuTemplate(platform, strings.en, own, false))
+    const wanted = { 'CmdOrCtrl+Plus': 0.5, 'CmdOrCtrl+=': 0.5, 'CmdOrCtrl+-': -0.5, 'CmdOrCtrl+0': 0, ...more }
+    for (const key of Object.keys(wanted)) (items.find((i) => i.accelerator === key)?.click as (() => void) | undefined)?.()
+    assert.deepEqual(steps, Object.values(wanted), platform)
+    // The menu names each command once.
+    const labels = [strings.en.actualSize, strings.en.zoomIn, strings.en.zoomOut]
+    assert.deepEqual(items.filter((i) => i.visible !== false && labels.includes(i.label ?? '')).map((i) => i.label), labels, platform)
+  }
+})
+
 function fakeWindow(closesAfter: number) {
   let tries = 0
   let destroyed = false
