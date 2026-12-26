@@ -3,7 +3,7 @@ import { safeStorage, session } from 'electron'
 import { carry } from './carrier.ts'
 import type { Downloads } from './downloads.ts'
 import { configurePlace } from './session.ts'
-import { type Ended, Endings, type Keys, type LeavingHost, resume, signOut } from './signOut.ts'
+import { type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, signOut } from './signOut.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -47,7 +47,7 @@ export function accountPlace({ server, webRoot, downloads, endings: file, forget
 
   // In a session of its own, in memory: neither the cookies of who signs in next
   // are sent nor any of the answer's is kept.
-  const tell = async ({ origin, cookie, value }: Ended): Promise<number> => {
+  const tell = async ({ origin, cookie, value }: Ended, limit: number): Promise<number> => {
     // What was being saved gets there first.
     await carrier.idle(2_000)
     const response = await session.fromPartition('ended').fetch(`${origin}/api/logout`, {
@@ -56,7 +56,7 @@ export function accountPlace({ server, webRoot, downloads, endings: file, forget
       body: '{}',
       credentials: 'omit',
       redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(limit),
     })
     return response.status
   }
@@ -70,7 +70,8 @@ export function accountPlace({ server, webRoot, downloads, endings: file, forget
   }
   // A sign-in must outlast an app that is killed.
   let soon: NodeJS.Timeout | undefined
-  ses.cookies.on('changed', () => {
+  ses.cookies.on('changed', (_event, { name, value }, _cause, removed) => {
+    if (!removed && name === sessionCookie(server)) endings.signedIn(value)
     clearTimeout(soon)
     soon = setTimeout(() => void flush().catch(() => {}), 1_000)
   })

@@ -341,16 +341,15 @@ test('signing out with no network, then quit: nobody is signed in, and the serve
     await signIn(run.page)
     await run.page.evaluate(async () => {
       localStorage.setItem('unsent', 'text')
-      const db = await new Promise<IDBDatabase>((resolve) => {
+      await new Promise<void>((resolve) => {
         const asked = indexedDB.open('kept', 1)
-        asked.onsuccess = () => resolve(asked.result)
+        asked.onsuccess = () => (asked.result.close(), resolve())
       })
-      db.close()
       // An answer that comes after the sign-out, with the cookie once more.
       void fetch('/api/renewal').catch(() => {})
     })
     await until(() => server.state.renewal !== undefined, 'the renewal asked for')
-    const stays = keep ? { text: 'text', names: ['kept'] } : { text: null, names: [] }
+    const stays = { text: keep ? 'text' : null, names: [] }
     server.state.away = true
     assert.equal(await leave(run.page, {}), 'denied')
     assert.deepEqual((await onDevice(run)).cookies, ['petalbook_session'])
@@ -379,6 +378,67 @@ test('signing out with no network, then quit: nobody is signed in, and the serve
     assert.deepEqual((await onDevice(run)).cookies, ['petalbook_session'], 'the new sign-in')
     await quit(run)
   }
+})
+
+test('the app is ended in the middle of a sign-out that keeps the texts: the next start has nothing else of the person', { skip: process.platform === 'win32' }, async (t) => {
+  for (const when of ['after the answer', 'before anything was removed']) {
+    const own = trial()
+    t.after(own.clean)
+    t.after(() => (server.state.away = false))
+    const notes = join(own.data, 'chromium', 'signed-out.json')
+    let run = await launch(own.dir, folder, started)
+    await signIn(run.page)
+    // As the web app: open all the time, and the mark of who is signed in.
+    await run.page.evaluate(async () => {
+      localStorage.setItem('unsent', 'text')
+      localStorage.setItem('pb.signedIn', 'person-a')
+      await new Promise<void>((resolve) => {
+        const asked = indexedDB.open('kept', 1)
+        asked.onupgradeneeded = () => asked.result.createObjectStore('rows').put('page', 'key')
+        asked.onsuccess = () => ((window as { db?: IDBDatabase }).db = asked.result, resolve())
+      })
+    })
+    await run.electron.evaluate(async ({ session }) => {
+      const ses = session.fromPartition('persist:account')
+      ses.flushStorageData()
+      await ses.cookies.flushStore()
+    })
+    await run.page.waitForTimeout(1_000)
+    server.state.away = true
+    if (when === 'after the answer') {
+      assert.equal(await leave(run.page, { keep: true }), 'out')
+      await run.page.evaluate(() => localStorage.setItem('pb.signedIn', ''))
+      await run.page.waitForTimeout(300)
+    }
+    process.kill(run.pid, 'SIGKILL')
+    await run.exited
+    if (when !== 'after the answer') {
+      const of = createHash('sha256').update(server.state.session).digest('base64url')
+      writeFileSync(notes, JSON.stringify({ v: 1, ended: [{ origin, cookie: 'petalbook_session', value: server.state.session, at: Date.now() }], leaving: { keep: true, of } }))
+    }
+    run = await launch(own.dir, folder, started)
+    assert.deepEqual(await onDevice(run), { cookies: [], text: 'text', names: [] }, when)
+    await quit(run)
+    server.state.away = false
+  }
+})
+
+test('somebody signs in right after a sign-out: the sign-out is over', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const { session } = server.state
+  t.after(() => (server.state.session = session))
+  const notes = join(own.data, 'chromium', 'signed-out.json')
+  const run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  assert.equal(await leave(run.page, { keep: false }), 'out')
+  assert.match(readFileSync(notes, 'utf8'), /"leaving"/)
+  server.state.session = randomBytes(12).toString('hex')
+  await run.page.reload()
+  await signIn(run.page)
+  // Before the time a page has after its sign-out.
+  await until(() => !existsSync(notes), 'the note gone', 1_500)
+  await quit(run)
 })
 
 test('what the carrier lets through and what not', async (t) => {
