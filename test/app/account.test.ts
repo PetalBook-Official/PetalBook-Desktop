@@ -33,7 +33,9 @@ async function show() {
 }
 $('signin').addEventListener('submit', async (event) => {
   event.preventDefault()
+  await petalbookShell.call('account.signIn', {})
   await fetch('/api/login', { method: 'POST', body: JSON.stringify({ user: $('user').value, password: $('password').value }) })
+  await petalbookShell.call('signin.finish')
   await show()
 })
 $('text').addEventListener('input', () => {
@@ -85,7 +87,7 @@ interface Seen {
 
 function standIn(tls?: { key: Buffer; cert: Buffer }) {
   const seen: Seen[] = []
-  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined }
+  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined, apps: false, count: 0, token: '', access: '', revoked: [] as string[] }
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     // No network, as the app sees it.
     if (state.away) return void req.socket.destroy()
@@ -111,6 +113,21 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
       }
       // Answered when the test says so, with the session's cookie once more.
       if (path === '/api/renewal') return void (state.renewal = res)
+      const json = (status: number, value: object, extra: Record<string, string> = {}) => send(status, 'application/json', JSON.stringify(value), extra)
+      const own = (id: string) => ({ 'set-cookie': `petalbook_session=${id}; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax` })
+      // The sign-in of an app (docs/api.md); without it a server knows no such path.
+      if (/^\/(api\/app|oauth)\//.test(path)) {
+        if (!state.apps) return void json(404, { error: 'not_found' })
+        const given = () => ({ access_token: (state.access = `pba_${randomBytes(8).toString('hex')}`), refresh_token: (state.token = `pbr_${randomBytes(8).toString('hex')}`), expires_in: 3_600, token_type: 'Bearer' })
+        if (path === '/api/app/signin') return void json(200, { secret: `pbs_${++state.count}`, attempt: 'a' })
+        if (path === '/api/app/signin/finish') return void (signedIn && req.headers['petalbook-signin'] === `pbs_${state.count}` ? json(200, { device: { id: 'device-1' }, ...given() }) : json(409, { error: 'signin_expired' }))
+        if (path === '/oauth/token') return void (new URLSearchParams(body.toString()).get('refresh_token') === state.token ? json(200, given()) : json(400, { error: 'invalid_grant' }))
+        if (path === '/oauth/revoke') return void (state.revoked.push(new URLSearchParams(body.toString()).get('token')!), json(200, {}))
+        if (req.headers.authorization !== `Bearer ${state.access}`) return void json(401, { error: 'token_expired' })
+        state.session = randomBytes(12).toString('hex')
+        return void res.writeHead(204, own(state.session)).end()
+      }
+      if (path === '/api/session' && req.headers.authorization === `Bearer ${state.access}`) return void json(200, { user: { id: 'person-a' } })
       if (path === '/api/login') {
         if (JSON.parse(body.toString()).password !== password) return void send(401, 'text/plain', 'no')
         // Without HttpOnly, which the app adds.
@@ -414,12 +431,86 @@ test('the app is ended in the middle of a sign-out that keeps the texts: the nex
     await run.exited
     if (when !== 'after the answer') {
       const of = createHash('sha256').update(server.state.session).digest('base64url')
-      writeFileSync(notes, JSON.stringify({ v: 1, ended: [{ origin, cookie: 'petalbook_session', value: server.state.session, at: Date.now() }], leaving: { keep: true, of } }))
+      writeFileSync(notes, JSON.stringify({ v: 1, ended: [{ origin, cookie: 'petalbook_session', value: server.state.session, at: Date.now() }], leaving: { keep: true, of: [of] } }))
     }
     run = await launch(own.dir, folder, started)
     assert.deepEqual(await onDevice(run), { cookies: [], text: 'text', names: [] }, when)
     await quit(run)
     server.state.away = false
+  }
+})
+
+// first: a real key store, as far as the app can tell; what it locks with is
+// Chromium's own fixed key, so nobody's keyring is asked.
+const keyStore = (dir: string): string => {
+  const code = join(dir, 'keys.cjs')
+  writeFileSync(code, `const { app, safeStorage } = require('electron')
+    app.whenReady().then(() => safeStorage.setUsePlainTextEncryption(true))
+    safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret'`)
+  return code
+}
+
+test('the app’s own sign-in: the page never has a credential, and a run ended at once is signed in at the next', { skip: process.platform !== 'linux' }, async (t) => {
+  const { session } = server.state
+  t.after(() => Object.assign(server.state, { apps: false, away: false, session }))
+  for (const store of [true, false]) {
+    server.state.apps = true
+    server.state.revoked.length = 0
+    const own = trial()
+    t.after(own.clean)
+    const first = store ? keyStore(own.dir) : undefined
+    let run = await launch(own.dir, folder, started, first)
+    await run.page.evaluate(() => (window as any).petalbookShell.on('account.changed', (e: unknown) => ((window as any).changed = e)))
+    // Without an attempt no session is made: a browser's would belong to no device.
+    server.seen.length = 0
+    assert.deepEqual(await run.page.evaluate(() => fetch('/api/login', { method: 'POST' }).then(async (r) => [r.status, await r.json()])), [409, { error: 'signin_expired' }])
+    assert.equal(server.last('/api/login'), undefined)
+    await signIn(run.page)
+    assert.equal(server.last('/api/login')!.headers['petalbook-signin'], `pbs_${server.state.count}`)
+    assert.equal(server.last('/api/page')!.headers['petalbook-signin'], undefined, 'sent after the sign-in')
+    assert.deepEqual(await run.page.evaluate(() => (window as any).changed), { user: 'person-a' })
+    // The page's words for these go no further, and the app's own addresses are closed.
+    const status = (path: string, headers = {}) => run.page.evaluate(([path, headers]) => fetch(path, { method: 'POST', headers }).then((r) => r.status), [path, headers] as const)
+    await status('/api/upload', { authorization: 'Bearer x', 'petalbook-signin': 'pbs_x' })
+    assert.deepEqual([server.last('/api/upload')!.headers.authorization, server.last('/api/upload')!.headers['petalbook-signin']], [undefined, undefined])
+    server.seen.length = 0
+    for (const path of ['/api/app/session', '/api/%61pp/session', '/oauth/token']) assert.equal(await status(path), 403, path)
+    assert.deepEqual(server.seen, [])
+    assert.equal(await run.page.evaluate(() => document.cookie), '')
+    const kept = readFileSync(join(own.data, 'account.json'), 'utf8')
+    assert.equal(kept.includes('pbr_'), false)
+    assert.equal(kept.includes('person-a'), true)
+    assert.equal(JSON.parse(kept).refresh !== null, store)
+
+    process.kill(run.pid, 'SIGKILL')
+    await run.exited
+    run = await launch(own.dir, folder, started, first)
+    if (!store) {
+      // Signed in for that run alone; who it was is known.
+      assert.deepEqual((await onDevice(run)).cookies, [])
+      assert.equal(JSON.parse(readFileSync(join(own.data, 'account.json'), 'utf8')).user, 'person-a')
+      await quit(run)
+      continue
+    }
+    const renew = () => run.page.evaluate(() => (window as any).petalbookShell.call('account.renew') as Promise<unknown>)
+    assert.deepEqual(await renew(), { result: 'ok' })
+    await run.page.reload()
+    await run.page.locator('#text').waitFor()
+
+    // Out without a network; the server hears of the token later.
+    const token = server.state.token
+    server.state.away = true
+    assert.deepEqual(await renew(), { result: 'offline' })
+    assert.equal(await leave(run.page, { keep: false }), 'out')
+    await quit(run)
+    assert.equal(readFileSync(join(own.data, 'chromium', 'signed-out.json'), 'utf8').includes('pbr_'), false)
+    server.state.away = false
+    run = await launch(own.dir, folder, started, first)
+    await until(() => server.state.revoked.length > 0, 'the token ended')
+    assert.deepEqual(server.state.revoked, [token])
+    assert.deepEqual((await onDevice(run)).cookies, [])
+    assert.deepEqual(await renew(), { result: 'ended' })
+    await quit(run)
   }
 })
 

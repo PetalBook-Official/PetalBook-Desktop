@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,7 +18,7 @@ function device(t: TestContext) {
   const log: string[] = []
   const said: string[] = []
   const jar = new Map<string, string>()
-  const state = { now: 1_000_000, answer: null as number | null, stuck: '', told: [] as Ended[], clear: 0, unflushed: 0, store: 'none' as 'none' | 'open' | 'shut' }
+  const state = { now: 1_000_000, answer: null as number | null, stuck: '', told: [] as Ended[], clear: 0, unflushed: 0, token: null as string | null, store: 'none' as 'none' | 'open' | 'shut' }
   const signIn = (value: string) => (jar.set(name, value), jar.set('flow', 'x'))
   const cookie = (n: string) => ({ name: n, value: jar.get(n)!, domain: 'server.example', path: '/', secure: true, sameSite: 'lax' as const })
   const storage: Storage = {
@@ -59,7 +60,7 @@ function device(t: TestContext) {
         return state.answer
       },
     })
-    const host: LeavingHost = { storage, origin, endings, seal: () => void log.push('sealed'), forget: () => void log.push('forgotten'), log: (what) => void said.push(what) }
+    const host: LeavingHost = { storage, origin, endings, held: () => (state.token === null ? null : { value: state.token }), drop: () => void (state.token = null), seal: () => void log.push('sealed'), forget: () => void log.push('forgotten'), log: (what) => void said.push(what) }
     return { clock, endings, host }
   }
   // As the app does it.
@@ -77,7 +78,7 @@ function device(t: TestContext) {
 }
 
 const answers = 'cleared indexdb cachestorage serviceworkers'
-const session = (value: string) => ({ origin, cookie: name, value })
+const session = (value: string) => ({ cookie: name, value })
 
 test('without a network: signed out here at once, the server told when it can be, also in a later run', async (t) => {
   const { file, log, said, jar, state, signIn, run } = device(t)
@@ -197,7 +198,7 @@ test('the app ends in the middle of a sign-out: the next start ends it, as the p
     const { log, jar, state, signIn, run } = device(t)
     signIn('one')
     // Noted, and no further.
-    run().endings.begin(session('one'), keep)
+    run().endings.begin(origin, [session('one')], keep)
     const { host, endings } = run()
     assert.equal(endings.leaving?.keep, keep)
     await resume(host)
@@ -271,7 +272,7 @@ test('storage that cannot be cleared is cleared at the next start, unless somebo
 test('the cookies cannot be written at the start: the sign-out ends there, and not later with somebody else', async (t) => {
   const { log, jar, state, signIn, run } = device(t)
   signIn('one')
-  run().endings.begin(session('one'), false)
+  run().endings.begin(origin, [session('one')], false)
   state.unflushed = 1
   await resume(run().host)
   assert.ok(log.includes('storage cleared'))
@@ -288,7 +289,7 @@ test('a cookie cannot be removed at the start: still signed in, the server is no
     state.answer = 204
     state.store = store === 'none' ? 'none' : 'open'
     signIn('one')
-    run().endings.begin(session('one'), false)
+    run().endings.begin(origin, [session('one')], false)
     state.stuck = stuck
     state.store = store
     const { host, endings } = run()
@@ -314,7 +315,7 @@ test('a cookie cannot be removed at the start, but the session was gone already:
   const { log, jar, state, signIn, run } = device(t)
   state.answer = 204
   signIn('one')
-  run().endings.begin(session('one'), false)
+  run().endings.begin(origin, [session('one')], false)
   jar.delete(name)
   state.stuck = 'flow'
   const { host, endings } = run()
@@ -345,7 +346,7 @@ test('the note of a sign-out that is over cannot be replaced: it is not carried 
   assert.equal(run().endings.leaving, undefined)
 
   // And a note that stays all the same is for that session alone.
-  run().endings.begin(session('one'), false)
+  run().endings.begin(origin, [session('one')], false)
   signIn('two')
   log.length = 0
   await resume(run().host)
@@ -410,4 +411,90 @@ test('a note is forgotten after 90 days, and a file that is none is as nothing',
   }
   assert.equal(said.some((line) => line.includes('one')), false)
   assert.equal(existsSync(file) && readFileSync(file, 'utf8').includes('one'), false)
+})
+
+test('an app sign-in: the token is noted before the session, taken away, and ended at the server', async (t) => {
+  const { file, jar, state, signIn, run, start } = device(t)
+  state.store = 'open'
+  signIn('one')
+  state.token = 'pbr_one'
+  await signOut(run().host, false)
+  assert.equal(state.token, null)
+  assert.equal(jar.size, 0)
+  assert.equal(/pbr_one|"one"/.test(readFileSync(file, 'utf8')), false)
+  state.answer = 200
+  await start()
+  assert.deepEqual(state.told.map((e) => [e.cookie, e.value]), [[undefined, 'pbr_one'], [name, 'one']])
+  assert.equal(existsSync(file), false)
+})
+
+test('without a key store the token is never in the file, and is told in this run', async (t) => {
+  const { file, state, signIn, run } = device(t)
+  signIn('one')
+  state.token = 'pbr_one'
+  const { host, endings, clock } = run()
+  await signOut(host, false)
+  assert.equal(readFileSync(file, 'utf8').includes('pbr_one'), false)
+  state.answer = 200
+  endings.start()
+  clock.advance(5_000)
+  await settled()
+  assert.deepEqual(state.told.map((e) => e.value), ['pbr_one', 'one'])
+})
+
+test('a cut-short sign-out is finished whichever of the two is left, and never against somebody who signed in since', async (t) => {
+  // Who is there at the next start: the token, the session of the page.
+  for (const [token, cookie, ends] of [
+    ['pbr_one', 'one', true],
+    ['pbr_one', null, true],
+    [null, 'one', true],
+    [null, null, true],
+    // The disk may still have the older session beside the new sign-in.
+    ['pbr_two', 'one', false],
+    ['pbr_two', 'two', false],
+    [null, 'two', false],
+  ] as const) {
+    const { log, jar, state, signIn, run } = device(t)
+    state.store = 'open'
+    run().endings.begin(origin, [{ value: 'pbr_one' }, session('one')], false)
+    state.token = token
+    if (cookie) signIn(cookie)
+    await resume(run().host)
+    const what = `${token} ${cookie}`
+    assert.equal(log.includes('storage cleared'), ends, what)
+    assert.equal(state.token, ends ? null : token, what)
+    assert.equal(jar.get(name), ends || cookie === 'one' ? undefined : 'two', what)
+  }
+})
+
+test('a sign-in that another one took the place of is ended at once, and noted until then', async (t) => {
+  const { state, run, start } = device(t)
+  state.store = 'open'
+  const first = run()
+  first.endings.start()
+  assert.equal(first.endings.add(origin, { value: 'pbr_old' }), true)
+  await settled()
+  assert.equal(state.told.length, 1)
+  state.answer = 200
+  await start()
+  assert.deepEqual(state.told.map((e) => e.value), ['pbr_old', 'pbr_old'])
+  assert.equal(run().endings.any(), false)
+})
+
+test('a token that this run never opened is told in this run all the same, and waits when the store is shut', async (t) => {
+  for (const store of ['open', 'shut'] as const) {
+    const { state, run, start } = device(t)
+    state.store = store
+    state.answer = 200
+    const locked = { locked: Buffer.from('pbr_one').toString('hex'), of: createHash('sha256').update('pbr_one').digest('base64url') }
+    const { endings } = run()
+    endings.start()
+    assert.equal(endings.begin(origin, [locked], false), true)
+    endings.done()
+    await settled()
+    assert.equal(state.told.length, store === 'open' ? 1 : 0, store)
+    state.store = 'open'
+    await start()
+    assert.deepEqual(state.told.map((e) => e.value), ['pbr_one'])
+  }
 })

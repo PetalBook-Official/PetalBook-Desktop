@@ -6,7 +6,8 @@ import { net, type Session } from 'electron'
 import { readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { answerHeaders, fileFor, fileHeaders, httpOnly, mayCall, route, withoutCookies } from './carrierRules.ts'
+import { secretHeader, sessionIn } from './appSignIn.ts'
+import { answerHeaders, fileFor, fileHeaders, httpOnly, makesSession, mayCall, route, untilTheEnd, withoutCookies } from './carrierRules.ts'
 import { type Asked, Requests } from './requests.ts'
 
 // The release check looks for this name in a packaged app.
@@ -41,8 +42,20 @@ export interface Carrier {
   seal(): void
 }
 
+// The app's sign-in, as far as the page's requests are part of it (appSignIn.ts).
+export interface Signs {
+  // The name of the session's cookie.
+  cookie: string
+  // What goes with the page's requests; null: nothing.
+  secret(): string | null
+  // Whether a request that makes a session is held back.
+  refuses(): boolean
+  // The server gives the page a session. Returns whether it may be there.
+  gives(value: string, secret: string | null): boolean
+}
+
 // reached: the server has answered.
-export function carry(ses: Session, { origin, webRoot, reached }: { origin: string; webRoot: string; reached(): void }): Carrier {
+export function carry(ses: Session, { origin, webRoot, signs, reached }: { origin: string; webRoot: string; signs: Signs; reached(): void }): Carrier {
   const scheme = new URL(origin).protocol.slice(0, -1)
   // Read once: no path of a request can name a file outside this list.
   const files = filesBelow(webRoot)
@@ -55,6 +68,8 @@ export function carry(ses: Session, { origin, webRoot, reached }: { origin: stri
   // come after the person has signed out.
   const open = new Set<number>()
   const sealed = new Set<number>()
+  // The secret that each request was sent with.
+  const secrets = new Map<number, string>()
 
   ses.webRequest.onBeforeRequest((details, callback) => {
     open.add(details.id)
@@ -66,13 +81,27 @@ export function carry(ses: Session, { origin, webRoot, reached }: { origin: stri
   const ended = (id: number, failed: boolean) => {
     open.delete(id)
     sealed.delete(id)
+    secrets.delete(id)
     requests.ended(id, failed)
   }
   ses.webRequest.onCompleted((details) => ended(details.id, false))
   ses.webRequest.onErrorOccurred((details) => ended(details.id, true))
-  ses.webRequest.onHeadersReceived((details, callback) =>
-    callback(details.responseHeaders ? { responseHeaders: sealed.has(details.id) ? withoutCookies(details.responseHeaders) : httpOnly(details.responseHeaders) } : {}),
-  )
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const secret = details.webContentsId === undefined ? details.requestHeaders[secretHeader] : undefined
+    if (secret) secrets.set(details.id, secret)
+    callback({})
+  })
+  // Before a session is among the cookies it is known whether it is one of a
+  // sign-in that is not finished.
+  const received = (id: number, given: Record<string, string[]>): Record<string, string[]> => {
+    if (sealed.has(id)) return withoutCookies(given)
+    const secret = secrets.get(id) ?? null
+    const cookies = Object.entries(given).flatMap(([name, values]) => (name.toLowerCase() === 'set-cookie' ? values : []))
+    const session = cookies.map((c) => sessionIn(c, signs.cookie, 0)).findLast((s) => s !== null)
+    if (session && !signs.gives(session.value, secret)) return withoutCookies(given)
+    return httpOnly(session && secret !== null ? Object.fromEntries(Object.entries(given).map(([name, values]) => [name, name.toLowerCase() === 'set-cookie' ? values.map(untilTheEnd) : values])) : given)
+  }
+  ses.webRequest.onHeadersReceived((details, callback) => callback(details.responseHeaders ? { responseHeaders: received(details.id, details.responseHeaders) } : {}))
 
   // A body of any length, sent on as it is read. The answer to an upload is
   // small, and is read whole.
@@ -138,6 +167,11 @@ export function carry(ses: Session, { origin, webRoot, reached }: { origin: stri
     headers.set('origin', origin)
     headers.set('sec-fetch-mode', mode)
     headers.set('sec-fetch-dest', dest)
+    // Never the page's own words for these.
+    headers.delete('authorization')
+    headers.delete(secretHeader)
+    const secret = signs.secret()
+    if (secret !== null && mode !== 'navigate') headers.set(secretHeader, secret)
     let body: Buffer<ArrayBuffer> | undefined
     const reader = request.body?.getReader()
     if (reader) {
@@ -171,6 +205,8 @@ export function carry(ses: Session, { origin, webRoot, reached }: { origin: stri
     const page = !asked || asked.type === 'mainFrame' || asked.type === 'subFrame'
     const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
     if (!mayCall(initiator, origin)) return new Response(null, { status: 403 })
+    // As the server says it.
+    if (makesSession(request.method, request.url) && signs.refuses()) return Response.json({ error: 'signin_expired' }, { status: 409, headers: { 'petalbook-api': '1', 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
     const sent = forward(request, asked)
     if (!reading.has(request.method)) {
       writes.add(sent)
@@ -218,6 +254,9 @@ export function carry(ses: Session, { origin, webRoot, reached }: { origin: stri
     switch (route(request.url, origin)) {
       case 'server':
         return server(request, asked)
+      case 'closed':
+        // A page that cannot be had leaves the one that is there.
+        return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
       case 'device':
         return Response.json({ error: 'not_available' }, { status: 503, headers: { 'content-disposition': 'attachment' } })
       case 'file':

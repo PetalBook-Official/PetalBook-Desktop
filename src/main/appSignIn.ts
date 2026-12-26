@@ -1,0 +1,572 @@
+// The app's sign-in between the page, which draws it, and the server (Core's
+// apps.md §7.2, "Signing in", and docs/api.md, "The sign-in of an app"). The page
+// is told what became of what it asked, and never a credential.
+//
+// All that uses or changes the credential is done one after the other, for all
+// windows: so there is never more than one renewal, none beside a sign-in that is
+// ending, and none that comes after a sign-out.
+import type { Credential, End } from './credential.ts'
+import type { Ending, Endings } from './signOut.ts'
+
+export interface Answer {
+  status: number
+  // null: none, so not the server's word.
+  json: Record<string, unknown> | null
+  // As the server sets them.
+  cookies: string[]
+}
+
+// The app's own requests, which the page neither makes nor sees.
+export interface Server {
+  origin: string
+  // Rejects without an answer.
+  ask(method: 'GET' | 'POST', path: string, sent: { headers?: Record<string, string>; json?: object; form?: Record<string, string>; signal: AbortSignal }): Promise<Answer>
+}
+
+// The session among the page's cookies.
+export interface PageSession {
+  value: string
+  // When it ends, in ms; null: with the app.
+  until: number | null
+}
+export interface Jar {
+  // The name of its cookie.
+  name: string
+  session(): Promise<PageSession | null>
+  set(session: PageSession): Promise<void>
+  remove(): Promise<void>
+}
+
+export interface SignInHost {
+  server: Server
+  jar: Jar
+  credential: Credential
+  endings: Endings
+  // What the server calls this device in the person's list, and its system.
+  device: { name: string; os: string }
+  // To the pages: who is signed in now; null for nobody.
+  changed(user: string | null): void
+  // Somebody else is there now than before: what the shell has of the one before
+  // goes.
+  another(): Promise<void>
+  // No answer to a request made until now sets a cookie any more.
+  seal(): void
+  log(what: string, error: unknown): void
+  now?(): number
+}
+
+// The header with the secret of a sign-in.
+export const secretHeader = 'petalbook-signin'
+
+export type Renewed = 'ok' | 'ended' | 'offline'
+export type Begun = { result: Renewed } | { result: 'refused'; code: string }
+export type Finished = { result: 'done' } | { result: 'failed'; code?: string } | { needs: string; layer?: string; termsUrl?: string; privacyUrl?: string; version?: string }
+
+// attempt: how long one is begun with, and how long the server knows it (30
+// minutes); one that ends while the person types is of no use. repeat: how long
+// the end of a sign-in can be asked for again. early: a session is renewed so
+// long before it ends, as pictures and streams of events do not ask for it.
+export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000 }
+
+interface Attempt {
+  secret: string
+  until: number
+  known: number
+  // The last session that was made in it: the page is then the new person's.
+  session: string | null
+  // A session of the page's own from before, whose place that takes.
+  own: string | null
+  // The server's answer to its end is stored; only the page's session is missing.
+  adopted: boolean
+}
+interface Tokens {
+  access: string
+  refresh: string
+  seconds: number
+}
+// The server is asked to end an attempt, and then knows the credential before it
+// no more.
+interface Closing {
+  of: Attempt
+  session: string
+  until: number
+  asked: boolean
+  given: { device: string; tokens: Tokens } | null
+}
+
+// No answer of the server's, or none that says anything of the sign-in. Nobody
+// is signed out for it.
+class Away extends Error {}
+// Sign in again. end: null where the server does not know the token, or nobody is
+// signed in.
+export class Over extends Error {
+  readonly end: End | null
+  constructor(end: End | null) {
+    super('the sign-in is over')
+    this.end = end
+  }
+}
+
+// After these the token is of no use. After any other it is kept: the account or
+// the app may be let in again.
+const final = new Set(['device_signed_out', 'expired', 'reuse_detected', 'replaced', 'account_deleted', 'device_wipe'])
+
+const word = (answer: Answer, name: string): string | null => {
+  const value = answer.json?.[name]
+  return typeof value === 'string' && value !== '' ? value : null
+}
+// Only a refusal that will stay one has a code.
+const codeOf = (answer: Answer): string | null => (answer.status >= 400 && answer.status < 500 && answer.status !== 429 ? word(answer, 'error') : null)
+const tokensOf = (answer: Answer): Tokens | null => {
+  const [access, refresh, seconds] = [word(answer, 'access_token'), word(answer, 'refresh_token'), answer.json?.['expires_in']]
+  return answer.status === 200 && access && refresh && typeof seconds === 'number' ? { access, refresh, seconds } : null
+}
+const givenOf = (answer: Answer): Closing['given'] => {
+  const tokens = tokensOf(answer)
+  const id = (answer.json?.['device'] as { id?: unknown } | undefined)?.id
+  return tokens && typeof id === 'string' && id !== '' ? { device: id, tokens } : null
+}
+const failed = (code?: string | null): Finished => ({ result: 'failed', ...(code ? { code } : {}) })
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
+
+// The session that a Set-Cookie header sets; null for another cookie, or one that
+// ends.
+export function sessionIn(cookie: string, name: string, now: number): PageSession | null {
+  const [first = '', ...rest] = cookie.split(';')
+  const at = first.indexOf('=')
+  if (at < 0 || first.slice(0, at).trim() !== name) return null
+  const value = first.slice(at + 1).trim()
+  const age = rest.map((part) => /^\s*max-age\s*=\s*(-?\d+)\s*$/i.exec(part)?.[1]).find((n) => n !== undefined)
+  if (value === '' || (age !== undefined && Number(age) <= 0)) return null
+  return { value, until: age === undefined ? null : now + Number(age) * 1_000 }
+}
+
+export class AppSignIn {
+  private readonly host: SignInHost
+  private readonly now: () => number
+  private line: Promise<unknown> = Promise.resolve()
+  // What is asked of the server when somebody signs out has no use any more.
+  private stop = new AbortController()
+  private renewing: Promise<Renewed> | undefined
+  private attempt: Attempt | null = null
+  // The last session that was made in a sign-in, also after the server forgot
+  // that. It is never on the disk (carrier.ts).
+  private entered: string | null = null
+  private lost: Closing | null = null
+  // The server has no sign-in for apps: the page's own session is all there is.
+  private plain = false
+  // Why the server let no sign-in begin.
+  private refusal: string | null = null
+  private access: { value: string; until: number } | null = null
+  // The server does not know this one. It is kept, and tried again at the next
+  // start.
+  private unknown: string | null = null
+  // When the page's session is made anew; null: by when it ends.
+  private renewAt: number | null = null
+
+  constructor(host: SignInHost) {
+    this.host = host
+    this.now = host.now ?? Date.now
+  }
+
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const done = this.line.then(work)
+    this.line = done.catch(() => {})
+    return done
+  }
+
+  private ask(method: 'GET' | 'POST', path: string, sent: Omit<Parameters<Server['ask']>[2], 'signal'>): Promise<Answer> {
+    return this.host.server.ask(method, path, { ...sent, signal: this.stop.signal })
+  }
+
+  // ---- What the carrier asks
+
+  // The secret that goes with the page's requests now.
+  secret(): string | null {
+    const { attempt } = this
+    return attempt && !attempt.adopted && this.now() < attempt.known ? attempt.secret : null
+  }
+
+  // Whether a request that makes a session is held back: without a secret it would
+  // be a browser's, which belongs to no device. The page then begins once more, as
+  // it does when the server says this.
+  refuses(): boolean {
+    return this.secret() === null && !this.plain
+  }
+
+  // The server gives the page a session, before that is among the cookies.
+  // Returns whether it may be.
+  gives(value: string, secret: string | null): boolean {
+    if (secret !== null) {
+      if (this.attempt?.secret !== secret) return false
+      this.attempt.session = this.entered = value
+    } else if (this.plain && this.host.credential.held.refresh) {
+      // By itself, without a sign-in for apps: that of this device is the last
+      // person's.
+      void this.inTurn(async () => {
+        this.replace({ refresh: null, user: null, former: null }, [])
+        this.access = null
+        await this.host.another()
+      }).catch((error: unknown) => this.host.log('could not end the sign-in before', error))
+    }
+    return true
+  }
+
+  // ---- The page's calls
+
+  // again: the server no longer knows the one that is open.
+  begin(again: boolean): Promise<Begun> {
+    return this.inTurn(async () => {
+      if (again) this.attempt = null
+      if (this.attempt && !this.attempt.adopted && this.now() < this.attempt.until) return { result: 'ok' }
+      const { device, jar, credential } = this.host
+      const from = this.now()
+      const known = credential.held.device
+      const answer = await this.ask('POST', '/api/app/signin', { json: { client: 'desktop', os: device.os, deviceName: device.name, ...(known ? { device: known } : {}) } }).catch(() => null)
+      const secret = answer?.status === 200 ? word(answer, 'secret') : null
+      this.refusal = answer && codeOf(answer)
+      this.plain = answer?.status === 404 && this.refusal === 'not_found'
+      if (secret) {
+        const here = await jar.session()
+        const own = here && here.value !== this.entered && !credential.held.refresh ? here.value : null
+        this.attempt = { secret, until: from + signInTimes.attempt, known: from + signInTimes.known, session: null, own, adopted: false }
+        return { result: 'ok' }
+      }
+      // The page goes on by itself, as it does without this call.
+      if (this.plain) return { result: 'ended' }
+      return this.refusal ? { result: 'refused', code: this.refusal } : { result: 'offline' }
+    })
+  }
+
+  finish(): Promise<Finished> {
+    return this.inTurn(async () => {
+      if (!(await this.settled())) return failed()
+      const { attempt } = this
+      const here = await this.host.jar.session()
+      if (!attempt || (!attempt.adopted && (attempt.session === null || attempt.session !== here?.value))) {
+        // By itself, or in another window meanwhile.
+        const done = here && here.value !== this.entered && (this.plain || this.host.credential.held.refresh)
+        return done ? { result: 'done' } : failed(this.refusal ?? 'signin_expired')
+      }
+      if (!attempt.adopted) {
+        const why = await this.close({ of: attempt, session: attempt.session!, until: this.now() + signInTimes.repeat, asked: false, given: null })
+        if (why) return why
+      }
+      // Asked for again when this fails: the page keeps the session of the sign-in
+      // until it has the other.
+      const session = await this.session().catch(() => null)
+      if (!session || !(await this.show(session))) return failed()
+      const { user } = this.host.credential.held
+      if (user) this.host.changed(user)
+      return { result: 'done' }
+    })
+  }
+
+  // One for all who ask meanwhile.
+  renew(): Promise<Renewed> {
+    return (this.renewing ??= this.inTurn(() => this.renews()).finally(() => (this.renewing = undefined)))
+  }
+
+  private async renews(): Promise<Renewed> {
+    if (!(await this.settled())) return 'offline'
+    // In the page is somebody who has not finished.
+    if (await this.entering()) return 'ended'
+    try {
+      return (await this.show(await this.session())) ? 'ok' : 'ended'
+    } catch (error) {
+      if (error instanceof Over) return 'ended'
+      if (!(error instanceof Away)) this.host.log('could not renew the sign-in', error)
+      return 'offline'
+    }
+  }
+
+  // ---- By itself
+
+  // At a start, once nothing of a sign-out is left to do, and now and again.
+  async check(): Promise<void> {
+    if (this.host.credential.held.replaced.length > 0) await this.inTurn(async () => this.passOn())
+    if (this.lost) await this.inTurn(() => this.settled())
+    const { refresh, user, former } = this.host.credential.held
+    if (!refresh) return
+    const here = await this.host.jar.session()
+    if (here && here.value === this.entered) return
+    const at = this.renewAt ?? (here?.until ?? 0) - signInTimes.early
+    if (here && this.now() < at && user && former === null) return
+    await this.renew()
+  }
+
+  // An access token for the engine; refused: one the server did not take. null: not
+  // now. Rejects with Over when the sign-in is over.
+  token(refused?: string): Promise<string | null> {
+    return this.inTurn(async () => {
+      if (!(await this.settled())) return null
+      try {
+        return await this.accessToken(refused)
+      } catch (error) {
+        if (error instanceof Away) return null
+        throw error
+      }
+    })
+  }
+
+  // ---- Signing out
+
+  // Runs work, which signs the person out of this device, with nothing beside it
+  // that could bring the sign-in back. While the page is in a sign-in that is not
+  // finished that alone is ended.
+  leave(work: () => Promise<void>): Promise<void> {
+    this.stop.abort()
+    return this.inTurn(async () => {
+      this.stop = new AbortController()
+      if (!(await this.leaveUnfinished())) {
+        await work()
+        this.attempt = this.access = this.unknown = this.renewAt = this.entered = null
+      }
+      // What the server may have given without our hearing of it.
+      if (this.lost) void this.check()
+    })
+  }
+
+  private async leaveUnfinished(): Promise<boolean> {
+    const { attempt, entered } = this
+    const { jar, server, seal } = this.host
+    const here = await jar.session()
+    if (!here || here.value !== entered || attempt?.adopted) return false
+    this.attempt = null
+    seal()
+    await jar.remove()
+    this.entered = null
+    const headers = { cookie: `${jar.name}=${here.value}`, origin: server.origin, ...(attempt ? { [secretHeader]: attempt.secret } : {}) }
+    // It ends by itself soon when this does not get there.
+    void this.ask('POST', '/api/logout', { headers, json: {} }).catch(() => {})
+    return true
+  }
+
+  // ---- The credential
+
+  private async accessToken(refused?: string): Promise<string> {
+    const { credential, server } = this.host
+    if (this.access && this.access.value !== refused && this.now() < this.access.until) return this.access.value
+    const old = credential.refresh()
+    if (old === null || old === this.unknown) throw new Over(null)
+    const answer = await this.ask('POST', '/oauth/token', { form: { grant_type: 'refresh_token', refresh_token: old, client_id: `${server.origin}/oauth/clients/desktop` } }).catch(() => null)
+    const tokens = answer && tokensOf(answer)
+    if (tokens) {
+      // Written first. The one before stays good until this one is used, so it does
+      // no harm when the app is ended before, or when it cannot be written.
+      try {
+        credential.change({ refresh: { value: tokens.refresh } })
+      } catch (error) {
+        this.host.log('could not write the sign-in of this device', error)
+        throw new Away()
+      }
+      return this.take(tokens)
+    }
+    if (answer?.status !== 400 || word(answer, 'error') !== 'invalid_grant') throw new Away()
+    this.access = null
+    const reason = word(answer, 'petalbook_reason')
+    if (reason === null) {
+      this.unknown = old
+      throw new Over(null)
+    }
+    const copies = word(answer, 'copies')
+    const remove = answer.json?.['remove']
+    const end: End = { reason, ...(copies ? { copies } : {}), ...(Array.isArray(remove) ? { remove: remove.filter((id) => typeof id === 'string') } : {}) }
+    if (final.has(reason)) {
+      try {
+        credential.change({ refresh: null, ended: end })
+      } catch (error) {
+        // Heard once more at the next start.
+        this.host.log('could not write the end of the sign-in', error)
+        this.unknown = old
+      }
+      this.host.changed(null)
+    }
+    throw new Over(end)
+  }
+
+  private take(tokens: Tokens): string {
+    // A little less, for the way to the server.
+    this.access = { value: tokens.access, until: this.now() + tokens.seconds * 1_000 - signInTimes.spare }
+    return tokens.access
+  }
+
+  private async session(): Promise<PageSession> {
+    const { jar } = this.host
+    let refused: string | undefined
+    for (let i = 0; i < 2; i++) {
+      const token = await this.accessToken(refused)
+      const answer = await this.ask('POST', '/api/app/session', { headers: bearer(token), json: {} }).catch(() => null)
+      if (!answer) break
+      const given = answer.status === 204 ? answer.cookies.map((c) => sessionIn(c, jar.name, this.now())).findLast((s) => s !== null) : undefined
+      if (given) return given
+      const error = word(answer, 'error')
+      if (answer.status === 403 && error === 'app_refused') throw new Over({ reason: error })
+      // Whether the sign-in is over is the refresh's to say.
+      if (answer.status !== 401 || !error?.startsWith('token_')) break
+      refused = token
+    }
+    throw new Away()
+  }
+
+  private async entering(): Promise<boolean> {
+    const { attempt } = this
+    return attempt !== null && !attempt.adopted && attempt.session !== null && attempt.session === (await this.host.jar.session())?.value
+  }
+
+  // The page goes on with a session of this device's.
+  private async show(session: PageSession): Promise<boolean> {
+    await this.identify()
+    const { jar, credential } = this.host
+    if (this.stop.signal.aborted || (await this.entering())) return false
+    // Where the token ends with the app, so does the page's session.
+    await jar.set({ value: session.value, until: credential.isKept ? session.until : null })
+    this.entered = null
+    if (this.attempt?.adopted) this.attempt = null
+    const now = this.now()
+    const life = session.until === null ? 0 : session.until - now
+    this.renewAt = session.until === null ? null : now + (life > 2 * signInTimes.early ? life - signInTimes.early : life / 2)
+    return true
+  }
+
+  // Whose sign-in it is, before the page shows anything of theirs.
+  private async identify(): Promise<void> {
+    const { credential } = this.host
+    let { user, former } = credential.held
+    if (user && former === null) return
+    if (!user) {
+      const token = await this.accessToken().catch(() => null)
+      const answer = token === null ? null : await this.ask('GET', '/api/session', { headers: bearer(token) }).catch(() => null)
+      const id = answer?.status === 200 ? (answer.json?.['user'] as { id?: unknown } | null)?.id : undefined
+      user = typeof id === 'string' && id !== '' ? id : null
+    }
+    if (former !== null && former !== user) await this.host.another()
+    try {
+      credential.change({ user, former: null })
+    } catch (error) {
+      this.host.log('could not write who is signed in', error)
+    }
+  }
+
+  // ---- The end of a sign-in
+
+  // Nothing is open that makes the stored credential useless. Else that must not
+  // be tried: its refusal would look like the end.
+  private async settled(): Promise<boolean> {
+    const open = this.lost
+    if (!open) return true
+    const late = this.now() >= open.until
+    if (late && !open.given) this.lost = null
+    else await this.close(open)
+    if (late && this.lost && open.given && !this.isOurs(open.given.device)) {
+      // Not to be kept, it seems.
+      this.lost = null
+      if (this.attempt === open.of) this.attempt = null
+      this.host.endings.add(this.host.server.origin, { value: open.given.tokens.refresh })
+    }
+    return this.lost === null
+  }
+
+  // Of the device that is signed in, new tokens are the only ones still good.
+  private isOurs = (device: string): boolean => this.host.credential.held.refresh !== null && this.host.credential.held.device === device
+
+  // Has the server end the attempt, and stores what it gives before anything else.
+  // null: that is done; else what the page is told. The server says the same again
+  // within a minute, so an answer that was lost is asked for again.
+  private async close(closing: Closing): Promise<Finished | null> {
+    const { credential, server, jar, log } = this.host
+    if (!closing.given) {
+      // The server makes a device with its answer: not for one that could not be
+      // kept.
+      if (!closing.asked)
+        try {
+          credential.change({})
+        } catch (error) {
+          log('could not write the sign-in of this device', error)
+          return failed()
+        }
+      closing.asked = true
+      const headers = { [secretHeader]: closing.of.secret, cookie: `${jar.name}=${closing.session}`, origin: server.origin }
+      // Anything but these is of something on the way, or will be another one later.
+      const ask = async () => {
+        const answer = await this.ask('POST', '/api/app/signin/finish', { headers, json: {} }).catch(() => null)
+        return answer && (givenOf(answer) || codeOf(answer)) ? answer : null
+      }
+      const answer = (await ask()) ?? (await ask())
+      this.lost = answer ? null : closing
+      if (!answer) return failed()
+      closing.given = givenOf(answer)
+      if (!closing.given) {
+        const code = codeOf(answer)
+        const needs = word(answer, 'needs')
+        if (answer.status !== 409 || code !== 'signin_unfinished' || !needs) return failed(code === 'forbidden' ? 'different_account' : code)
+        // Only what is named: the rest is not for the page.
+        const named = (['layer', 'termsUrl', 'privacyUrl', 'version'] as const).flatMap((name) => {
+          const value = word(answer, name)
+          return value === null ? [] : [[name, value]]
+        })
+        return { needs, ...Object.fromEntries(named) }
+      }
+    }
+    return this.adopt(closing, closing.given)
+  }
+
+  private adopt(closing: Closing, { device, tokens }: NonNullable<Closing['given']>): Finished | null {
+    const { credential, endings, server, log } = this.host
+    const wanted = this.attempt === closing.of
+    const same = this.isOurs(device)
+    if (!wanted && !same) {
+      this.lost = null
+      endings.add(server.origin, { value: tokens.refresh })
+      return failed('signin_expired')
+    }
+    const before = credential.held
+    const own = closing.of.own
+    try {
+      this.replace(
+        // The server gives one id to one person only.
+        { device, refresh: { value: tokens.refresh }, ended: null, ...(before.device === device ? {} : { user: null, former: before.user ?? (before.refresh ? '' : before.former) }) },
+        own === null ? [] : [{ cookie: this.host.jar.name, value: own }],
+        same,
+      )
+    } catch (error) {
+      log('could not write the sign-in of this device', error)
+      this.lost = closing
+      return failed()
+    }
+    this.lost = this.unknown = null
+    this.take(tokens)
+    if (wanted) {
+      // The session the page still has is over at the server. It is not in a
+      // sign-in any more, and the next renewal gives it another.
+      closing.of.adopted = true
+      this.entered = null
+      this.renewAt = 0
+    }
+    return null
+  }
+
+  // Another sign-in, or none, in the place of the one before, which is then to be
+  // ended at the server; same: it is the same device's, and has ended by itself.
+  // All of it is one step on the disk.
+  private replace(next: Partial<Credential['held']>, more: Ending[], same = false): void {
+    const { credential } = this.host
+    const { refresh, replaced } = credential.held
+    credential.change({ ...next, replaced: [...replaced, ...(refresh && !same ? [refresh] : []), ...more] })
+    this.passOn()
+  }
+
+  private passOn(): void {
+    const { credential, endings, server, log } = this.host
+    const { replaced } = credential.held
+    if (replaced.length === 0) return
+    const noted = replaced.map((one) => endings.add(server.origin, one)).every(Boolean)
+    // Told again at the next start when it cannot be noted.
+    if (!noted) return
+    try {
+      credential.change({ replaced: [] })
+    } catch (error) {
+      log('could not write the sign-in of this device', error)
+    }
+  }
+}

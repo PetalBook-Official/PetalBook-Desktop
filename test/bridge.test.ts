@@ -60,6 +60,32 @@ test('signing out is of the server’s windows alone, and takes nothing but whet
   assert.deepEqual(await handleCall(own, of(true), 'account.signOut', { keep: true }), { ok: false, code: 'failed', message: 'The call failed.' })
 })
 
+test('the sign-in is of the server’s windows alone, and is told no more than what became of it', async () => {
+  const again: boolean[] = []
+  const own: BridgeHost = {
+    ...host().h,
+    signIn: async (a) => (again.push(a), { result: 'refused', code: 'app_refused' }),
+    finishSignIn: async () => ({ needs: 'terms', layer: 'site' }),
+    renewSession: async () => 'offline',
+  }
+  const call = async (name: string, payload?: unknown, account = true) => {
+    const answer = await handleCall(own, { ...good, calls: callsOf('linux', true, account) }, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  for (const name of ['account.signIn', 'signin.finish', 'account.renew']) {
+    assert.equal(await call(name, undefined, false), 'unsupported')
+    assert.equal(await call(name, { again: true, x: 1 }), 'denied')
+    assert.equal(await call(name, [true]), 'denied')
+  }
+  assert.equal(await call('account.signIn', { again: 'true' }), 'denied')
+  assert.deepEqual(again, [])
+  assert.deepEqual(await call('account.signIn'), { result: 'refused', code: 'app_refused' })
+  await call('account.signIn', { again: true })
+  assert.deepEqual(again, [false, true])
+  assert.deepEqual(await call('signin.finish'), { needs: 'terms', layer: 'site' })
+  assert.deepEqual(await call('account.renew'), { result: 'offline' })
+})
+
 test('the calls of this shell', async () => {
   const { h, done } = host()
   const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)

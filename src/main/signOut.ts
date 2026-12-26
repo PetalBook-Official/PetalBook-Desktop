@@ -2,24 +2,33 @@
 // without a network: this device forgets the person at once, and the server is
 // told as soon as it can be, also in a later run.
 import { createHash } from 'node:crypto'
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { readFileSync, rmSync } from 'node:fs'
 import type { Clock } from './engine.ts'
+import { writeWhole } from './wholeFile.ts'
 
-// A session the server has not ended yet. Its value is for that one request.
+// A sign-in the server has not ended yet: a session, by the cookie it stood in,
+// or without one the refresh token of the app. Its value is for that one request.
 export interface Ended {
   origin: string
-  cookie: string
+  cookie?: string
   value: string
   // When it was noted, in ms.
   at: number
 }
 
-// Which session something belongs to, without its value.
+// Which session or token something belongs to, without its value.
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url')
 
 // As it is on the disk where the system has a key store.
-type Locked = Omit<Ended, 'value'> & { locked: string; of: string }
+export interface Sealed {
+  locked: string
+  of: string
+}
+export type Secret = { value: string } | Sealed
+export const digestOf = (secret: Secret): string => ('locked' in secret ? secret.of : digest(secret.value))
+type Locked = Omit<Ended, 'value'> & Sealed
+// What a sign-out ends, or a sign-in that takes the place of another.
+export type Ending = { cookie?: string } & Secret
 
 interface Kept {
   v: 1
@@ -28,10 +37,11 @@ interface Kept {
 }
 
 // A sign-out that has begun and is not over: what becomes of the person's data,
-// and the session it is for. Another person's is never touched for it.
+// and the session and the token it is for. Another person's are never touched
+// for it.
 interface Leaving {
   keep: boolean
-  of: string | null
+  of: string[]
 }
 
 // page: how long a page has to say that nobody is signed in, and that again to
@@ -40,13 +50,12 @@ export const endTimes = { first: 5_000, longest: 600_000, forgotten: 90 * 24 * 3
 
 export const sessionCookie = (origin: string): string => (origin.startsWith('https:') ? '__Host-petalbook_session' : 'petalbook_session')
 
-const plain = (s: unknown): s is string => typeof s === 'string' && /^[\w-]+$/.test(s)
+const plain = (s: unknown): s is string => typeof s === 'string' && /^[\w.-]+$/.test(s)
 const isNote = (v: unknown): v is Ended | Locked => {
   if (typeof v !== 'object' || v === null) return false
   const { origin, cookie, value, locked, of, at } = v as Record<string, unknown>
-  return typeof origin === 'string' && URL.parse(origin)?.origin === origin && typeof at === 'number' && plain(cookie) && ((typeof locked === 'string' && plain(of)) || plain(value))
+  return typeof origin === 'string' && URL.parse(origin)?.origin === origin && typeof at === 'number' && (cookie === undefined || plain(cookie)) && ((typeof locked === 'string' && plain(of)) || plain(value))
 }
-const sessionOf = (note: Ended | Locked): string => ('locked' in note ? note.of : digest(note.value))
 
 // The system's key store.
 export interface Keys {
@@ -58,7 +67,8 @@ export interface Keys {
 
 export interface EndingsHost {
   // Beside the cookies, and readable by the same person alone. Without a key
-  // store the value stands there as it stood among the cookies until then.
+  // store a session stands there as it stood among the cookies until then; a
+  // refresh token does not, and is ended in this run or not at all.
   file: string
   keys: Keys
   // Tells the server, and returns its status; rejects without an answer in that
@@ -77,8 +87,8 @@ export class Endings {
   private readonly host: EndingsHost
   private readonly clock: Clock
   private readonly now: () => number
-  // The session noted by the sign-out under way, which may still fail.
-  private fresh: string | null = null
+  // What the sign-out under way has noted, which may still fail.
+  private fresh: string[] = []
   // The file is not as it should be.
   private behind = false
   private telling = false
@@ -100,14 +110,14 @@ export class Endings {
     return this.kept.leaving
   }
 
-  // Whether the sign-out that is not over is this session's.
-  leaves(value: string): boolean {
-    return this.kept.leaving?.of === digest(value)
+  // Whether the sign-out that is not over is for this one.
+  leaves(secret: Secret): boolean {
+    return this.kept.leaving?.of.includes(digestOf(secret)) ?? false
   }
 
-  has(value: string): boolean {
-    const of = digest(value)
-    return [...this.kept.ended, ...this.locked].some((one) => sessionOf(one) === of)
+  has(secret: Secret): boolean {
+    const of = digestOf(secret)
+    return [...this.kept.ended, ...this.locked].some((one) => digestOf(one) === of)
   }
 
   any(): boolean {
@@ -116,29 +126,44 @@ export class Endings {
 
   // A sign-out begins: on the disk before anything is removed. Returns whether it
   // is there.
-  begin(session: { cookie: string; value: string; origin: string } | null, keep: boolean): boolean {
-    const of = session && digest(session.value)
-    this.fresh = session && !this.has(session.value) ? of : null
-    if (session && this.fresh) this.kept.ended.push({ ...session, at: this.now() })
-    this.kept.leaving = { keep, of }
+  // The token comes before the session, which ends with it.
+  begin(origin: string, ends: Ending[], keep: boolean): boolean {
+    const fresh = ends.filter((one) => !this.has(one))
+    this.fresh = fresh.map(digestOf)
+    for (const one of fresh) this.note(origin, one)
+    this.kept.leaving = { keep, of: ends.map(digestOf) }
     return this.save() || this.save()
   }
 
+  // Ends a sign-in in whose place there is another one, or that nobody waits for
+  // any more. Returns whether it is on the disk, or cannot be there.
+  add(origin: string, one: Ending): boolean {
+    if (!this.has(one)) this.note(origin, one)
+    const saved = this.save() || this.save()
+    this.told()
+    return saved
+  }
+
+  private note(origin: string, { cookie, ...secret }: Ending): void {
+    const note = { origin, ...(cookie === undefined ? {} : { cookie }), at: this.now() }
+    this.take('locked' in secret ? { ...note, locked: secret.locked, of: secret.of } : { ...note, value: secret.value })
+  }
+
   // Tells the server of the sign-out under way before anything is removed.
-  // Returns whether nothing of it is left to be told.
+  // Returns whether it has ended the sign-in.
   async tellFirst(): Promise<boolean> {
-    const one = this.kept.ended.find((e) => sessionOf(e) === this.fresh)
-    if (!one) return true
-    const status = await this.host.tell(one, endTimes.direct).catch(() => 0)
+    if (this.fresh.length === 0) return true
+    const one = this.kept.ended.find((e) => digestOf(e) === this.fresh[0])
+    const status = one ? await this.host.tell(one, endTimes.direct).catch(() => 0) : 0
     if (status < 200 || status > 299) return false
     this.kept.ended = this.kept.ended.filter((other) => other !== one)
-    this.fresh = null
+    this.fresh = []
     return true
   }
 
   // It failed, and the person is still signed in.
   takeBack(): void {
-    const other = (one: Ended | Locked) => sessionOf(one) !== this.fresh
+    const other = (one: Ended | Locked) => !this.fresh.includes(digestOf(one))
     this.kept.ended = this.kept.ended.filter(other)
     this.locked = this.locked.filter(other)
     this.over()
@@ -154,7 +179,7 @@ export class Endings {
   // rest once more. written: puts on the disk what the page said after the
   // answer; without it something could not be cleared.
   almostDone(written?: () => void): void {
-    this.fresh = null
+    this.fresh = []
     const { leaving } = this.kept
     const later = (run: () => void) => this.clock.setTimeout(() => leaving && this.kept.leaving === leaving && run(), endTimes.page)
     if (written)
@@ -167,7 +192,7 @@ export class Endings {
 
   // Somebody signs in. What they write is not cleared for a sign-out before that.
   signedIn(value: string): void {
-    if (this.kept.leaving && !this.leaves(value)) this.over()
+    if (this.kept.leaving && !this.leaves({ value })) this.over()
   }
 
   // From now on the server is told.
@@ -187,7 +212,7 @@ export class Endings {
   // be replaced goes, rather than say otherwise; what the server is still to be
   // told is written again later.
   over(): void {
-    this.fresh = null
+    this.fresh = []
     delete this.kept.leaving
     if (this.save() || this.save()) return
     try {
@@ -203,7 +228,7 @@ export class Endings {
   }
 
   private async tell(): Promise<void> {
-    const due = () => this.kept.ended.filter((one) => sessionOf(one) !== this.fresh)
+    const due = () => this.kept.ended.filter((one) => !this.fresh.includes(digestOf(one)))
     if (!this.started || this.telling || due().length === 0) return
     this.telling = true
     this.clock.clearTimeout(this.timer)
@@ -240,7 +265,7 @@ export class Endings {
     const recent = all.filter((one) => this.now() - one.at < endTimes.forgotten)
     for (const note of recent) this.take(note)
     const { keep, of } = value.leaving ?? {}
-    if (typeof keep === 'boolean' && (of === null || plain(of))) {
+    if (typeof keep === 'boolean' && Array.isArray(of) && of.every(plain)) {
       this.kept.leaving = { keep, of }
       this.fresh = of
     }
@@ -249,10 +274,11 @@ export class Endings {
 
   private take(note: Ended | Locked): void {
     const { origin, cookie, at } = note
-    if (!('locked' in note)) return void this.kept.ended.push({ origin, cookie, value: note.value, at })
+    const known = { origin, ...(cookie === undefined ? {} : { cookie }), at }
+    if (!('locked' in note)) return void this.kept.ended.push({ ...known, value: note.value })
     try {
       const value = this.host.keys.unlock(note.locked)
-      if (plain(value)) this.kept.ended.push({ origin, cookie, value, at })
+      if (plain(value)) this.kept.ended.push({ ...known, value })
     } catch {
       this.locked.push(note)
       this.host.log('could not open a note of a sign-out', 'the key store refused')
@@ -268,13 +294,17 @@ export class Endings {
     }
   }
 
-  private written(): unknown {
+  // null: there is nothing to be written.
+  private written(): string | null {
     const { v, ended, leaving } = this.kept
-    const notes = ended.map(({ value, ...rest }) => {
+    const notes = ended.flatMap((note): (Ended | Locked)[] => {
+      const { value, ...rest } = note
       const locked = this.lock(value)
-      return locked === null ? { ...rest, value } : { ...rest, locked, of: digest(value) }
+      if (locked === null) return note.cookie === undefined ? [] : [note]
+      return [{ ...rest, locked, of: digest(value) }]
     })
-    return { v, ended: [...this.locked, ...notes], leaving }
+    const all = [...this.locked, ...notes]
+    return all.length === 0 && !leaving ? null : JSON.stringify({ v, ended: all, leaving })
   }
 
   // Returns whether the file is as it should be.
@@ -290,18 +320,9 @@ export class Endings {
   }
 
   private write(): void {
-    const { file } = this.host
-    if (!this.any() && !this.kept.leaving) return rmSync(file, { force: true })
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    rmSync(`${file}.tmp`, { force: true })
-    const to = openSync(`${file}.tmp`, 'wx', 0o600)
-    try {
-      writeSync(to, JSON.stringify(this.written()))
-      fsyncSync(to)
-    } finally {
-      closeSync(to)
-    }
-    renameSync(`${file}.tmp`, file)
+    const text = this.written()
+    if (text === null) rmSync(this.host.file, { force: true })
+    else writeWhole(this.host.file, text)
   }
 }
 
@@ -314,6 +335,10 @@ export interface LeavingHost {
   storage: Storage
   origin: string
   endings: Endings
+  // The app's own sign-in on this device; null when there is none.
+  held(): Secret | null
+  // Takes it away.
+  drop(): void
   // No answer to a request made until now sets a cookie any more.
   seal(): void
   // The rest the shell itself has of the person: downloads, addresses of pages.
@@ -365,7 +390,8 @@ export async function signOut(host: LeavingHost, keep: boolean): Promise<void> {
   const { storage, origin, endings } = host
   const { cookies } = storage
   const session = (await cookies.get({ name: sessionCookie(origin) }))[0]
-  const noted = endings.begin(session ? { origin, cookie: session.name, value: session.value } : null, keep)
+  const token = host.held()
+  const noted = endings.begin(origin, [...(token ? [token] : []), ...(session ? [{ cookie: session.name, value: session.value }] : [])], keep)
   try {
     // Or the session would go on at the server after the app has ended, and
     // nobody would know.
@@ -381,6 +407,7 @@ export async function signOut(host: LeavingHost, keep: boolean): Promise<void> {
     endings.takeBack()
     throw error
   }
+  host.drop()
   // Should the disk still have it, the next start removes it (resume).
   await cookies.flushStore().catch((error: unknown) => host.log('could not write the cookies', error))
   await finish(host, keep, true)
@@ -394,8 +421,12 @@ export async function resume(host: LeavingHost): Promise<void> {
   const here = async () => (await cookies.get({ name: sessionCookie(origin) }))[0]
   try {
     const session = await here()
+    // The app's own sign-in says whose the device is; the session may be an older
+    // one that the disk still has.
+    const token = host.held()
+    const signedIn = token ?? (session ? { value: session.value } : null)
     // Somebody has signed in since: all of it is theirs.
-    if (endings.leaving && session && !endings.leaves(session.value)) endings.over()
+    if (endings.leaving && signedIn && !endings.leaves(signedIn)) endings.over()
     if (endings.leaving) {
       const remove = () => removeCookies(host)
       await remove()
@@ -404,10 +435,12 @@ export async function resume(host: LeavingHost): Promise<void> {
           if (await here()) throw error
           log('could not remove every cookie', error)
         })
+      host.drop()
       await cookies.flushStore().catch((error: unknown) => log('could not write the cookies', error))
       return await finish(host, endings.leaving.keep, false)
     }
-    if (session && endings.has(session.value)) await cookies.remove(addressOf(session), session.name)
+    if (token && endings.has(token)) host.drop()
+    if (session && endings.has({ value: session.value })) await cookies.remove(addressOf(session), session.name)
   } catch (error) {
     log('could not finish signing out', error)
     // The person is still signed in, so the server is not told, and what they

@@ -1,6 +1,7 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
+import type { Begun, Finished, Renewed } from './appSignIn.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
@@ -44,7 +45,12 @@ export interface BridgeHost {
   showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
   // Of the calling window; this computer's when not said.
   placeKind?(): 'local' | 'account'
-  // Of a server's window: resolves when nobody is signed in there any more.
+  // Of a server's window: how the sign-in goes on, which the page draws, and
+  // never a credential.
+  signIn?(again: boolean): Promise<Begun>
+  finishSignIn?(): Promise<Finished>
+  renewSession?(): Promise<Renewed>
+  // Resolves when nobody is signed in there any more.
   signOut?(keep: boolean): Promise<void>
   updateState(): UpdateState
   // Resolves when the look is over.
@@ -110,6 +116,19 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     nothing(payload)
     const kind = host.placeKind?.() ?? 'local'
     return [{ id: kind, kind, name: host.placeName() }]
+  },
+  'account.signIn': (host, payload) => {
+    const again = payload !== undefined && payload !== null && Object.keys(payload).length > 0 && exactly(payload, ['again']).again
+    if (typeof again !== 'boolean' || !host.signIn) throw new Denied('again must be true or false.')
+    return host.signIn(again)
+  },
+  'signin.finish': (host, payload) => {
+    nothing(payload)
+    return host.finishSignIn!()
+  },
+  'account.renew': async (host, payload) => {
+    nothing(payload)
+    return { result: await host.renewSession!() }
   },
   'account.signOut': async (host, payload) => {
     const { keep } = exactly(payload, ['keep'])

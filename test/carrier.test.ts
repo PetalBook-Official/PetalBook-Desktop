@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { answerHeaders, fileFor, fileHeaders, httpOnly, isApi, mayCall, route } from '../src/main/carrierRules.ts'
+import { answerHeaders, fileFor, fileHeaders, httpOnly, isApi, makesSession, mayCall, route, untilTheEnd } from '../src/main/carrierRules.ts'
 import { Requests } from '../src/main/requests.ts'
 
 const origin = 'http://petalbook.example:8090'
@@ -13,6 +13,24 @@ test('where a request goes', () => {
   for (const path of ['/', '/apix', '//api/session', '/api/../x', '/api/%2e%2e/x', '/device', '/s/a/api/x', '/%61pi/x']) assert.equal(at(path), 'file', path)
   for (const url of ['http://petalbook.example/api', 'http://petalbook.example:8091/', 'http://other.example:8090/api/session'])
     assert.equal(route(url, origin), 'foreign', url)
+})
+
+test('the app’s own addresses are closed to the page, however they are written', () => {
+  const at = (path: string) => route(`${origin}${path}`, origin)
+  for (const path of [
+    '/api/app', '/api/app/', '/api/app/signin', '/api/app/session?x=1', '/oauth', '/oauth/token', '/oauth/revoke', '/oauth/authorize',
+    '/API/App/session', '/%61pi/app/session', '/api/%61pp/session', '/api//app/session', '//api/app/session', '/api/./app/session', '/api/x/../app/session',
+    '/api%2fapp/session', '/api/x%2f..%2fapp/session', '/api%5capp/session', '/OAuth/token', '//oauth/token', '/%6fauth/token', '/api/%', '/api/x%2f..',
+  ]) assert.equal(at(path), 'closed', path)
+  for (const path of ['/api/apps', '/api/application/x', '/api/spaces/app', '/api/oauth/x', '/api/files/a%20b']) assert.equal(at(path), 'server', path)
+  for (const path of ['/s/app', '/oauthx', '/%']) assert.equal(at(path), 'file', path)
+})
+
+test('what makes a session, and one that is gone when the app ends', () => {
+  assert.equal(makesSession('POST', `${origin}/api/login?x`), true)
+  assert.equal(makesSession('GET', `${origin}/api/login`), false)
+  assert.equal(makesSession('POST', `${origin}/api/logout`), false)
+  assert.equal(untilTheEnd('a=max-age=1; Path=/; Max-Age=60; expires=Thu, 01 Jan 2030 00:00:00 GMT; HttpOnly'), 'a=max-age=1; Path=/; HttpOnly')
 })
 
 test('which file of the interface answers, and no path outside it', () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { readPins } from '../scripts/pins.ts'
 import { findPlace, findView, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
-import { callsOf, events } from '../src/shared/bridge.ts'
+import { callsOf, eventsOf } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
 const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart']
@@ -29,7 +29,9 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
-  assert.deepEqual(events, ['app.focus', 'downloads.changed', 'menu.command', 'update.changed'])
+  const events = ['app.focus', 'downloads.changed', 'menu.command', 'update.changed']
+  assert.deepEqual(eventsOf(false), events)
+  assert.deepEqual(eventsOf(true), [...events, 'account.changed'])
 })
 
 test('the frame of a window', () => {

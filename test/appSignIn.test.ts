@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { type Answer, AppSignIn, type Jar, type PageSession, secretHeader, type Server, signInTimes } from '../src/main/appSignIn.ts'
+import { Credential } from '../src/main/credential.ts'
+import { type Ended, Endings } from '../src/main/signOut.ts'
+import { ManualClock } from './clock.ts'
+
+const origin = 'https://server.example'
+const name = '__Host-petalbook_session'
+const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+// The server's rules, as far as docs/api.md says them of an app.
+function appServer() {
+  const s = {
+    plain: false,
+    away: false,
+    // The answers to these paths are lost once.
+    lose: [] as string[],
+    needs: null as null | Record<string, unknown>,
+    refuse: null as null | [number, Record<string, unknown>],
+    asked: [] as string[],
+    bodies: [] as unknown[],
+    count: 0,
+    attempts: new Map<string, { device: string | null; user: string | null; session: string | null; given?: object }>(),
+    // Each device's refresh tokens, the newest last.
+    devices: new Map<string, { user: string; tokens: string[]; access: string; ended?: Record<string, unknown> }>(),
+    sessions: new Set<string>(),
+    now: 1_000_000,
+    hold: null as null | Promise<void>,
+  }
+  const answer = (status: number, json: Record<string, unknown> | null = null, cookies: string[] = []): Answer => ({ status, json, cookies })
+  const tokens = (id: string) => {
+    const d = s.devices.get(id)!
+    d.access = `pba_${++s.count}`
+    d.tokens.push(`pbr_${s.count}`)
+    return { access_token: d.access, refresh_token: d.tokens.at(-1), expires_in: 3_600, token_type: 'Bearer' }
+  }
+  const cookie = (id: string) => (s.sessions.add(id), [`${name}=${id}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`])
+  const reply = (path: string, headers: Record<string, string>, body: Record<string, unknown>): Answer => {
+    const by = [...s.devices.values()].find((d) => headers['authorization'] === `Bearer ${d.access}` && !d.ended)
+    if (path === '/api/app/signin') {
+      if (s.plain) return answer(404, { error: 'not_found' })
+      if (s.refuse) return answer(...s.refuse)
+      const secret = `pbs_${++s.count}`
+      s.attempts.set(secret, { device: (body['device'] as string | undefined) ?? null, user: null, session: null })
+      return answer(200, { secret, attempt: 'a', expires: 'x' })
+    }
+    if (path === '/api/app/signin/finish') {
+      const attempt = s.attempts.get(headers[secretHeader] ?? '')
+      if (!attempt || headers['cookie'] !== `${name}=${attempt.session}` || headers['origin'] !== origin) return answer(409, { error: 'signin_expired' })
+      if (s.needs) return answer(409, { error: 'signin_unfinished', ...s.needs })
+      if (attempt.given) return answer(200, attempt.given as Record<string, unknown>)
+      const known = attempt.device && s.devices.get(attempt.device)?.user === attempt.user ? attempt.device : `dev_${++s.count}`
+      s.devices.set(known, { user: attempt.user!, tokens: [], access: '' })
+      attempt.given = { device: { id: known, name: 'PC' }, ...tokens(known) }
+      s.sessions.delete(attempt.session!)
+      return answer(200, attempt.given as Record<string, unknown>, [`${name}=; Path=/; Max-Age=0`])
+    }
+    if (path === '/oauth/token') {
+      const [id, d] = [...s.devices].find(([, one]) => one.tokens.includes(body['refresh_token'] as string)) ?? []
+      if (!id || !d) return answer(400, { error: 'invalid_grant' })
+      if (d.ended) return answer(400, { error: 'invalid_grant', ...d.ended })
+      // The one before is good until the newest is used.
+      const at = d.tokens.indexOf(body['refresh_token'] as string)
+      if (at < d.tokens.length - 2) return ((d.ended = { petalbook_reason: 'reuse_detected' }), answer(400, { error: 'invalid_grant', ...d.ended }))
+      d.tokens = [d.tokens[at]!]
+      return answer(200, tokens(id))
+    }
+    if (path === '/api/app/session') return by ? answer(204, null, cookie(`own_${++s.count}`)) : answer(401, { error: 'token_expired' })
+    if (path === '/api/session') return by ? answer(200, { user: { id: by.user } }) : answer(401, { error: 'token_expired' })
+    if (path === '/api/logout') return answer(200, { idpLogout: '' })
+    return answer(404, { error: 'not_found' })
+  }
+  const server: Server = {
+    origin,
+    async ask(_method, path, { headers = {}, json, form, signal }) {
+      s.asked.push(path)
+      s.bodies.push(json ?? form)
+      if (s.hold) await s.hold
+      if (s.away) throw new Error('no network')
+      const given = reply(path, headers, (json ?? form ?? {}) as Record<string, unknown>)
+      await settled()
+      signal.throwIfAborted()
+      const lost = s.lose.indexOf(path)
+      if (lost >= 0) {
+        s.lose.splice(lost, 1)
+        throw new Error('lost')
+      }
+      return given
+    },
+  }
+  return { s, server }
+}
+
+function device(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-in-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const { s, server } = appServer()
+  const file = join(dir, 'account.json')
+  const said: string[] = []
+  const events: (string | null)[] = []
+  const told: Ended[] = []
+  const state = { store: 'open' as 'none' | 'open' | 'shut', others: 0, seals: 0, cookie: null as PageSession | null }
+  const keys = {
+    lock: (value: string) => (state.store === 'none' ? null : Buffer.from(value).toString('hex')),
+    unlock: (locked: string) => (state.store === 'open' ? Buffer.from(locked, 'hex').toString() : assert.fail('shut')),
+  }
+  const log = (what: string, error: unknown) => said.push(`${what}: ${String(error)}`)
+  // The app as started anew: the cookies that end with it are gone.
+  const run = () => {
+    if (state.cookie?.until === null) state.cookie = null
+    const jar: Jar = { name, session: async () => state.cookie, set: async (one) => void (state.cookie = one), remove: async () => void (state.cookie = null) }
+    const endings = new Endings({ file: join(dir, 'signed-out.json'), keys, clock: new ManualClock(), now: () => s.now, log, tell: async (one) => (told.push(one), s.away ? 0 : 200) })
+    endings.start()
+    const credential = new Credential({ file, keys, log })
+    const signIn = new AppSignIn({
+      server,
+      jar,
+      credential,
+      endings,
+      device: { name: 'PC', os: 'linux' },
+      changed: (user) => events.push(user),
+      another: async () => void state.others++,
+      seal: () => void state.seals++,
+      log,
+      now: () => s.now,
+    })
+    // As the page does it, and the server with the page's requests.
+    const enter = (user: string) => {
+      const secret = signIn.secret()!
+      const session = `half_${++s.count}`
+      Object.assign(s.attempts.get(secret)!, { user, session })
+      s.sessions.add(session)
+      if (signIn.gives(session, secret)) state.cookie = { value: session, until: null }
+      return session
+    }
+    const full = async (user: string) => {
+      assert.deepEqual(await signIn.begin(false), { result: 'ok' })
+      enter(user)
+      return signIn.finish()
+    }
+    return { signIn, credential, endings, enter, full }
+  }
+  const disk = (works: boolean) => (works ? rmSync(`${file}.tmp`, { recursive: true, force: true }) : void mkdirSync(join(`${file}.tmp`, 'x'), { recursive: true }))
+  const kept = () => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+  return { s, state, file, said, events, told, run, disk, kept }
+}
+
+const day = 86_400_000
+
+test('a sign-in: the page gets a session of the device, the file the token locked, and nobody a credential', async (t) => {
+  const { s, state, file, said, events, run, kept } = device(t)
+  const { signIn, credential, full } = run()
+  assert.equal(signIn.refuses(), true, 'a session without a device')
+  assert.deepEqual(await full('u1'), { result: 'done' })
+  assert.match(state.cookie!.value, /^own_/)
+  assert.equal(state.cookie!.until, s.now + day)
+  assert.deepEqual(events, ['u1'])
+  assert.equal(credential.held.user, 'u1')
+  assert.equal(signIn.secret(), null)
+  assert.equal(/pb[ras]_/.test(kept() + said.join()), false)
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+
+  // In the next run, a day later, by itself; the server knows the device again.
+  s.now += day
+  const next = run()
+  await next.signIn.check()
+  assert.equal(state.cookie!.until, s.now + day)
+  assert.deepEqual(await next.signIn.renew(), 'ok')
+  assert.equal(s.devices.size, 1)
+})
+
+test('what is still missing is said, with no more than its names, and the sign-in goes on', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, enter } = run()
+  await signIn.begin(false)
+  const half = enter('u1')
+  s.needs = { needs: 'terms', layer: 'site', version: '3', termsUrl: '/terms', secret: 'pbs_x' }
+  assert.deepEqual(await signIn.finish(), { needs: 'terms', layer: 'site', termsUrl: '/terms', version: '3' })
+  assert.equal(state.cookie!.value, half)
+  // The page is somebody's who has not finished.
+  assert.equal(await signIn.renew(), 'ended')
+  assert.equal(state.cookie!.value, half)
+  s.needs = null
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+})
+
+test('one renewal at a time, whoever asks', async (t) => {
+  const { s, run } = device(t)
+  const { signIn, full } = run()
+  await full('u1')
+  s.now += 2 * 3_600_000
+  s.asked.length = 0
+  assert.deepEqual(await Promise.all([signIn.renew(), signIn.renew(), signIn.token(), signIn.check()]), ['ok', 'ok', s.devices.values().next().value!.access, undefined])
+  assert.equal(s.asked.filter((path) => path === '/oauth/token').length, 1)
+})
+
+test('ended between the renewal and the file: the token before it still signs in', async (t) => {
+  const { s, said, run, disk } = device(t)
+  const first = run()
+  await first.full('u1')
+  s.now += day
+  // The server has answered, and the new token does not get to the disk.
+  disk(false)
+  assert.equal(await first.signIn.renew(), 'offline')
+  assert.equal(await first.signIn.renew(), 'offline', 'the new one is not used')
+  disk(true)
+  assert.equal(await run().signIn.renew(), 'ok')
+  // Or the answer is lost on the way.
+  s.now += day
+  s.lose.push('/oauth/token')
+  assert.equal(await run().signIn.renew(), 'offline')
+  assert.equal(await run().signIn.renew(), 'ok')
+  assert.equal(said.join().includes('pbr_'), false)
+})
+
+test('nobody is signed out without the server’s word', async (t) => {
+  const { s, state, events, run } = device(t)
+  await run().full('u1')
+  events.length = 0
+  s.now += day
+  s.away = true
+  const { signIn, credential } = run()
+  const before = state.cookie
+  assert.equal(await signIn.renew(), 'offline')
+  assert.equal(await signIn.token(), null)
+  assert.deepEqual(state.cookie, before)
+  assert.notEqual(credential.held.refresh, null)
+  s.away = false
+  assert.equal(await signIn.renew(), 'ok')
+  assert.deepEqual(events, [])
+})
+
+test('the server ended the device: said once, with its reason for the engine, and the person stays known', async (t) => {
+  const { s, events, run } = device(t)
+  await run().full('u1')
+  const d = s.devices.values().next().value!
+  s.now += day
+  // The account may be let in again: the token stays.
+  d.ended = { petalbook_reason: 'account_disabled' }
+  assert.equal(await run().signIn.renew(), 'ended')
+  delete d.ended
+  assert.equal(await run().signIn.renew(), 'ok')
+  s.now += day
+  events.length = 0
+  d.ended = { petalbook_reason: 'device_wipe', copies: 'remove', remove: ['s1'] }
+  const { signIn, credential } = run()
+  assert.equal(await signIn.renew(), 'ended')
+  assert.equal(await signIn.renew(), 'ended')
+  assert.deepEqual(events, [null])
+  assert.deepEqual(run().credential.held, { device: credential.held.device, user: 'u1', refresh: null, ended: { reason: 'device_wipe', copies: 'remove', remove: ['s1'] }, former: null, replaced: [] })
+})
+
+test('the answer to the end of a sign-in is lost: asked for again, and never two devices', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, enter } = run()
+  await signIn.begin(false)
+  enter('u1')
+  const path = '/api/app/signin/finish'
+  s.lose.push(path)
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  assert.equal(s.devices.size, 1)
+  await signIn.begin(false)
+  enter('u1')
+  s.lose.push(path, path)
+  assert.deepEqual(await signIn.finish(), { result: 'failed' })
+  // The credential before it is of no use at the server now, and not tried.
+  s.asked.length = 0
+  assert.equal(await signIn.renew(), 'ok')
+  assert.deepEqual(s.asked.slice(0, 2), [path, '/api/app/session'])
+  assert.match(state.cookie!.value, /^own_/)
+  assert.equal(s.devices.size, 1)
+})
+
+test('without a key store: the token is in memory alone, the person in the file, and the session ends with the app', async (t) => {
+  const { s, state, run, kept } = device(t)
+  state.store = 'none'
+  const { signIn, full } = run()
+  await full('u1')
+  assert.equal(state.cookie!.until, null)
+  s.now += day
+  assert.equal(await signIn.renew(), 'ok')
+  assert.equal(kept().includes('pbr_'), false)
+  const next = run()
+  assert.equal(state.cookie, null)
+  assert.equal(next.credential.held.user, 'u1')
+  assert.equal(await next.signIn.renew(), 'ended')
+})
+
+test('a key store that is shut: nothing is deleted, and it opens later', async (t) => {
+  const { s, state, run, kept } = device(t)
+  await run().full('u1')
+  s.now += day
+  state.store = 'shut'
+  const before = kept()
+  assert.equal(await run().signIn.renew(), 'ended')
+  assert.equal(kept(), before)
+  state.store = 'open'
+  assert.equal(await run().signIn.renew(), 'ok')
+})
+
+test('somebody else signs in: what the shell has of the one before goes, and that sign-in is ended', async (t) => {
+  const { s, state, told, events, run } = device(t)
+  const { signIn, credential, full, enter } = run()
+  await full('u1')
+  const [old] = s.devices.values()
+  const token = old!.tokens.at(-1)
+  assert.deepEqual(await signIn.begin(false), { result: 'ok' })
+  enter('u2')
+  // Until it is finished the device is the first person's.
+  assert.equal(credential.held.user, 'u1')
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  await settled()
+  assert.equal(state.others, 1)
+  assert.deepEqual(events, ['u1', 'u2'])
+  assert.deepEqual(told.map((e) => e.value), [token])
+  // The same person again is nobody else.
+  assert.deepEqual(await full('u2'), { result: 'done' })
+  assert.equal(state.others, 1)
+})
+
+test('leaving a sign-in that is not finished ends that alone', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, credential, full, enter } = run()
+  await full('u1')
+  await signIn.begin(false)
+  enter('u2')
+  await signIn.leave(() => assert.fail('the device was signed out'))
+  assert.equal(state.cookie, null)
+  assert.equal(state.seals, 1)
+  assert.equal(credential.held.user, 'u1')
+  assert.equal(s.asked.at(-1), '/api/logout')
+  assert.equal(await signIn.renew(), 'ok')
+})
+
+test('signing out during a renewal: what comes late signs nobody in', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, credential, full } = run()
+  await full('u1')
+  s.now += day
+  let go = () => {}
+  s.hold = new Promise((resolve) => (go = resolve))
+  const late = signIn.renew()
+  await settled()
+  const out = signIn.leave(async () => {
+    credential.drop()
+    state.cookie = null
+  })
+  go()
+  assert.equal(await late, 'offline')
+  await out
+  assert.equal(state.cookie, null)
+  assert.equal(credential.held.refresh, null)
+  assert.notEqual(credential.held.device, null, 'the server knows the device again')
+  s.hold = null
+  assert.equal(await signIn.renew(), 'ended')
+})
+
+test('a server without the sign-in of apps: the page signs in by itself', async (t) => {
+  const { s, state, told, run } = device(t)
+  const first = run()
+  await first.full('u1')
+  s.plain = true
+  s.now += day
+  const { signIn, credential } = run()
+  assert.deepEqual(await signIn.begin(false), { result: 'ended' })
+  assert.equal(signIn.refuses(), false)
+  assert.equal(signIn.gives('plain', null), true)
+  state.cookie = { value: 'plain', until: s.now + day }
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  assert.equal(credential.held.refresh, null)
+  await settled()
+  assert.equal(told.length, 1)
+  assert.equal(state.others, 1)
+})
+
+test('a sign-in that cannot begin: refused with the code, or no network', async (t) => {
+  const { s, run } = device(t)
+  const { signIn } = run()
+  s.refuse = [403, { error: 'app_refused' }]
+  assert.deepEqual(await signIn.begin(false), { result: 'refused', code: 'app_refused' })
+  s.refuse = [429, { error: 'rate_limited' }]
+  assert.deepEqual(await signIn.begin(false), { result: 'offline' })
+  s.refuse = null
+  s.away = true
+  assert.deepEqual(await signIn.begin(false), { result: 'offline' })
+  assert.equal(signIn.refuses(), true)
+})
+
+test('an attempt is begun once for all, and anew when it is old or the server says so', async (t) => {
+  const { s, run } = device(t)
+  const { signIn } = run()
+  await Promise.all([signIn.begin(false), signIn.begin(false)])
+  const secret = signIn.secret()
+  assert.equal(s.attempts.size, 1)
+  await signIn.begin(true)
+  assert.notEqual(signIn.secret(), secret)
+  // An answer to a request of the one before.
+  assert.equal(signIn.gives('late', secret), false)
+  s.now += signInTimes.attempt
+  await signIn.begin(false)
+  assert.equal(s.attempts.size, 3)
+})
+
+test('the end of a sign-in cannot be written: nobody is signed in by it, and it can be tried again', async (t) => {
+  const { s, state, run, disk } = device(t)
+  const { signIn, credential, enter } = run()
+  await signIn.begin(false)
+  enter('u1')
+  disk(false)
+  assert.deepEqual(await signIn.finish(), { result: 'failed' })
+  assert.equal(s.devices.size, 0, 'the server made a device for nothing')
+  assert.equal(credential.held.refresh, null)
+  disk(true)
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  assert.match(state.cookie!.value, /^own_/)
+})
+
+test('a file that is none is as nothing', async (t) => {
+  const { file, run } = device(t)
+  for (const text of ['', '{', 'null', '[]', '{"v":2,"user":"u1"}', '{"v":1,"user":4,"refresh":{"locked":1},"replaced":[null,{}]}']) {
+    writeFileSync(file, text)
+    assert.deepEqual(run().credential.held, { device: null, user: null, refresh: null, ended: null, former: null, replaced: [] }, text)
+  }
+})

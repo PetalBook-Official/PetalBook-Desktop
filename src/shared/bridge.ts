@@ -7,8 +7,8 @@ export const bridgeVersion = 1
 export const unsentChannel = 'petalbook:unsent'
 
 const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
-// Of the server's windows. The second is only listed: the first takes `keep`.
-const ofAccount = ['account.signOut', 'account.signOut.keep'] as const
+// Of the server's windows. The last is only listed: the one before takes `keep`.
+const ofAccount = ['account.signIn', 'signin.finish', 'account.renew', 'account.signOut', 'account.signOut.keep'] as const
 export type CallName = (typeof everywhere)[number] | (typeof ofAccount)[number] | 'titlebar.set' | 'menu.popup'
 
 // The calls of one window, the same for its preload and for the check of a
@@ -26,7 +26,7 @@ export const integratedArgument = '--petalbook-integrated-title-bar'
 export const accountArgument = '--petalbook-place-account'
 
 // nav.open comes when the web listens to it.
-export const events: readonly string[] = ['app.focus', 'downloads.changed', 'menu.command', 'update.changed']
+export const eventsOf = (account: boolean): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'update.changed', ...(account ? ['account.changed'] : [])]
 export const eventChannel = 'petalbook:event'
 
 export type ErrorCode = 'unsupported' | 'denied' | 'failed'

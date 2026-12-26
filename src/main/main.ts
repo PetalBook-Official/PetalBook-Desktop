@@ -227,8 +227,12 @@ async function run(): Promise<void> {
         server: __DEV_SERVER__,
         webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
         downloads,
+        credential: join(root, 'account.json'),
         // With the profile, which has the cookies.
         endings: join(root, 'chromium', 'signed-out.json'),
+        changed: (user) => {
+          for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
+        },
         forget: () => {
           downloads.forget('account')
           windows.forgetPages('account')
@@ -632,6 +636,9 @@ async function run(): Promise<void> {
           origin: () => place.origin(),
           placeKind: () => 'account',
           placeName: () => s.yourAccount,
+          signIn: (again) => account.signIn(again),
+          finishSignIn: () => account.finishSignIn(),
+          renewSession: () => account.renewSession(),
           signOut: (keep) => account.signOut(keep),
         }
       : {}

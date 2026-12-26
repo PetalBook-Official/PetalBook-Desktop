@@ -1,6 +1,7 @@
 // What the carrier does with a request, without Electron (carrier.ts).
 
-export type Route = 'server' | 'device' | 'file' | 'foreign'
+// closed: the app's own, with credentials the page never sees.
+export type Route = 'server' | 'closed' | 'device' | 'file' | 'foreign'
 
 const under = (path: string, base: string) => path === base || path.startsWith(`${base}/`)
 
@@ -12,16 +13,33 @@ export const isApi = (url: string): boolean => {
   }
 }
 
+// The parts of a path as the server reads it, or something on the way to it that
+// does not mind the case or a slash too many; null: it cannot be said.
+function partsOf(pathname: string): string[] | null {
+  try {
+    const parts = decodeURIComponent(pathname).replaceAll('\\', '/').toLowerCase().split('/').filter((part) => part !== '' && part !== '.')
+    return parts.includes('..') ? null : parts
+  } catch {
+    return null
+  }
+}
+
 export function route(url: string, origin: string): Route {
   const { origin: from, pathname } = new URL(url)
   if (from !== origin) return 'foreign'
-  if (under(pathname, '/api')) return 'server'
+  const parts = partsOf(pathname)
+  if (parts?.[0] === 'oauth' || (parts?.[0] === 'api' && parts[1] === 'app')) return 'closed'
+  if (under(pathname, '/api')) return parts ? 'server' : 'closed'
   return under(pathname, '/device/api') ? 'device' : 'file'
 }
 
 // A call of the API is made for the server's own pages alone. Without an
 // initiator the app itself started the request.
 export const mayCall = (initiator: string | undefined, origin: string): boolean => initiator === undefined || initiator === origin
+
+// What makes a session (Core's MAKES_SESSION, web/src/api/client.ts).
+const makers = new Set(['/api/setup', '/api/login', '/api/register/confirm', '/api/invites/accept', '/api/auth/passkey/finish', '/api/auth/email/finish', '/api/auth/email/signup'])
+export const makesSession = (method: string, url: string): boolean => method === 'POST' && makers.has(new URL(url).pathname)
 
 // The first path segments the web app's router owns: names below them may hold
 // dots.
@@ -108,6 +126,10 @@ export function answerHeaders(given: Headers): Headers {
 
 export const withoutCookies = (headers: Record<string, string[]>): Record<string, string[]> =>
   Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'set-cookie'))
+
+// A cookie that is gone when the app ends: the session of a sign-in that is not
+// finished, which the next start could do nothing with.
+export const untilTheEnd = (cookie: string): string => cookie.replace(/;\s*(?:max-age|expires)\s*=[^;]*/gi, '')
 
 // Every cookie the server sets is kept from the page.
 export function httpOnly(headers: Record<string, string[]>): Record<string, string[]> {
