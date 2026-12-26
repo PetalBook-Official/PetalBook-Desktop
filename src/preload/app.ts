@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('petalbookShell', {
   platform: 'desktop',
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
   place: process.argv.includes(accountArgument) ? 'account' : 'local',
-  calls: callsOf(process.platform, process.argv.includes(integratedArgument)),
+  calls: callsOf(process.platform, process.argv.includes(integratedArgument), process.argv.includes(accountArgument)),
   events: [...events],
   call,
   on,

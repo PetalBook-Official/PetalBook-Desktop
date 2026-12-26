@@ -135,6 +135,13 @@ export class Windows {
     return path !== undefined && origin ? enginePath(path, origin) : null
   }
 
+  // Nothing of a person who has signed out of a place is opened again.
+  forgetPages(place: Place['id']): void {
+    for (const window of this.list(place)) this.paths.delete(window)
+    for (const saved of this.earlier) if ((saved.account ? 'account' : 'local') === place) delete saved.path
+    this.savePlaces()
+  }
+
   // A window of a place, from the one it is asked from.
   openFrom(url: string, place: Place, from: BrowserWindow | undefined): void {
     const window = this.open(url, place, false, from)

@@ -223,7 +223,17 @@ async function run(): Promise<void> {
   const local: Place = { id: 'local', session: ses, origin: lastOrigin }
   // A development build alone has a server.
   const account = __DEV_SERVER__
-    ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), downloads)
+    ? accountPlace({
+        server: __DEV_SERVER__,
+        webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
+        downloads,
+        // With the profile, which has the cookies.
+        endings: join(root, 'chromium', 'signed-out.json'),
+        forget: () => {
+          downloads.forget('account')
+          windows.forgetPages('account')
+        },
+      })
     : null
   // Every place keeps its pages' copies of unsent text in a session of its own.
   const flushPages = () => {
@@ -617,11 +627,12 @@ async function run(): Promise<void> {
     restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
   const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
-    place?.id === 'account'
+    account && place?.id === 'account'
       ? {
           origin: () => place.origin(),
           placeKind: () => 'account',
           placeName: () => s.yourAccount,
+          signOut: (keep) => account.signOut(keep),
         }
       : {}
   // The windows whose menu is open.
@@ -658,7 +669,7 @@ async function run(): Promise<void> {
     showDownloads: (icon) => downloads.toggle(window, icon),
     mayRestartToUpdate: () => window.isFocused() && updateState().step === 'ready',
   })
-  const calls = callsOf(process.platform, noFrame)
+  const callsIn = (window: BrowserWindow | null) => callsOf(process.platform, noFrame, window !== null && windows.placeOf(window.webContents)?.id === 'account')
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     return handleCall(
@@ -668,7 +679,7 @@ async function run(): Promise<void> {
         topFrame: event.senderFrame !== null && event.senderFrame === event.sender.mainFrame,
         origin: event.senderFrame?.origin,
         underApi: isApi(event.senderFrame?.url ?? ''),
-        calls,
+        calls: callsIn(window),
       },
       name,
       payload,
@@ -805,6 +816,7 @@ async function run(): Promise<void> {
   // The server's window never waits for the engine.
   if (account && !smokeTest) {
     updates?.started()
+    await account.start()
     return showAccount(account.place)
   }
   await openLocal()

@@ -44,6 +44,8 @@ export interface BridgeHost {
   showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
   // Of the calling window; this computer's when not said.
   placeKind?(): 'local' | 'account'
+  // Of a server's window: resolves when nobody is signed in there any more.
+  signOut?(keep: boolean): Promise<void>
   updateState(): UpdateState
   // Resolves when the look is over.
   checkForUpdate(): Promise<void>
@@ -108,6 +110,14 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     nothing(payload)
     const kind = host.placeKind?.() ?? 'local'
     return [{ id: kind, kind, name: host.placeName() }]
+  },
+  'account.signOut': async (host, payload) => {
+    const { keep } = exactly(payload, ['keep'])
+    if (typeof keep !== 'boolean' || !host.signOut) throw new Denied('keep must be true or false.')
+    await host.signOut(keep)
+  },
+  'account.signOut.keep': () => {
+    throw new Denied('This is not called.')
   },
   'link.openExternal': async (host, payload, origin) => {
     const { url } = fields(payload, { url: maxPath })

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
@@ -85,8 +85,10 @@ interface Seen {
 
 function standIn(tls?: { key: Buffer; cert: Buffer }) {
   const seen: Seen[] = []
-  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined }
+  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined }
   const handle = (req: IncomingMessage, res: ServerResponse) => {
+    // No network, as the app sees it.
+    if (state.away) return void req.socket.destroy()
     const path = req.url ?? '/'
     const entry: Seen = { path, headers: req.headers, gone: false }
     seen.push(entry)
@@ -95,17 +97,24 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
     if (path === '/api/limited') return refuseLarge(req, res)
     const parts: Buffer[] = []
     req.on('data', (part: Buffer) => parts.push(part))
-    const signedIn = (req.headers.cookie ?? '').includes(`sid=${state.session}`)
+    const signedIn = (req.headers.cookie ?? '').includes(`petalbook_session=${state.session}`)
     req.on('end', () => {
       const body = Buffer.concat(parts)
       const send = (status: number, type: string, text: string | Buffer, extra: Record<string, string> = {}) =>
         res.writeHead(status, { 'content-type': type, ...extra }).end(text)
       // One pixel, for anyone who asks.
       if (path.endsWith('/pic.png')) return void send(200, 'image/png', pixel)
+      // As the server: also of a session it does not know.
+      if (path === '/api/logout') {
+        state.ended.push(req.headers.cookie ?? '')
+        return void send(200, 'application/json', '{"idpLogout":""}', { 'set-cookie': 'petalbook_session=; Path=/; Max-Age=0' })
+      }
+      // Answered when the test says so, with the session's cookie once more.
+      if (path === '/api/renewal') return void (state.renewal = res)
       if (path === '/api/login') {
         if (JSON.parse(body.toString()).password !== password) return void send(401, 'text/plain', 'no')
         // Without HttpOnly, which the app adds.
-        return void send(200, 'text/plain', 'ok', { 'set-cookie': `sid=${state.session}; Path=/; Max-Age=3600; SameSite=Lax` })
+        return void send(200, 'text/plain', 'ok', { 'set-cookie': `petalbook_session=${state.session}; Path=/; Max-Age=3600; SameSite=Lax` })
       }
       if (path.startsWith('/api/') && path !== '/api/html' && !signedIn) return void send(401, 'text/plain', 'sign in')
       if (path === '/api/session') return void send(200, 'application/json', '{}')
@@ -304,6 +313,70 @@ test('the server’s window is shown with the start screen on it, until its page
     assert.ok(said.after >= 1_500, 'lifted before the page had drawn')
     assert.equal(said.maximized, maximized)
     assert.equal(said.back, false)
+    await quit(run)
+  }
+})
+
+// What a run has on the device of the server's place.
+const onDevice = async (run: Run) => ({
+  cookies: await run.electron.evaluate(async ({ session }) => (await session.fromPartition('persist:account').cookies.get({})).map((c) => c.name)),
+  ...(await run.page.evaluate(async () => {
+    const names = (await indexedDB.databases()).map((d) => d.name)
+    return { text: localStorage.getItem('unsent'), names }
+  })),
+})
+const leave = (page: Page, payload: unknown) =>
+  page.evaluate((payload) => (window as unknown as { petalbookShell: { call(name: string, payload: unknown): Promise<unknown> } }).petalbookShell.call('account.signOut', payload).then((v) => v ?? 'out', (e: { code: string }) => e.code), payload)
+
+test('signing out with no network, then quit: nobody is signed in, and the server is told when it is there again', { skip: process.platform === 'win32' }, async (t) => {
+  for (const keep of [true, false]) {
+    const own = trial()
+    t.after(own.clean)
+    const notes = join(own.data, 'chromium', 'signed-out.json')
+    const session = `petalbook_session=${server.state.session}`
+    server.state.ended.length = 0
+    t.after(() => (server.state.away = false))
+
+    let run = await launch(own.dir, folder, started)
+    await signIn(run.page)
+    await run.page.evaluate(async () => {
+      localStorage.setItem('unsent', 'text')
+      const db = await new Promise<IDBDatabase>((resolve) => {
+        const asked = indexedDB.open('kept', 1)
+        asked.onsuccess = () => resolve(asked.result)
+      })
+      db.close()
+      // An answer that comes after the sign-out, with the cookie once more.
+      void fetch('/api/renewal').catch(() => {})
+    })
+    await until(() => server.state.renewal !== undefined, 'the renewal asked for')
+    const stays = keep ? { text: 'text', names: ['kept'] } : { text: null, names: [] }
+    server.state.away = true
+    assert.equal(await leave(run.page, {}), 'denied')
+    assert.deepEqual((await onDevice(run)).cookies, ['petalbook_session'])
+    assert.equal(await leave(run.page, { keep }), 'out')
+    assert.deepEqual(await onDevice(run), { cookies: [], ...stays }, `keep: ${keep}`)
+    server.state.renewal!.writeHead(200, { 'set-cookie': `${session}; Path=/; Max-Age=3600` }).end()
+    server.state.renewal = undefined
+    await run.page.waitForTimeout(1_000)
+    assert.deepEqual((await onDevice(run)).cookies, [], 'the answer brought the session back')
+    assert.equal(run.page.url(), `${origin}/`)
+    await quit(run)
+    assert.equal(existsSync(notes), true)
+
+    // Still away: signed out also in a new run.
+    run = await launch(own.dir, folder, started)
+    assert.deepEqual(await onDevice(run), { cookies: [], ...stays }, `keep: ${keep}, in the next run`)
+    assert.deepEqual(server.state.ended, [])
+    // The same person again, before the server has heard of the first sign-out.
+    server.state.away = false
+    await run.page.reload()
+    await signIn(run.page)
+    await until(() => server.state.ended.length > 0, 'the server told')
+    await until(() => !existsSync(notes), 'the note gone')
+    await run.page.waitForTimeout(500)
+    assert.deepEqual(server.state.ended, [session], 'told once, with that session alone')
+    assert.deepEqual((await onDevice(run)).cookies, ['petalbook_session'], 'the new sign-in')
     await quit(run)
   }
 })

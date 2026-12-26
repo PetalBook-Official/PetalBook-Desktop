@@ -6,7 +6,7 @@ import { net, type Session } from 'electron'
 import { readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { answerHeaders, fileFor, fileHeaders, httpOnly, mayCall, route } from './carrierRules.ts'
+import { answerHeaders, fileFor, fileHeaders, httpOnly, mayCall, route, withoutCookies } from './carrierRules.ts'
 import { type Asked, Requests } from './requests.ts'
 
 // The release check looks for this name in a packaged app.
@@ -34,7 +34,15 @@ function fetchHeaders(type: string | undefined): [mode: string, dest: string] {
   return type === 'image' ? ['no-cors', 'image'] : ['cors', 'empty']
 }
 
-export function carry(ses: Session, { origin, webRoot }: { origin: string; webRoot: string }): { idle(limit: number): Promise<void> } {
+export interface Carrier {
+  // Resolves when no write is on its way to the server.
+  idle(limit: number): Promise<void>
+  // No answer to a request made until now sets a cookie any more.
+  seal(): void
+}
+
+// reached: the server has answered.
+export function carry(ses: Session, { origin, webRoot, reached }: { origin: string; webRoot: string; reached(): void }): Carrier {
   const scheme = new URL(origin).protocol.slice(0, -1)
   // Read once: no path of a request can name a file outside this list.
   const files = filesBelow(webRoot)
@@ -42,16 +50,28 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
   const requests = new Requests()
   const writes = new Set<Promise<unknown>>()
 
+  // Those made before the last sign-out, the carrier's own among them: the
+  // server renews the cookie of a session now and then, and such an answer may
+  // come after the person has signed out.
+  const open = new Set<number>()
+  const sealed = new Set<number>()
+
   ses.webRequest.onBeforeRequest((details, callback) => {
+    open.add(details.id)
     // The page's own requests, not those the carrier makes for them.
     if (details.webContentsId !== undefined && details.url.startsWith(`${scheme}:`))
       requests.began(details.id, details.method, details.url, details.resourceType)
     callback({})
   })
-  ses.webRequest.onCompleted((details) => requests.ended(details.id, false))
-  ses.webRequest.onErrorOccurred((details) => requests.ended(details.id, true))
+  const ended = (id: number, failed: boolean) => {
+    open.delete(id)
+    sealed.delete(id)
+    requests.ended(id, failed)
+  }
+  ses.webRequest.onCompleted((details) => ended(details.id, false))
+  ses.webRequest.onErrorOccurred((details) => ended(details.id, true))
   ses.webRequest.onHeadersReceived((details, callback) =>
-    callback(details.responseHeaders ? { responseHeaders: httpOnly(details.responseHeaders) } : {}),
+    callback(details.responseHeaders ? { responseHeaders: sealed.has(details.id) ? withoutCookies(details.responseHeaders) : httpOnly(details.responseHeaders) } : {}),
   )
 
   // A body of any length, sent on as it is read. The answer to an upload is
@@ -157,7 +177,9 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
       void sent.finally(() => writes.delete(sent)).catch(() => {})
     }
     try {
-      return await sent
+      const answered = await sent
+      reached()
+      return answered
     } catch {
       // A page that cannot be had leaves the one that is there.
       return page ? new Response(null, { status: 204 }) : Response.error()
@@ -208,6 +230,9 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
   return {
     async idle(limit) {
       for (let waited = 0; writes.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
+    },
+    seal() {
+      for (const id of open) sealed.add(id)
     },
   }
 }

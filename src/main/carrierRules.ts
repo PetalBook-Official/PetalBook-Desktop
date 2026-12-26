@@ -106,6 +106,9 @@ export function answerHeaders(given: Headers): Headers {
   return headers
 }
 
+export const withoutCookies = (headers: Record<string, string[]>): Record<string, string[]> =>
+  Object.fromEntries(Object.entries(headers).filter(([name]) => name.toLowerCase() !== 'set-cookie'))
+
 // Every cookie the server sets is kept from the page.
 export function httpOnly(headers: Record<string, string[]>): Record<string, string[]> {
   return Object.fromEntries(

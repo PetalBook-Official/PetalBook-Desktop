@@ -7,14 +7,17 @@ export const bridgeVersion = 1
 export const unsentChannel = 'petalbook:unsent'
 
 const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
-export type CallName = (typeof everywhere)[number] | 'titlebar.set' | 'menu.popup'
+// Of the server's windows. The second is only listed: the first takes `keep`.
+const ofAccount = ['account.signOut', 'account.signOut.keep'] as const
+export type CallName = (typeof everywhere)[number] | (typeof ofAccount)[number] | 'titlebar.set' | 'menu.popup'
 
 // The calls of one window, the same for its preload and for the check of a
 // call. One with the system's frame has neither of the last two: that frame
 // holds the title bar and, but on macOS, the menu.
-export function callsOf(platform: NodeJS.Platform, integrated: boolean): CallName[] {
-  if (!integrated) return [...everywhere]
-  return [...everywhere, 'titlebar.set', ...(platform === 'darwin' ? [] : ['menu.popup' as const])]
+export function callsOf(platform: NodeJS.Platform, integrated: boolean, account = false): CallName[] {
+  const calls = [...everywhere, ...(account ? ofAccount : [])]
+  if (!integrated) return calls
+  return [...calls, 'titlebar.set', ...(platform === 'darwin' ? [] : ['menu.popup' as const])]
 }
 // Tells the preload that its window has no frame.
 export const integratedArgument = '--petalbook-integrated-title-bar'

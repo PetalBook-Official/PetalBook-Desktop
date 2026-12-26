@@ -41,6 +41,25 @@ const code = async (name: unknown, payload: unknown, sender: Sender = good) => {
   return answer.ok ? 'ok' : answer.code
 }
 
+test('signing out is of the server’s windows alone, and takes nothing but whether to keep', async () => {
+  const of = (account: boolean): Sender => ({ ...good, calls: callsOf('linux', true, account) })
+  const kept: boolean[] = []
+  const own: BridgeHost = { ...host().h, signOut: async (keep) => void kept.push(keep) }
+  const call = async (payload: unknown, sender = of(true), name = 'account.signOut') => {
+    const answer = await handleCall(own, sender, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  assert.equal(await call({ keep: true }, of(false)), 'unsupported')
+  for (const payload of [undefined, null, {}, { keep: 'true' }, { keep: 1 }, { keep: true, changes: 'send' }, [true]]) assert.equal(await call(payload), 'denied', JSON.stringify(payload))
+  assert.equal(await call({ keep: true }, of(true), 'account.signOut.keep'), 'denied')
+  assert.deepEqual(kept, [])
+  assert.equal(await call({ keep: true }), undefined)
+  assert.equal(await call({ keep: false }), undefined)
+  assert.deepEqual(kept, [true, false])
+  own.signOut = async () => assert.fail('/home/somebody/file')
+  assert.deepEqual(await handleCall(own, of(true), 'account.signOut', { keep: true }), { ok: false, code: 'failed', message: 'The call failed.' })
+})
+
 test('the calls of this shell', async () => {
   const { h, done } = host()
   const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)
