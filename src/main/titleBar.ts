@@ -74,9 +74,17 @@ export const buttonPosition = (strip: number) => ({ x: 18, y: Math.round((strip 
 
 const findSize = { width: 360, height: 48 }
 
-// The find bar: at the right, below the title row where there is one.
+// The find bar: at the right, below the title row where there is one, with as
+// much room at the left in a window too narrow for it.
 export const findPlace = (width: number, strip: number): Rectangle => ({
-  x: Math.max(0, width - findSize.width - 16),
+  x: Math.max(16, width - findSize.width - 16),
   y: strip + 8,
-  ...findSize,
+  width: Math.min(findSize.width, width - 32),
+  height: findSize.height,
 })
+
+// Its view, with the room for the shadow that float.css leaves around it.
+export const findView = (width: number, strip: number): Rectangle => {
+  const bar = findPlace(width, strip)
+  return { x: bar.x - 12, y: bar.y - 6, width: bar.width + 24, height: bar.height + 18 }
+}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { readPins } from '../scripts/pins.ts'
-import { findPlace, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
+import { findPlace, findView, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
 import { callsOf, events } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
@@ -82,7 +82,10 @@ test('the find bar is below the title row and stays in the window', () => {
   assert.deepEqual(findPlace(1200, 0), { x: 824, y: 8, width: 360, height: 48 })
   assert.deepEqual(findPlace(1200, 55), { x: 824, y: 63, width: 360, height: 48 })
   assert.deepEqual(findPlace(1200, 69).y, 77)
-  assert.equal(findPlace(300, 55).x, 0)
+  assert.deepEqual(findPlace(360, 55), { x: 16, y: 63, width: 328, height: 48 })
+  // The room around it is what the page's style leaves.
+  assert.deepEqual(findView(1200, 55), { x: 812, y: 57, width: 384, height: 66 })
+  assert.match(readFileSync(new URL('../src/pages/float.css', import.meta.url), 'utf8'), /\.float \{[^}]*margin: 6px 12px 12px;/)
 })
 
 test('the crash view makes no window of its own', () => {

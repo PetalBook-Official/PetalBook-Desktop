@@ -42,4 +42,10 @@ element('previous').addEventListener('click', () => void petalbookFind.previous(
 element('next').addEventListener('click', () => void petalbookFind.next(input.value))
 element('close').addEventListener('click', () => void petalbookFind.close())
 
+// After a press the field keeps its border and has no ring, as in Core
+// (lib/focusRing).
+const root = document.documentElement
+addEventListener('pointerdown', () => root.setAttribute('data-pointed', ''), true)
+addEventListener('keydown', (event) => event.key === 'Tab' && root.removeAttribute('data-pointed'), true)
+
 export {}

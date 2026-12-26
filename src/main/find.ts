@@ -4,7 +4,7 @@ import { BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Strings } from './strings.ts'
-import { findPlace } from './titleBar.ts'
+import { findPlace, findView } from './titleBar.ts'
 import { filledIn, webPreferences } from './windows.ts'
 
 // How long its page has to fade.
@@ -94,7 +94,7 @@ export class FindBars {
 
   // Puts the bar where it belongs, after a change of the window or its title row.
   place(window: BrowserWindow): void {
-    this.bars.get(window)?.setBounds(findPlace(window.getContentSize()[0]!, this.stripHeight(window)))
+    this.bars.get(window)?.setBounds(findView(window.getContentSize()[0]!, this.stripHeight(window)))
   }
 
   // Where the window's bar ends; null without one.

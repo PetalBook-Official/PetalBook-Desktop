@@ -1842,7 +1842,9 @@ test('the list that is not from the icon stays below the find bar', async (t) =>
   const bar = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
       const all = BrowserWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]
-      return all.find((v) => v.webContents?.getURL().endsWith('find.html'))?.getBounds()
+      const view = all.find((v) => v.webContents?.getURL().endsWith('find.html'))?.getBounds()
+      // Without the room for its shadow.
+      return view && { y: view.y + 6, height: view.height - 18 }
     })
   // The list that opens by itself leaves the keyboard alone, so it stays open
   // while the bar is used.

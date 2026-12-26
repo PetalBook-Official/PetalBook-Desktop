@@ -44,7 +44,8 @@ const findBar = () =>
   run.electron.evaluate(({ BrowserWindow }) => {
     const views = BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children) as Electron.WebContentsView[]
     const view = views.find((v) => v.webContents?.getURL().endsWith('find.html'))
-    return view ? view.getBounds() : null
+    // Without the room its shadow has above it.
+    return view ? { y: view.getBounds().y + 6 } : null
   })
 
 test('the find bar is below the row and follows its height and the zoom', async () => {
