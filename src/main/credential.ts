@@ -6,8 +6,8 @@
 // memory alone and ends with the app: the person signs in at each start. Who
 // they are is kept all the same, so that what this device holds of theirs can be
 // opened without them.
-import { readFileSync, rmSync } from 'node:fs'
-import { digestOf, type Ending, type Keys, type Sealed, type Secret } from './signOut.ts'
+import { readFileSync, renameSync, rmSync } from 'node:fs'
+import { digestOf, type Ending, type Keys, type Sealed, type Secret, Shut } from './signOut.ts'
 import { writeWhole } from './wholeFile.ts'
 
 // How the server ended the sign-in: its reason, and what is to become of the
@@ -55,6 +55,8 @@ export class Credential {
   private now: Held = nothing
   // Whether the token outlives the app.
   private lasts = true
+  // There is a file, and it cannot be read now (its rights, a virus scanner).
+  private unread = false
 
   constructor(host: Credential['host']) {
     this.host = host
@@ -62,38 +64,56 @@ export class Credential {
   }
 
   get held(): Readonly<Held> {
+    if (this.unread) this.load()
     return this.now
+  }
+
+  // false: what is held here cannot be said now, which is not "nobody".
+  get isRead(): boolean {
+    if (this.unread) this.load()
+    return !this.unread
   }
 
   get isKept(): boolean {
     return this.lasts
   }
 
-  // null: there is none, or the key store does not open it now. It may later,
-  // so nothing follows from that but that nobody can be signed in with it.
+  // null: there is none, or one that can never be opened again. Throws Shut when
+  // it cannot be read now: nothing follows from that.
   refresh(): string | null {
-    const { refresh } = this.now
+    const { refresh } = this.held
+    if (this.unread) throw new Shut()
     if (refresh === null || 'value' in refresh) return refresh?.value ?? null
     try {
       const value = this.host.keys.unlock(refresh.locked)
       this.now = { ...this.now, refresh: { value } }
       return value
-    } catch {
-      this.host.log('could not open the sign-in of this device', 'the key store refused')
+    } catch (error) {
+      this.host.log('could not open the sign-in of this device', error instanceof Shut ? 'the key store is shut' : 'the key store refused')
+      if (error instanceof Shut) throw error
       return null
     }
   }
 
-  // Throws when it is not on the disk; all is then as it was.
+  // Throws when it is not on the disk; all is then as it was. A file that cannot
+  // be read is set aside for it, until it can be.
   change(change: Partial<Held>): void {
-    const next = { ...this.now, ...change }
+    const next = { ...this.held, ...change }
     const { refresh, replaced, ...rest } = next
     const locked = refresh && this.lock(refresh)
     const kept = replaced.flatMap(({ cookie, ...secret }) => {
       const one = this.lock(secret)
       return one ? [{ ...(cookie === undefined ? {} : { cookie }), ...one }] : []
     })
-    writeWhole(this.host.file, JSON.stringify({ v: 1, ...rest, refresh: locked, replaced: kept }))
+    const aside = this.unread
+    if (aside) renameSync(this.host.file, this.aside)
+    try {
+      writeWhole(this.host.file, JSON.stringify({ v: 1, ...rest, refresh: locked, replaced: kept }))
+    } catch (error) {
+      if (aside) renameSync(this.aside, this.host.file)
+      throw error
+    }
+    this.unread = false
     this.now = next
     this.lasts = !refresh || locked !== null
   }
@@ -101,14 +121,17 @@ export class Credential {
   // Nobody is signed in any more. Without room for the new file the old one
   // goes, rather than sign somebody in at the next start.
   drop(): void {
-    const left = { ...nothing, device: this.now.device, replaced: this.now.replaced }
+    const { device, replaced } = this.held
+    const left = { ...nothing, device, replaced }
     try {
       this.change(left)
     } catch (error) {
       this.host.log('could not write that nobody is signed in', error)
       this.now = left
       try {
-        rmSync(this.host.file, { force: true })
+        if (this.unread) renameSync(this.host.file, this.aside)
+        else rmSync(this.host.file, { force: true })
+        this.unread = false
       } catch (again) {
         this.host.log('could not remove the sign-in of this device', again)
       }
@@ -117,29 +140,55 @@ export class Credential {
 
   private lock(secret: Secret): Sealed | null {
     if ('locked' in secret) return { locked: secret.locked, of: secret.of }
-    try {
-      const locked = this.host.keys.lock(secret.value)
-      return locked === null ? null : { locked, of: digestOf(secret) }
-    } catch {
-      this.host.log('could not lock the sign-in of this device', 'the key store refused')
-      return null
-    }
+    const locked = this.host.keys.lock(secret.value)
+    return locked === null ? null : { locked, of: digestOf(secret) }
+  }
+
+  private get aside(): string {
+    return `${this.host.file}.unread`
   }
 
   private load(): void {
+    const held = this.read(this.host.file)
+    this.unread = held === 'unread'
+    if (held === 'unread') return
+    this.now = held ?? nothing
+    // Whose place another sign-in, or a sign-out, has taken meanwhile: it is over,
+    // and the server is to hear of it.
+    const before = this.read(this.aside)
+    if (before === null || before === 'unread') return
+    const same = before.device !== null && before.device === this.now.device && this.now.refresh !== null
+    try {
+      this.change({ replaced: [...this.now.replaced, ...(before.refresh && !same ? [before.refresh] : []), ...before.replaced] })
+      rmSync(this.aside, { force: true })
+    } catch (error) {
+      this.host.log('could not write the sign-in of this device', error)
+    }
+  }
+
+  // null: there is no such file.
+  private read(file: string): Held | null | 'unread' {
+    let json: string
+    try {
+      json = readFileSync(file, 'utf8')
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException
+      if (code === 'ENOENT') return null
+      this.host.log('could not read the sign-in of this device', code)
+      return 'unread'
+    }
     let value: Record<string, unknown> | null = null
     try {
-      value = JSON.parse(readFileSync(this.host.file, 'utf8')) as Record<string, unknown> | null
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.host.log('could not read the sign-in of this device', (error as NodeJS.ErrnoException).code)
-      return
+      value = JSON.parse(json) as Record<string, unknown> | null
+    } catch {
+      this.host.log('could not read the sign-in of this device', 'it is damaged')
     }
-    if (value?.['v'] !== 1) return
+    if (value?.['v'] !== 1) return nothing
     const replaced = (Array.isArray(value['replaced']) ? (value['replaced'] as unknown[]) : []).flatMap((one) => {
       const secret = sealed(one)
       const cookie = text((one as { cookie?: unknown } | null)?.cookie)
       return secret ? [{ ...secret, ...(cookie === null ? {} : { cookie }) }] : []
     })
-    this.now = { device: text(value['device']), user: text(value['user']), refresh: sealed(value['refresh']), ended: endOf(value['ended']), former: text(value['former']), replaced }
+    return { device: text(value['device']), user: text(value['user']), refresh: sealed(value['refresh']), ended: endOf(value['ended']), former: text(value['former']), replaced }
   }
 }

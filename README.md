@@ -128,20 +128,30 @@ server (the interface from this computer, the data from the server), signed in
 with a password or a mailed code; this computer's pages stay in the File menu. The
 ordinary build has none of this.
 
-在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器：
-On a Mac, after `npm ci`, one command with your server's address:
+在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器，目录换成你构建的界面（在 Core `main` 的
+`web` 目录中运行 `npm ci` 和 `npm run build`，结果在 `web/dist`）：
+On a Mac, after `npm ci`, one command with your server's address and the folder of
+the interface you built (`npm ci` and `npm run build` in `web` of Core's `main` make
+`web/dist`):
 
 ```sh
-PETALBOOK_DEV_SERVER=http://petalbook.example:8090 npm run start:dev
+PETALBOOK_DEV_SERVER=http://petalbook.example:8090 PETALBOOK_DEV_WEB=/path/to/PetalBook-Core/web/dist npm run start:dev
 ```
 
+每次启动都会重新复制这个目录。不写 `PETALBOOK_DEV_WEB` 时使用 `core.json` 固定的界面；Core v0.3.0 的
+界面还不会通过应用登录，用它无法登录服务器，所以在固定下一个 Core 之前需要写上。
+The folder is copied anew at each start. Without `PETALBOOK_DEV_WEB` the interface
+that `core.json` pins is used; that of Core v0.3.0 does not know the sign-in through
+the app and cannot sign in to a server, so the folder is needed until a newer Core is
+pinned.
+
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
-结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
+同样写上这两个变量，结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
 该文件不提交）。地址会编进构建里，不要把这样的包发给别人。只有开发版允许 http；这样连接时
 通行密钥不可用，复制按钮也可能无效。目前可以用密码或邮件验证码登录，还不能用其他账号（例如
 Google）登录。
 For a package with its own name and icon, `npm run package:dev -- --mac --arm64`
-(`--x64` on Intel) writes to `out/dev/`. The address may also be written to
+(`--x64` on Intel), with the same two variables, writes to `out/dev/`. The address may also be written to
 `build/dev-server.json` (as `build/dev-server.example.json` shows; it is never
 committed). It is compiled into the build, so do not pass such a package on.
 Only a development build may use http; over it passkeys are missing and copy
@@ -150,21 +160,20 @@ signing in with another account (Google, for example) is not there.
 
 登录后，服务器把这台电脑当作一台设备，应用自己更新会话。设备的凭据用系统的密钥库（macOS 钥匙串、
 Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account.json` 中。
-没有密钥库的 Linux 上，凭据只留在内存里，磁盘上只记下是谁：每次启动都要重新登录。页面始终拿不到
-凭据，`/api/app/` 和 `/oauth/` 也不对页面开放。
+没有密钥库的 Linux 上，凭据只留在内存里，磁盘上只记下是谁：每次启动都要重新登录；断开网络时退出登录后，
+如果在网络恢复前退出应用，服务器就无从得知，这台电脑会留在“已登录的设备”中，需要在那里移除。密钥库
+暂时打不开时，不会因此退出登录：应用会询问是现在重新登录，还是稍后再说。页面始终拿不到凭据，
+`/api/app/` 和 `/oauth/` 也不对页面开放。
 After signing in, this computer is a device to the server, and the app renews
 the session by itself. The device's credential is in `account.json` in the data
 folder, locked by the system's key store (the Keychain on macOS, DPAPI on
 Windows, the Secret Service or KWallet on Linux). On a Linux without a key store
 it stays in memory and only who signed in is written: the person signs in again
-at each start. The page never gets the credential, and `/api/app/` and `/oauth/`
-are closed to it.
-
-`core.json` 固定的 Core v0.3.0 的界面还不会通过应用登录，用它无法登录服务器。在固定下一个 Core
-之前，请把 Core `main` 的 `web/dist` 放到 `vendor-bin/web`。
-The interface of the pinned Core v0.3.0 does not know the sign-in through the
-app and cannot sign in to a server. Until a newer Core is pinned, put `web/dist`
-of Core's `main` into `vendor-bin/web`.
+at each start. When they sign out there without a network and quit before it is
+back, the server is never told: this computer stays under "Signed-in devices" until
+it is removed there. A key store that only does not open now signs nobody out: the
+app asks whether to sign in again or wait. The page never gets the credential, and
+`/api/app/` and `/oauth/` are closed to it.
 
 开发版的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
 服务器恢复后用“显示 > 重新载入”。服务器关闭时，页面会说明无法连接并提供重试。上传的进度不显示；

@@ -87,7 +87,7 @@ interface Seen {
 
 function standIn(tls?: { key: Buffer; cert: Buffer }) {
   const seen: Seen[] = []
-  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined, apps: false, count: 0, token: '', access: '', revoked: [] as string[] }
+  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined, apps: false, count: 0, token: '', access: '', person: 'person-a', revoked: [] as string[] }
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     // No network, as the app sees it.
     if (state.away) return void req.socket.destroy()
@@ -120,14 +120,14 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
         if (!state.apps) return void json(404, { error: 'not_found' })
         const given = () => ({ access_token: (state.access = `pba_${randomBytes(8).toString('hex')}`), refresh_token: (state.token = `pbr_${randomBytes(8).toString('hex')}`), expires_in: 3_600, token_type: 'Bearer' })
         if (path === '/api/app/signin') return void json(200, { secret: `pbs_${++state.count}`, attempt: 'a' })
-        if (path === '/api/app/signin/finish') return void (signedIn && req.headers['petalbook-signin'] === `pbs_${state.count}` ? json(200, { device: { id: 'device-1' }, ...given() }) : json(409, { error: 'signin_expired' }))
+        if (path === '/api/app/signin/finish') return void (signedIn && req.headers['petalbook-signin'] === `pbs_${state.count}` ? json(200, { device: { id: `device-of-${state.person}` }, ...given() }) : json(409, { error: 'signin_expired' }))
         if (path === '/oauth/token') return void (new URLSearchParams(body.toString()).get('refresh_token') === state.token ? json(200, given()) : json(400, { error: 'invalid_grant' }))
         if (path === '/oauth/revoke') return void (state.revoked.push(new URLSearchParams(body.toString()).get('token')!), json(200, {}))
         if (req.headers.authorization !== `Bearer ${state.access}`) return void json(401, { error: 'token_expired' })
         state.session = randomBytes(12).toString('hex')
         return void res.writeHead(204, own(state.session)).end()
       }
-      if (path === '/api/session' && req.headers.authorization === `Bearer ${state.access}`) return void json(200, { user: { id: 'person-a' } })
+      if (path === '/api/session' && req.headers.authorization === `Bearer ${state.access}`) return void json(200, { user: { id: state.person } })
       if (path === '/api/login') {
         if (JSON.parse(body.toString()).password !== password) return void send(401, 'text/plain', 'no')
         // Without HttpOnly, which the app adds.
@@ -514,6 +514,89 @@ test('the app’s own sign-in: the page never has a credential, and a run ended 
   }
 })
 
+test('somebody else signs in: nothing the first person’s pages kept is there, and every window hears who is', { skip: process.platform !== 'linux' }, async (t) => {
+  const { session } = server.state
+  t.after(() => Object.assign(server.state, { apps: false, away: false, session, person: 'person-a' }))
+  server.state.apps = true
+  const own = trial()
+  t.after(own.clean)
+  const first = keyStore(own.dir)
+  let run = await launch(own.dir, folder, started, first)
+  await run.page.evaluate(() => {
+    const seen: unknown[] = ((window as any).seen = [])
+    ;(window as any).petalbookShell.on('account.changed', (e: unknown) => seen.push(e))
+  })
+  await signIn(run.page)
+  await run.page.evaluate(async () => {
+    localStorage.setItem('unsent', 'text')
+    await new Promise<void>((resolve) => {
+      const asked = indexedDB.open('kept', 1)
+      asked.onsuccess = () => ((window as { db?: IDBDatabase }).db = asked.result, resolve())
+    })
+  })
+  // As at an invitation: the sign-in of another person while one is there.
+  server.state.person = 'person-b'
+  const result = await run.page.evaluate(async (password) => {
+    const shell = (window as any).petalbookShell
+    await shell.call('account.signIn', {})
+    await fetch('/api/login', { method: 'POST', body: JSON.stringify({ password }) })
+    return shell.call('signin.finish')
+  }, password)
+  assert.deepEqual(result, { result: 'done' })
+  assert.deepEqual(await onDevice(run), { cookies: ['petalbook_session'], text: 'text', names: [] })
+  process.kill(run.pid, 'SIGKILL')
+  await run.exited
+
+  // Ended just before that was done: before the first page of the next start.
+  const file = join(own.data, 'account.json')
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), former: 'person-a' }))
+  server.state.away = true
+  run = await launch(own.dir, folder, started, first)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).former, null)
+  assert.deepEqual((await onDevice(run)).names, [])
+  await run.page.evaluate(() => {
+    const seen: unknown[] = ((window as any).seen = [])
+    ;(window as any).petalbookShell.on('account.changed', (e: unknown) => seen.push(e))
+  })
+  assert.equal(await leave(run.page, { keep: true }), 'out')
+  await run.page.waitForTimeout(300)
+  assert.deepEqual(await run.page.evaluate(() => (window as any).seen), [{ user: null }])
+  await quit(run)
+})
+
+test('a key store that does not open: the person is asked, and only then signs in anew', { skip: process.platform !== 'linux' }, async (t) => {
+  const { session } = server.state
+  t.after(() => Object.assign(server.state, { apps: false, session }))
+  server.state.apps = true
+  const own = trial()
+  t.after(own.clean)
+  let run = await launch(own.dir, folder, started, keyStore(own.dir))
+  await signIn(run.page)
+  await quit(run)
+  const file = join(own.data, 'account.json')
+  const kept = readFileSync(file, 'utf8')
+
+  // Without its first file there is no key store.
+  run = await launch(own.dir, folder, started)
+  await run.electron.evaluate(({ dialog }) => {
+    const boxes: unknown[] = ((globalThis as any).boxes = [])
+    dialog.showMessageBox = ((_window: unknown, box: { message: string; buttons: string[] }) => (boxes.push([box.message, box.buttons]), new Promise((resolve) => ((globalThis as any).answer = (response: number) => resolve({ response }))))) as never
+  })
+  const renew = () => run.page.evaluate(() => (window as any).petalbookShell.call('account.renew') as Promise<unknown>)
+  assert.deepEqual(await renew(), { result: 'offline' })
+  assert.deepEqual(await renew(), { result: 'offline' })
+  assert.deepEqual(await run.electron.evaluate(() => (globalThis as any).boxes), [['PetalBook cannot open your sign-in on this computer.', ['Sign In Again', 'Not Now']]])
+  await run.electron.evaluate(() => (globalThis as any).answer(0))
+  assert.deepEqual(await renew(), { result: 'ended' })
+  assert.equal(readFileSync(file, 'utf8'), kept)
+  // The page's own session is over as well.
+  server.state.session = randomBytes(12).toString('hex')
+  await run.page.reload()
+  await signIn(run.page)
+  assert.deepEqual(await renew(), { result: 'ok' })
+  await quit(run)
+})
+
 test('somebody signs in right after a sign-out: the sign-out is over', async (t) => {
   const own = trial()
   t.after(own.clean)
@@ -533,6 +616,7 @@ test('somebody signs in right after a sign-out: the sign-out is over', async (t)
 })
 
 test('what the carrier lets through and what not', async (t) => {
+  server.seen.length = 0
   const run = await launch(app.dir, folder, started)
   const { page } = run
   await page.locator('#text').waitFor()

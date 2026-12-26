@@ -1,12 +1,14 @@
 // Fetches the pinned engine and git for one target into vendor-bin/<os>-<arch>.
 //   node scripts/fetch.ts [--os mac|win|linux] [--arch x64|arm64]
-// or, with --web, the pinned interface into vendor-bin/web.
+// or, with --web, the pinned interface into vendor-bin/web; PETALBOOK_DEV_WEB
+// names a folder with another one, which is copied there instead.
 import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { download, unpack } from './archive.ts'
 import { engineAsset, gitAsset, keepEngine, keepGit, parseTarget, readPins, webAsset } from './pins.ts'
+import { placeWeb } from './web.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const { values } = parseArgs({
@@ -17,12 +19,15 @@ const { values } = parseArgs({
   },
 })
 if (values.web) {
-  const web = webAsset(readPins().core)
-  const data = await download(web.url, web.sha256, join(root, '.cache'))
   const dir = join(root, 'vendor-bin', 'web')
-  rmSync(dir, { recursive: true, force: true })
-  unpack(data, web.sha256, dir, keepEngine)
-  console.log(`${dir}: ${web.name}`)
+  const placed = await placeWeb(dir, process.env['PETALBOOK_DEV_WEB'], async () => {
+    const web = webAsset(readPins().core)
+    const data = await download(web.url, web.sha256, join(root, '.cache'))
+    rmSync(dir, { recursive: true, force: true })
+    unpack(data, web.sha256, dir, keepEngine)
+    return web.name
+  })
+  console.log(`${dir}: ${placed}`)
   process.exit(0)
 }
 const target = parseTarget(values.os, values.arch)

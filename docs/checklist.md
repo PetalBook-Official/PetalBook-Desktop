@@ -168,7 +168,12 @@ Built as the README says, against a test server.
 - With the network off, sign out: nobody is signed in at once, also after a new
   start; with "keep", the text not sent is offered after signing in again, with
   "delete" it is gone. With the network back, also only after the next start, the
-  sign-in is no longer under "Signed-in devices".
+  sign-in is no longer under "Signed-in devices". On Linux without a key store that
+  holds only while the app stays open: after quitting with the network still off, the
+  computer stays in that list until it is removed there.
+- With the system's key store locked (the keychain, the keyring), start the app: what the
+  device has is shown, and a question offers Sign In Again and Not Now. After Not Now,
+  unlock it and start again: signed in.
 - macOS, and Linux with a keyring: signing in and out shows no question of the system
   for the keychain.
 - A file over the server's size limit: the page says that it is too large.

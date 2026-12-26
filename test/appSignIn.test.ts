@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { type Answer, AppSignIn, type Jar, type PageSession, secretHeader, type Server, signInTimes } from '../src/main/appSignIn.ts'
 import { Credential } from '../src/main/credential.ts'
-import { type Ended, Endings } from '../src/main/signOut.ts'
+import { type Ended, Endings, Shut } from '../src/main/signOut.ts'
 import { ManualClock } from './clock.ts'
 
 const origin = 'https://server.example'
@@ -103,16 +103,34 @@ function device(t: TestContext) {
   const said: string[] = []
   const events: (string | null)[] = []
   const told: Ended[] = []
-  const state = { store: 'open' as 'none' | 'open' | 'shut', others: 0, seals: 0, cookie: null as PageSession | null }
+  const state = { // shut: not now; broken: it answers, and does not open this one.
+    store: 'open' as 'none' | 'open' | 'shut' | 'broken',
+    refuses: false,
+    others: 0,
+    uncleared: 0,
+    // What happens while a cookie is on its way to the store, before and after.
+    setting: null as null | ((one: PageSession, when: 'before' | 'after') => void),
+    seals: 0, cookie: null as PageSession | null }
   const keys = {
-    lock: (value: string) => (state.store === 'none' ? null : Buffer.from(value).toString('hex')),
-    unlock: (locked: string) => (state.store === 'open' ? Buffer.from(locked, 'hex').toString() : assert.fail('shut')),
+    lock: (value: string) => {
+      if (state.refuses) throw new Error('busy')
+      return state.store === 'none' ? null : Buffer.from(value).toString('hex')
+    },
+    unlock: (locked: string) => {
+      if (state.store === 'broken') throw new Error('another key')
+      if (state.store !== 'open') throw new Shut()
+      return Buffer.from(locked, 'hex').toString()
+    },
   }
   const log = (what: string, error: unknown) => said.push(`${what}: ${String(error)}`)
   // The app as started anew: the cookies that end with it are gone.
   const run = () => {
     if (state.cookie?.until === null) state.cookie = null
-    const jar: Jar = { name, session: async () => state.cookie, set: async (one) => void (state.cookie = one), remove: async () => void (state.cookie = null) }
+    const jar: Jar = { name, session: async () => state.cookie, set: async (one) => {
+      state.setting?.(one, 'before')
+      state.cookie = one
+      state.setting?.(one, 'after')
+    }, remove: async () => void (state.cookie = null) }
     const endings = new Endings({ file: join(dir, 'signed-out.json'), keys, clock: new ManualClock(), now: () => s.now, log, tell: async (one) => (told.push(one), s.away ? 0 : 200) })
     endings.start()
     const credential = new Credential({ file, keys, log })
@@ -123,7 +141,10 @@ function device(t: TestContext) {
       endings,
       device: { name: 'PC', os: 'linux' },
       changed: (user) => events.push(user),
-      another: async () => void state.others++,
+      another: async () => {
+        if (state.uncleared-- > 0) throw new Error('busy')
+        state.others++
+      },
       seal: () => void state.seals++,
       log,
       now: () => s.now,
@@ -290,16 +311,206 @@ test('without a key store: the token is in memory alone, the person in the file,
   assert.equal(await next.signIn.renew(), 'ended')
 })
 
-test('a key store that is shut: nothing is deleted, and it opens later', async (t) => {
+test('a key store that is shut: not now, which ends nothing; the person may sign in anew all the same', async (t) => {
+  const { s, state, told, events, run, kept } = device(t)
+  await run().full('u1')
+  s.now += day
+  events.length = 0
+  state.store = 'shut'
+  const before = kept()
+  const { signIn } = run()
+  assert.equal(signIn.isShut, false)
+  assert.equal(await signIn.renew(), 'offline')
+  assert.equal(await signIn.token(), null)
+  assert.equal(signIn.isShut, true)
+  assert.equal(kept(), before)
+  assert.deepEqual(events, [])
+  state.store = 'open'
+  assert.equal(await run().signIn.renew(), 'ok')
+
+  // Where it never opens the person says so, and only then the page goes to its
+  // sign-in.
+  s.now += day
+  state.store = 'shut'
+  const never = run()
+  assert.equal(await never.signIn.renew(), 'offline')
+  never.signIn.signInAnew()
+  assert.deepEqual(events.at(-1), null)
+  assert.equal(never.signIn.isShut, false)
+  assert.equal(await never.signIn.renew(), 'ended')
+  assert.equal(never.credential.held.user, 'u1')
+  assert.notEqual(never.credential.held.refresh, null)
+  assert.deepEqual(await never.full('u2'), { result: 'done' })
+  assert.equal(await never.signIn.renew(), 'ok')
+  // The one before is ended once it can be read.
+  state.store = 'open'
+  run()
+  await settled()
+  assert.deepEqual(told.map((e) => e.value), [[...s.devices.values()][0]!.tokens.at(-1)])
+})
+
+test('a key store that answers and does not open the token: it never will, so the person signs in anew', async (t) => {
   const { s, state, run, kept } = device(t)
   await run().full('u1')
   s.now += day
-  state.store = 'shut'
+  state.store = 'broken'
   const before = kept()
-  assert.equal(await run().signIn.renew(), 'ended')
+  const { signIn } = run()
+  assert.equal(await signIn.renew(), 'ended')
+  assert.equal(signIn.isShut, false)
   assert.equal(kept(), before)
-  state.store = 'open'
+})
+
+test('a key store that does not lock once: the token before it stays on the disk', async (t) => {
+  const { s, state, run, kept } = device(t)
+  const { signIn, full } = run()
+  await full('u1')
+  s.now += day
+  const before = kept()
+  state.refuses = true
+  assert.equal(await signIn.renew(), 'offline')
+  assert.equal(kept(), before)
+  assert.equal(await run().signIn.renew(), 'offline')
+  state.refuses = false
   assert.equal(await run().signIn.renew(), 'ok')
+})
+
+const asRoot = process.platform === 'win32' || process.getuid?.() === 0
+test('a file that cannot be read now: nothing is concluded from it, and it is not written over', { skip: asRoot }, async (t) => {
+  const { s, state, told, file, run, kept } = device(t)
+  const tokens = () => told.filter((e) => e.cookie === undefined).map((e) => e.value)
+  await run().full('u1')
+  const before = kept()
+  s.now += day
+  chmodSync(file, 0)
+  const { signIn, credential } = run()
+  assert.equal(await signIn.renew(), 'offline')
+  assert.equal(await signIn.token(), null)
+  assert.equal(signIn.isShut, true)
+  // It can be again, in the same run.
+  chmodSync(file, 0o600)
+  assert.equal(kept(), before)
+  assert.equal(await signIn.renew(), 'ok')
+  assert.equal(credential.held.user, 'u1')
+
+  // Somebody signs in while it cannot: what is there is kept until the server
+  // has heard of it.
+  s.now += day
+  chmodSync(file, 0)
+  const next = run()
+  next.signIn.signInAnew()
+  assert.deepEqual(await next.full('u2'), { result: 'done' })
+  assert.equal(state.others, 1, 'nobody knows whose the pages here are')
+  assert.deepEqual(tokens(), [])
+  chmodSync(`${file}.unread`, 0o600)
+  const last = run()
+  await last.signIn.check()
+  await settled()
+  assert.equal(last.credential.held.user, 'u2')
+  assert.deepEqual(tokens(), [[...s.devices.values()][0]!.tokens.at(-1)])
+  assert.equal(existsSync(`${file}.unread`), false)
+  assert.equal(await last.signIn.renew(), 'ok')
+})
+
+test('a sign-out while the file cannot be read: nobody is signed in at the next start, and the server hears of it later', { skip: asRoot }, async (t) => {
+  const { told, file, run } = device(t)
+  await run().full('u1')
+  chmodSync(file, 0)
+  run().credential.drop()
+  assert.equal(await run().signIn.renew(), 'ended')
+  chmodSync(`${file}.unread`, 0o600)
+  const { signIn, credential } = run()
+  assert.equal(credential.held.refresh, null)
+  await signIn.check()
+  await settled()
+  assert.equal(told.length, 1)
+})
+
+test('what somebody else had here goes also when the app was ended before that, or it failed', async (t) => {
+  const { s, state, run, kept } = device(t)
+  const first = run()
+  await first.full('u1')
+  state.uncleared = 1
+  await first.full('u2')
+  assert.equal(state.others, 0)
+  assert.equal(JSON.parse(kept()).former, 'u1')
+  // Without a network, before a page is shown.
+  s.away = true
+  await run().signIn.clearFormer()
+  assert.equal(state.others, 1)
+  assert.equal(JSON.parse(kept()).former, null)
+  await run().signIn.clearFormer()
+  assert.equal(state.others, 1)
+})
+
+test('a session of a sign-in that comes during a renewal stays the page’s', async (t) => {
+  for (const when of ['before', 'after'] as const) {
+    const { s, state, run } = device(t)
+    const { signIn, credential, full } = run()
+    await full('u1')
+    await signIn.begin(false)
+    const secret = signIn.secret()!
+    Object.assign(s.attempts.get(secret)!, { user: 'u2', session: 'half' })
+    state.setting = (_one, at) => {
+      if (at !== when) return
+      state.setting = null
+      signIn.gives('half', secret)
+      state.cookie = { value: 'half', until: null }
+    }
+    assert.equal(await signIn.renew(), 'ended', when)
+    assert.equal(state.cookie!.value, 'half', when)
+    if (when === 'before') {
+      assert.deepEqual(await signIn.finish(), { result: 'done' })
+      assert.equal(credential.held.user, 'u2')
+      continue
+    }
+    await signIn.leave(() => assert.fail('the device was signed out'))
+    assert.equal(credential.held.user, 'u1')
+    assert.equal(await signIn.renew(), 'ok')
+  }
+})
+
+test('a session of a sign-in whose cookie is still on its way is not replaced', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, full } = run()
+  await full('u1')
+  await signIn.begin(false)
+  const own = state.cookie
+  signIn.gives('half', signIn.secret())
+  assert.equal(await signIn.renew(), 'ended')
+  assert.equal(state.cookie, own)
+  // It never came.
+  s.now += signInTimes.arrives
+  assert.equal(await signIn.renew(), 'ok')
+})
+
+test('the windows hear who is there after a sign-out, and when the app itself completes a sign-in', async (t) => {
+  const { s, events, state, run } = device(t)
+  const { signIn, credential, full, enter } = run()
+  await full('u1')
+  await signIn.leave(async () => {
+    credential.drop()
+    state.cookie = null
+  })
+  assert.deepEqual(events, ['u1', null])
+  await assert.rejects(signIn.leave(() => Promise.reject(new Error('stuck'))))
+  assert.equal(events.length, 2)
+
+  await signIn.begin(false)
+  enter('u2')
+  s.lose.push('/api/app/session')
+  assert.deepEqual(await signIn.finish(), { result: 'failed' })
+  assert.equal(events.length, 2)
+  await signIn.check()
+  assert.deepEqual(events, ['u1', null, 'u2'])
+  // Or only who it is was not known at first.
+  s.lose.push('/api/session')
+  assert.deepEqual(await full('u3'), { result: 'done' })
+  assert.equal(events.length, 3)
+  await signIn.check()
+  assert.deepEqual(events, ['u1', null, 'u2', 'u3'])
+  await signIn.renew()
+  assert.equal(events.length, 4)
 })
 
 test('somebody else signs in: what the shell has of the one before goes, and that sign-in is ended', async (t) => {

@@ -57,11 +57,14 @@ const isNote = (v: unknown): v is Ended | Locked => {
   return typeof origin === 'string' && URL.parse(origin)?.origin === origin && typeof at === 'number' && (cookie === undefined || plain(cookie)) && ((typeof locked === 'string' && plain(of)) || plain(value))
 }
 
+// The key store cannot be asked now; it may answer later.
+export class Shut extends Error {}
 // The system's key store.
 export interface Keys {
-  // null: there is none.
+  // null: there is none. Throws when it does not lock now.
   lock(value: string): string | null
-  // Throws when it cannot be opened.
+  // Throws Shut, or another error where it answers and will never open this one:
+  // its key is gone, or it was another one's.
   unlock(locked: string): string
 }
 
@@ -125,7 +128,9 @@ export class Endings {
   }
 
   // A sign-out begins: on the disk before anything is removed. Returns whether it
-  // is there.
+  // is there. Without a key store the token is not (EndingsHost.file): the device
+  // then stays in the person's list at the server when the app is ended before that
+  // has heard of it.
   // The token comes before the session, which ends with it.
   begin(origin: string, ends: Ending[], keep: boolean): boolean {
     const fresh = ends.filter((one) => !this.has(one))
@@ -359,7 +364,7 @@ async function removeCookies({ storage: { cookies }, origin }: LeavingHost): Pro
 // What the pages keep beside the texts that were not sent, which are in
 // localStorage: the server's last answers (Core's lib/lastAnswers). They would be
 // shown to whoever starts the app next without a network.
-const answers: Electron.ClearStorageDataOptions = { storages: ['indexdb', 'cachestorage', 'serviceworkers'] }
+export const answers: Electron.ClearStorageDataOptions = { storages: ['indexdb', 'cachestorage', 'serviceworkers'] }
 
 // The cookies are gone: clears the rest, but for the texts if the person keeps
 // them. page: one is there, and says after the answer that nobody is signed in.

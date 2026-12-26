@@ -233,6 +233,12 @@ async function run(): Promise<void> {
         changed: (user) => {
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
         },
+        asks: () => {
+          const window = windows.lastUsed('account')
+          if (!window || quitting) return null
+          const box = { type: 'info' as const, message: s.signInShut, detail: s.signInShutDetail, buttons: [s.signInAgain, s.notNow], defaultId: 1, cancelId: 1, noLink: true }
+          return dialog.showMessageBox(window, box).then(({ response }) => response === 0)
+        },
         forget: () => {
           downloads.forget('account')
           windows.forgetPages('account')

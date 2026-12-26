@@ -6,7 +6,7 @@
 // windows: so there is never more than one renewal, none beside a sign-in that is
 // ending, and none that comes after a sign-out.
 import type { Credential, End } from './credential.ts'
-import type { Ending, Endings } from './signOut.ts'
+import { type Ending, type Endings, Shut } from './signOut.ts'
 
 export interface Answer {
   status: number
@@ -47,7 +47,8 @@ export interface SignInHost {
   // To the pages: who is signed in now; null for nobody.
   changed(user: string | null): void
   // Somebody else is there now than before: what the shell has of the one before
-  // goes.
+  // goes, and the answers of the server that the pages kept. Rejects when they are
+  // still there.
   another(): Promise<void>
   // No answer to a request made until now sets a cookie any more.
   seal(): void
@@ -66,14 +67,17 @@ export type Finished = { result: 'done' } | { result: 'failed'; code?: string } 
 // minutes); one that ends while the person types is of no use. repeat: how long
 // the end of a sign-in can be asked for again. early: a session is renewed so
 // long before it ends, as pictures and streams of events do not ask for it.
-export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000 }
+// arrives: how long a session the server gave may take to be among the cookies.
+export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000, arrives: 5_000 }
 
 interface Attempt {
   secret: string
   until: number
   known: number
-  // The last session that was made in it: the page is then the new person's.
+  // The last session that was made in it: the page is then the new person's. come:
+  // when it is among the cookies at the latest.
   session: string | null
+  come: number
   // A session of the page's own from before, whose place that takes.
   own: string | null
   // The server's answer to its end is stored; only the page's session is missing.
@@ -163,16 +167,28 @@ export class AppSignIn {
   private unknown: string | null = null
   // When the page's session is made anew; null: by when it ends.
   private renewAt: number | null = null
+  // The stored sign-in could not be opened at the last try.
+  private shut = false
+  // The person does not wait for it.
+  private anew = false
+  // Whom the pages know of.
+  private said: string | null
 
   constructor(host: SignInHost) {
     this.host = host
     this.now = host.now ?? Date.now
+    this.said = host.credential.held.user
   }
 
   private inTurn<T>(work: () => Promise<T>): Promise<T> {
     const done = this.line.then(work)
     this.line = done.catch(() => {})
     return done
+  }
+
+  private say(user: string | null): void {
+    this.said = user
+    this.host.changed(user)
   }
 
   private ask(method: 'GET' | 'POST', path: string, sent: Omit<Parameters<Server['ask']>[2], 'signal'>): Promise<Answer> {
@@ -198,15 +214,17 @@ export class AppSignIn {
   // Returns whether it may be.
   gives(value: string, secret: string | null): boolean {
     if (secret !== null) {
-      if (this.attempt?.secret !== secret) return false
-      this.attempt.session = this.entered = value
+      const { attempt } = this
+      if (attempt?.secret !== secret || attempt.adopted) return false
+      attempt.session = this.entered = value
+      attempt.come = this.now() + signInTimes.arrives
     } else if (this.plain && this.host.credential.held.refresh) {
       // By itself, without a sign-in for apps: that of this device is the last
       // person's.
       void this.inTurn(async () => {
-        this.replace({ refresh: null, user: null, former: null }, [])
+        this.replace({ refresh: null, user: null, former: this.host.credential.held.user ?? '' }, [])
         this.access = null
-        await this.host.another()
+        await this.clearsFormer()
       }).catch((error: unknown) => this.host.log('could not end the sign-in before', error))
     }
     return true
@@ -229,7 +247,7 @@ export class AppSignIn {
       if (secret) {
         const here = await jar.session()
         const own = here && here.value !== this.entered && !credential.held.refresh ? here.value : null
-        this.attempt = { secret, until: from + signInTimes.attempt, known: from + signInTimes.known, session: null, own, adopted: false }
+        this.attempt = { secret, until: from + signInTimes.attempt, known: from + signInTimes.known, session: null, come: 0, own, adopted: false }
         return { result: 'ok' }
       }
       // The page goes on by itself, as it does without this call.
@@ -255,10 +273,7 @@ export class AppSignIn {
       // Asked for again when this fails: the page keeps the session of the sign-in
       // until it has the other.
       const session = await this.session().catch(() => null)
-      if (!session || !(await this.show(session))) return failed()
-      const { user } = this.host.credential.held
-      if (user) this.host.changed(user)
-      return { result: 'done' }
+      return session && (await this.show(session)) ? { result: 'done' } : failed()
     })
   }
 
@@ -280,7 +295,37 @@ export class AppSignIn {
     }
   }
 
+  // The stored sign-in cannot be opened now, so nobody can say whether it is over:
+  // the person may wait for it, or sign in anew.
+  get isShut(): boolean {
+    return this.shut
+  }
+
+  signInAnew(): void {
+    this.anew = true
+    this.shut = false
+    this.say(null)
+  }
+
   // ---- By itself
+
+  // Before a page is shown: the app may have been ended as somebody else signed in.
+  clearFormer(): Promise<void> {
+    return this.inTurn(() => this.clearsFormer())
+  }
+
+  private async clearsFormer(): Promise<void> {
+    const { credential, another, log } = this.host
+    const { user, former } = credential.held
+    if (former === null || former === user) return
+    try {
+      await another()
+      credential.change({ former: null })
+    } catch (error) {
+      // Once more at the next renewal, or the next start.
+      log('could not clear what somebody else had here', error)
+    }
+  }
 
   // At a start, once nothing of a sign-out is left to do, and now and again.
   async check(): Promise<void> {
@@ -321,6 +366,8 @@ export class AppSignIn {
       if (!(await this.leaveUnfinished())) {
         await work()
         this.attempt = this.access = this.unknown = this.renewAt = this.entered = null
+        this.shut = this.anew = false
+        this.say(null)
       }
       // What the server may have given without our hearing of it.
       if (this.lost) void this.check()
@@ -347,7 +394,7 @@ export class AppSignIn {
   private async accessToken(refused?: string): Promise<string> {
     const { credential, server } = this.host
     if (this.access && this.access.value !== refused && this.now() < this.access.until) return this.access.value
-    const old = credential.refresh()
+    const old = this.stored()
     if (old === null || old === this.unknown) throw new Over(null)
     const answer = await this.ask('POST', '/oauth/token', { form: { grant_type: 'refresh_token', refresh_token: old, client_id: `${server.origin}/oauth/clients/desktop` } }).catch(() => null)
     const tokens = answer && tokensOf(answer)
@@ -380,9 +427,21 @@ export class AppSignIn {
         this.host.log('could not write the end of the sign-in', error)
         this.unknown = old
       }
-      this.host.changed(null)
+      this.say(null)
     }
     throw new Over(end)
+  }
+
+  private stored(): string | null {
+    this.shut = false
+    try {
+      return this.host.credential.refresh()
+    } catch (error) {
+      if (!(error instanceof Shut)) throw error
+      if (this.anew) return null
+      this.shut = true
+      throw new Away()
+    }
   }
 
   private take(tokens: Tokens): string {
@@ -411,7 +470,8 @@ export class AppSignIn {
 
   private async entering(): Promise<boolean> {
     const { attempt } = this
-    return attempt !== null && !attempt.adopted && attempt.session !== null && attempt.session === (await this.host.jar.session())?.value
+    if (attempt === null || attempt.adopted || attempt.session === null) return false
+    return this.now() < attempt.come || attempt.session === (await this.host.jar.session())?.value
   }
 
   // The page goes on with a session of this device's.
@@ -419,10 +479,20 @@ export class AppSignIn {
     await this.identify()
     const { jar, credential } = this.host
     if (this.stop.signal.aborted || (await this.entering())) return false
+    const { entered } = this
     // Where the token ends with the app, so does the page's session.
     await jar.set({ value: session.value, until: credential.isKept ? session.until : null })
-    this.entered = null
-    if (this.attempt?.adopted) this.attempt = null
+    // Somebody was signing in meanwhile, and theirs may have been there first.
+    const given = (await this.entering()) ? this.attempt?.session : null
+    if (given) {
+      if ((await jar.session())?.value !== given) await jar.set({ value: given, until: null })
+      return false
+    }
+    if (this.entered === entered) this.entered = null
+    const adopted = this.attempt?.adopted === true
+    if (adopted) this.attempt = null
+    const { user } = credential.held
+    if (user && (adopted || user !== this.said)) this.say(user)
     const now = this.now()
     const life = session.until === null ? 0 : session.until - now
     this.renewAt = session.until === null ? null : now + (life > 2 * signInTimes.early ? life - signInTimes.early : life / 2)
@@ -432,20 +502,19 @@ export class AppSignIn {
   // Whose sign-in it is, before the page shows anything of theirs.
   private async identify(): Promise<void> {
     const { credential } = this.host
-    let { user, former } = credential.held
-    if (user && former === null) return
-    if (!user) {
+    if (credential.held.user === null) {
       const token = await this.accessToken().catch(() => null)
       const answer = token === null ? null : await this.ask('GET', '/api/session', { headers: bearer(token) }).catch(() => null)
       const id = answer?.status === 200 ? (answer.json?.['user'] as { id?: unknown } | null)?.id : undefined
-      user = typeof id === 'string' && id !== '' ? id : null
+      if (typeof id === 'string' && id !== '')
+        try {
+          // The same person can come back as another device.
+          credential.change({ user: id, ...(credential.held.former === id ? { former: null } : {}) })
+        } catch (error) {
+          this.host.log('could not write who is signed in', error)
+        }
     }
-    if (former !== null && former !== user) await this.host.another()
-    try {
-      credential.change({ user, former: null })
-    } catch (error) {
-      this.host.log('could not write who is signed in', error)
-    }
+    await this.clearsFormer()
   }
 
   // ---- The end of a sign-in
@@ -477,8 +546,8 @@ export class AppSignIn {
     const { credential, server, jar, log } = this.host
     if (!closing.given) {
       // The server makes a device with its answer: not for one that could not be
-      // kept.
-      if (!closing.asked)
+      // kept. (A file that cannot be read is set aside only once there is one.)
+      if (!closing.asked && credential.isRead)
         try {
           credential.change({})
         } catch (error) {
@@ -525,7 +594,7 @@ export class AppSignIn {
     try {
       this.replace(
         // The server gives one id to one person only.
-        { device, refresh: { value: tokens.refresh }, ended: null, ...(before.device === device ? {} : { user: null, former: before.user ?? (before.refresh ? '' : before.former) }) },
+        { device, refresh: { value: tokens.refresh }, ended: null, ...(before.device === device ? {} : { user: null, former: before.user ?? (before.refresh || !credential.isRead ? '' : before.former) }) },
         own === null ? [] : [{ cookie: this.host.jar.name, value: own }],
         same,
       )
@@ -535,6 +604,7 @@ export class AppSignIn {
       return failed()
     }
     this.lost = this.unknown = null
+    this.shut = this.anew = false
     this.take(tokens)
     if (wanted) {
       // The session the page still has is over at the server. It is not in a

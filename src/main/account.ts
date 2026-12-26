@@ -8,7 +8,7 @@ import { Credential } from './credential.ts'
 import type { Downloads } from './downloads.ts'
 import { configurePlace } from './session.ts'
 import { serverAt } from './server.ts'
-import { type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, signOut } from './signOut.ts'
+import { answers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -39,23 +39,27 @@ export interface AccountHost {
   endings: string
   // To the server's windows.
   changed(user: string | null): void
+  // The stored sign-in cannot be opened now: whether the person signs in anew.
+  // null: they cannot be asked yet.
+  asks(): Promise<boolean> | null
   // The rest the shell has of a person who signs out.
   forget(): void
 }
 
 // basic_text is a key that everybody knows, so no key store.
+const answering = () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
 const keys: Keys = {
-  lock(value) {
-    const real = safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
-    return real ? safeStorage.encryptString(value).toString('base64') : null
+  lock: (value) => (answering() ? safeStorage.encryptString(value).toString('base64') : null),
+  unlock(locked) {
+    if (!answering()) throw new Shut()
+    return safeStorage.decryptString(Buffer.from(locked, 'base64'))
   },
-  unlock: (locked) => safeStorage.decryptString(Buffer.from(locked, 'base64')),
 }
 
 // How often it is looked whether the page's session has to be made anew.
 const often = 5 * 60_000
 
-export function accountPlace({ server, webRoot, downloads, credential: signInFile, endings: file, changed, forget }: AccountHost): Account {
+export function accountPlace({ server, webRoot, downloads, credential: signInFile, endings: file, changed, asks, forget }: AccountHost): Account {
   const ses = session.fromPartition('persist:account')
   const source = { place: 'account' as const, origin: () => server, running: () => true }
   configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
@@ -97,6 +101,9 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     changed,
     async another() {
       forget()
+      // The page clears them too, but only once it has read whose session it has.
+      const clear = () => ses.clearStorageData(answers)
+      await clear().catch(clear)
       await ses.clearCache().catch((error: unknown) => log('could not clear the cache', error))
     },
     seal: () => carrier.seal(),
@@ -122,6 +129,14 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     soon = setTimeout(() => void flush().catch(() => {}), 1_000)
   })
 
+  let asked: Promise<void> | undefined
+  const ask = () => {
+    asked ??= asks()?.then(
+      (anew) => void (anew && signIn.isShut && signIn.signInAnew()),
+      (error: unknown) => log('could not ask about the sign-in', error),
+    )
+  }
+
   let going: Promise<void> | undefined
   return {
     place: { id: 'account', session: ses, origin: () => server },
@@ -129,6 +144,7 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     flush,
     async start() {
       await resume(leaving)
+      await signIn.clearFormer()
       endings.start()
       const check = () => void signIn.check().catch((error: unknown) => log('could not renew the sign-in', error))
       check()
@@ -137,7 +153,12 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     },
     signIn: (again) => signIn.begin(again),
     finishSignIn: () => signIn.finish(),
-    renewSession: () => signIn.renew(),
+    async renewSession() {
+      const result = await signIn.renew()
+      // Nothing waits for the answer: the page goes on with what the device has.
+      if (signIn.isShut) ask()
+      return result
+    },
     signOut: (keep) => (going ??= signIn.leave(() => signOut(leaving, keep)).finally(() => (going = undefined))),
   }
 }
