@@ -141,7 +141,7 @@ export function rowOf(e: Entry, s: Strings, platform: NodeJS.Platform): Row {
     line: lineOf(e, s),
     actions: actionsOf(e).map((id) => ({ id, label: labels[id], name: fill(s.downloadAction, { action: labels[id], name: e.name }) })),
   }
-  if (e.restarted && e.state !== 'failed') row.note = s.downloadRestarted
+  if (e.restarted && unfinished(e.state) && e.state !== 'saving') row.note = s.downloadRestarted
   if (e.engineStopped === e.state) row.note = s.downloadEngineStopped
   if (e.state === 'saving') row.progress = null
   else if (unfinished(e.state)) row.progress = e.total > 0 ? Math.min(1, e.received / e.total) : null

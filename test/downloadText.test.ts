@@ -77,6 +77,8 @@ test('a row says where its download is', () => {
   assert.equal(line({ state: 'failed', failure: 'save' }, zh), '无法保存到所选位置')
   assert.equal(rowOf(entry(), en, 'darwin').note, undefined)
   assert.equal(rowOf(entry({ restarted: true }), en, 'darwin').note, 'This file cannot be continued, so it started again')
+  // Of a file that is there it says nothing.
+  for (const state of ['saving', 'done'] as const) assert.equal(rowOf(entry({ restarted: true, state }), en, 'darwin').note, undefined, state)
 })
 
 test('a bar only while there is something to measure', () => {

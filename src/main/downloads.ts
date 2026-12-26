@@ -338,7 +338,7 @@ export class Downloads {
     const received = item.getReceivedBytes()
     const etag = item.getETag()
     // It could not be continued, or had changed, and began again.
-    if (received < download.most || (download.etag && etag && etag !== download.etag)) download.restarted = true
+    if (received < download.most || (download.etag && etag && etag !== download.etag)) this.restarted(download, received)
     const more = received !== download.received
     download.received = received
     download.total = item.getTotalBytes()
@@ -474,9 +474,18 @@ export class Downloads {
     download.told = false
     download.lastByte = Date.now()
     this.still(download)
+    // It goes on from what it has: what was said of an earlier time is over. One
+    // that cannot be continued has lost what it had already.
+    if (item.getReceivedBytes() > 0) download.restarted = false
     item.resume()
-    if (download.item && item.getReceivedBytes() < download.most) download.restarted = true
+    if (download.item && item.getReceivedBytes() < download.most) this.restarted(download, item.getReceivedBytes())
     this.changed()
+  }
+
+  // From here on it is measured against what it has now.
+  private restarted(download: Download, received: number): void {
+    download.restarted = true
+    download.most = received
   }
 
   // The engine came back at another port: the address leads nowhere.

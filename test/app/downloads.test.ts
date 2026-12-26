@@ -367,7 +367,7 @@ test('a connection that drops: the list opens without taking the keyboard, and R
   await until(listFocused, 'the list with the keyboard')
 })
 
-test('no ranges, and a file that changed: it starts again and says so', async (t) => {
+test('no ranges, and a file that changed: it starts again, and says so until it is done', async (t) => {
   const { app, download, choose, list } = await start(t)
   const serve = await files(t)
   const plain = serve('plain.bin', { dropAt: 100_000 })
@@ -375,10 +375,13 @@ test('no ranges, and a file that changed: it starts again and says so', async (t
   await choose(join(app.dir, 'plain.bin'))
   const page = await list()
   await says(page, 'plain.bin', /^Connection lost\. Continuing starts from the beginning$/)
-  plain.file.away = false
+  const note = (name: string) => row(page, name).locator('.note').innerText()
+  Object.assign(plain.file, { away: false, holdAt: 50_000 })
   await press(page, 'plain.bin', 'Resume')
+  await until(async () => (await note('plain.bin')) === 'This file cannot be continued, so it started again', 'the note')
+  plain.release()
   await says(page, 'plain.bin', /^Done · 200 KB$/)
-  assert.equal(await row(page, 'plain.bin').locator('.note').innerText(), 'This file cannot be continued, so it started again')
+  assert.equal(await note('plain.bin'), '')
   assert.equal(holds(join(app.dir, 'plain.bin'), plain.file.body), true)
 
   const changed = serve('changed.bin', { etag: '"1"', ranges: true, dropAt: 100_000 })
@@ -386,10 +389,22 @@ test('no ranges, and a file that changed: it starts again and says so', async (t
   await choose(join(app.dir, 'changed.bin'))
   await says(page, 'changed.bin', /^Connection lost$/)
   const body = Buffer.from('y'.repeat(200_000))
-  Object.assign(changed.file, { away: false, etag: '"2"', body })
+  Object.assign(changed.file, { away: false, etag: '"2"', body, holdAt: 50_000 })
   await press(page, 'changed.bin', 'Resume')
+  await until(async () => (await note('changed.bin')) === 'This file cannot be continued, so it started again', 'the note')
+  // Cut once more, short of where it was the first time, and this time continued.
+  changed.file.away = true
+  changed.file.held.splice(0)[0]!.response.destroy()
+  await says(page, 'changed.bin', /^Connection lost$/)
+  Object.assign(changed.file, { away: false, holdAt: 150_000 })
+  await press(page, 'changed.bin', 'Resume')
+  await until(() => changed.file.held.length === 1, 'the rest asked for')
+  assert.equal(changed.file.asked.at(-1), 'bytes=50000-')
+  await until(async () => (await note('changed.bin')) === '', 'the note gone', 5_000)
+  await page.waitForTimeout(1_500)
+  assert.equal(await note('changed.bin'), '', 'the note came back')
+  changed.release()
   await says(page, 'changed.bin', /^Done/)
-  assert.equal(await row(page, 'changed.bin').locator('.note').innerText(), 'This file cannot be continued, so it started again')
   assert.equal(holds(join(app.dir, 'changed.bin'), body), true)
 })
 
