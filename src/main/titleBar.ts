@@ -63,6 +63,12 @@ export const overlay = (bar: TitleBar, zoom: number) => ({
   symbolColor: bar.symbolColor,
 })
 
+// What cuts the corners of a page that lies over a window's own. macOS and Windows
+// cut the whole window. On Linux Chromium cuts the page of one without a frame,
+// by this much and not while it fills the screen, and no view above it.
+export const cornerRadius = (platform: NodeJS.Platform, integrated: boolean, fills: boolean): number =>
+  platform === 'linux' && integrated && !fills ? 8 : 0
+
 // macOS: its buttons are 16 px high.
 export const buttonPosition = (strip: number) => ({ x: 18, y: Math.round((strip - 16) / 2) })
 

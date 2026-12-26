@@ -184,7 +184,10 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
   const child = electron.process()
   started.push(child)
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-  const page = await electron.firstWindow()
+  // The start screen lies over the first page until that has drawn.
+  const shown = () => electron.windows().find((w) => /^https?:/.test(w.url()))
+  await until(() => shown() !== undefined && startScreen(electron) === undefined, 'the server’s page', 60_000)
+  const page = shown()!
   await page.waitForSelector('h1')
   thrown.push(await uncaught({ electron, page, exited, pid: child.pid! }))
   // Downloads go to a folder of the trial, without a dialog, and are listed.
@@ -263,6 +266,46 @@ test('sign in, edit, quit at once, start again: still signed in, the text is the
   await run.page.locator('#text').waitFor()
   await until(async () => (await run.page.locator('#text').inputValue()) === 'Typed just before quitting.', 'the text')
   await quit(run)
+})
+
+// Also one that was maximized, which on some systems shows a window by itself.
+test('the server’s window is shown with the start screen on it, until its page has drawn', async (t) => {
+  for (const maximized of [false, true]) {
+    const own = trial()
+    t.after(own.clean)
+    mkdirSync(own.data)
+    const place = { x: 100, y: 50, width: 1000, height: 700, maximized, account: true }
+    writeFileSync(join(own.data, 'app.json'), JSON.stringify({ v: 1, port: 41_999, windows: [place] }))
+    const code = join(own.dir, 'first.cjs')
+    writeFileSync(
+      code,
+      `const { app } = require('electron')
+       globalThis.shown = []
+       const loaded = new WeakSet()
+       app.on('browser-window-created', (_e, window) => window.on('show', () => shown.push(window.contentView.children.some((v) => loaded.has(v.webContents)))))
+       app.on('web-contents-created', (_e, contents) => contents.on('did-finish-load', () => contents.getURL().endsWith('start.html') && loaded.add(contents)))
+       // The page loads, and for a while has nothing on it.
+       app.on('web-contents-created', (_e, contents) => contents.on('dom-ready', () => {
+         if (!contents.getURL().startsWith('http')) return
+         globalThis.loadedAt ??= Date.now()
+         void contents.executeJavaScript(\`{
+           const real = document.querySelector.bind(document), from = Date.now()
+           document.querySelector = (s) => (Date.now() - from < 1500 ? null : real(s))
+         }\`)
+       }))`,
+    )
+    const run = await launch(own.dir, folder, started, code)
+    const said = await run.electron.evaluate(({ BrowserWindow }) => {
+      const { shown, loadedAt } = globalThis as unknown as { shown: boolean[]; loadedAt: number }
+      const [window] = BrowserWindow.getAllWindows()
+      return { shown, after: Date.now() - loadedAt, maximized: window!.isMaximized(), back: window!.webContents.navigationHistory.canGoBack() }
+    })
+    assert.deepEqual(said.shown, [true], `maximized: ${maximized}`)
+    assert.ok(said.after >= 1_500, 'lifted before the page had drawn')
+    assert.equal(said.maximized, maximized)
+    assert.equal(said.back, false)
+    await quit(run)
+  }
 })
 
 test('what the carrier lets through and what not', async (t) => {

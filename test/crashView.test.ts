@@ -9,7 +9,7 @@ stubElectron(electron)
 const { CrashView } = await import('../src/main/crashView.ts')
 
 test('the blur fades with the card, and is taken away once the card has left', async () => {
-  const crash = new CrashView({ windows: () => [window as unknown as BrowserWindow] } as unknown as CrashHost)
+  const crash = new CrashView({ windows: () => [window as unknown as BrowserWindow], stripHeight: () => 0 } as unknown as CrashHost)
   crash.show('crashed')
   await settled()
   log.length = 0

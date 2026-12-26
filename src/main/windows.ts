@@ -88,6 +88,8 @@ export class Windows {
   private earlier: SavedWindow[]
   // Where a window is to open its page again; until it has.
   private readonly paths = new Map<BrowserWindow, string>()
+  // To be maximized when they are first shown.
+  private readonly toMaximize = new WeakSet<BrowserWindow>()
   // The app starts again at once: the pages are kept with the places.
   private withPages = false
   // While the app closes its windows, what was saved stays.
@@ -186,6 +188,14 @@ export class Windows {
     const window = this.open(`${place.origin()}${path}`, place)
     this.showStart(window, path)
     return window
+  }
+
+  // Shows a covered window for the first time, once its start screen is there.
+  reveal(window: BrowserWindow): void {
+    if (!this.toMaximize.delete(window)) return window.show()
+    // This shows it, and leaves the keyboard where it was.
+    window.maximize()
+    window.focus()
   }
 
   setUnsent(contents: WebContents, unsent: boolean): void {
@@ -292,8 +302,10 @@ export class Windows {
     else this.recent.unshift(window)
     if (integrated) this.strips.set(window, usualHeight)
     if (before?.path !== undefined) this.paths.set(window, before.path)
-    // Maximizing shows a window: one that may yet go without a page waits.
-    if (maximized && source && !covered) window.once('ready-to-show', () => window.maximize())
+    // Maximizing shows a window: one that may yet go without a page waits, and so
+    // does one whose start screen is not there yet.
+    if (maximized && covered) this.toMaximize.add(window)
+    else if (maximized && source) window.once('ready-to-show', () => window.maximize())
     else if (maximized) window.maximize()
     if (!covered)
       window.once('ready-to-show', () => {

@@ -206,7 +206,7 @@ export class CrashView {
 
   private cover(window: BrowserWindow, remade = false): Cover {
     // Loading would otherwise take the keyboard, and bring the window forward.
-    const layer = new Layer(window, 'crash', { focusOnNavigation: false }, () => this.lost(cover))
+    const layer = new Layer(window, 'crash', { focusOnNavigation: false }, this.host.stripHeight(window) > 0, () => this.lost(cover))
     const cover: Cover = { window, layer, blur: blurred(window.webContents), leaving: false, remade, closed: () => this.remove(cover) }
     this.all.add(cover)
     window.once('closed', cover.closed)

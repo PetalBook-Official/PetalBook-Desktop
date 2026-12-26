@@ -13,6 +13,8 @@ export interface StartHost {
   strings: Strings
   // What the window's title row takes at the top; 0 with the system's frame.
   stripHeight(window: BrowserWindow): number
+  // Shows the window for the first time.
+  reveal(window: BrowserWindow): void
   // No other window is open.
   alone(): boolean
   restart(): void
@@ -44,18 +46,23 @@ interface Cover {
 
 // How long the page beneath may take to draw after it has loaded.
 const drawLimit = 5_000
+// How long one that waits for a server is waited for in full.
+const wholeLimit = 1_000
 const frameLimit = 100
 // How long until a view whose process died again is made anew.
 const againAfter = 1_000
 
-// Settles when the page has drawn its heading. It is asked from here, as the
+// Settles when the page has drawn its heading, or later what partly names: a page
+// that waits for a server draws what it can until then. It is asked from here, as the
 // timers of a page that nobody can see are slowed down, and such a page draws no
 // frames, so the wait for two of them ends by itself.
-function drawn(window: BrowserWindow): Promise<unknown> {
+function drawn(window: BrowserWindow, partly?: string): Promise<unknown> {
   const contents = window.webContents
-  const limit = Date.now() + drawLimit
+  const began = Date.now()
+  const limit = began + drawLimit
   const look = async () => {
-    if (!(await contents.executeJavaScript(`document.querySelector('h1') !== null`))) return false
+    const sign = partly && Date.now() - began >= wholeLimit ? `h1, ${partly}` : 'h1'
+    if (!(await contents.executeJavaScript(`document.querySelector(${JSON.stringify(sign)}) !== null`))) return false
     const frames = contents.executeJavaScript(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`)
     // A page in sight is waited for, however slow it is to paint.
     const seen = window.isVisible() && !window.isMinimized()
@@ -134,8 +141,8 @@ export class StartView {
 
   // Loads the page beneath and lifts the cover when it has drawn. Returns when
   // there is nothing more to do for this window; throws when the page cannot be
-  // loaded.
-  async enter(url: string): Promise<void> {
+  // loaded. partly: a selector of what will do after a while (drawn() above).
+  async enter(url: string, partly?: string): Promise<void> {
     const cover = this.cover
     if (!cover) return
     const { window, ended, blank } = cover
@@ -148,7 +155,7 @@ export class StartView {
           // Another load took its place.
           if ((error as { code?: string }).code !== 'ERR_ABORTED') throw error
         })
-        await drawn(window)
+        await drawn(window, partly)
         return true
       } catch (error) {
         if (window.isDestroyed()) return false
@@ -216,7 +223,7 @@ export class StartView {
   }
 
   private make(cover: Cover): void {
-    const layer: Layer = new Layer(cover.window, 'start', {}, () => {
+    const layer: Layer = new Layer(cover.window, 'start', {}, this.host.stripHeight(cover.window) > 0, () => {
       if (cover.layer !== layer) return
       cover.layer = undefined
       this.show(cover)
@@ -252,7 +259,7 @@ export class StartView {
   private show(cover: Cover): void {
     if (cover.shown || cover.window.isDestroyed()) return
     cover.shown = true
-    cover.window.show()
+    this.host.reveal(cover.window)
   }
 
   private async lift(cover: Cover): Promise<void> {

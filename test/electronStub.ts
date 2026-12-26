@@ -27,6 +27,7 @@ export function fakes() {
   const views: View[] = []
   class View {
     ground = ''
+    radius = -1
     loaded!: () => void
     readonly webContents
     constructor() {
@@ -47,6 +48,9 @@ export function fakes() {
       }
     }
     setBounds() {}
+    setBorderRadius(radius: number) {
+      this.radius = radius
+    }
     setBackgroundColor(colour: string) {
       this.ground = colour
     }
@@ -77,6 +81,8 @@ export function fakes() {
     getContentSize: () => [1200, 800],
     isDestroyed: () => false,
     isFocused: () => true,
+    isMaximized: () => false,
+    isFullScreen: () => false,
     on: () => {},
     off: () => {},
     once: () => {},

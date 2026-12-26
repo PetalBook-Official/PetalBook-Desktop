@@ -261,7 +261,7 @@ async function run(): Promise<void> {
     },
     pageGone: async (window) => {
       // Restart loads the page under a card again.
-      if (startView.pageLost(window) || crashView.covers(window)) return 'wait'
+      if ((windows.placeOf(window.webContents)?.id === 'local' && startView.pageLost(window)) || crashView.covers(window)) return 'wait'
       startView.drop(window)
       const { response } = await dialog.showMessageBox(window, {
         type: 'error',
@@ -370,7 +370,7 @@ async function run(): Promise<void> {
   // has no page yet says it on its start screen instead.
   function showStopped(mode?: CrashMode): void {
     if (!localShown()) return
-    if (startView.current()) return startView.fail()
+    if (localStart()) return startView.fail()
     crashView.show(mode)
   }
 
@@ -436,11 +436,19 @@ async function run(): Promise<void> {
     lang,
     strings: s,
     stripHeight: (window) => windows.stripHeight(window),
+    reveal: (window) => windows.reveal(window),
     alone: () => windows.list().length <= 1,
     restart,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
   })
+
+  // The window of this computer's pages under the start screen. The server's
+  // needs no engine, and nothing of a start is said on it.
+  const localStart = () => {
+    const window = startView.current()
+    return window && windows.placeOf(window.webContents)?.id === 'local' ? window : undefined
+  }
 
   // From the menu and from Restart: once at a time. Also with the engine running
   // already, as a later step may be what failed. The window comes first: one
@@ -516,8 +524,8 @@ async function run(): Promise<void> {
     // Again for a window closed and asked for anew meanwhile. A window that was
     // closed is not made again unasked. An engine that was started since shows
     // the place itself.
-    while (engine.ready === ready && startView.waiting()) {
-      const page = windows.pageOf(startView.waiting()!)
+    while (engine.ready === ready && startView.waiting() && localStart()) {
+      const page = windows.pageOf(localStart()!)
       // The cookie first, then the page it had before an update.
       if (page) await ses.fetch(await enterUrl(ready))
       await startView.enter(page ?? (await enterUrl(ready)))
@@ -545,8 +553,17 @@ async function run(): Promise<void> {
   function showAccount(server: Place): void {
     const window = windows.lastUsed('account')
     if (window) return windows.focus(window)
-    const opened = windows.open(`${server.origin()}/`, server)
-    void windows.show(windows.pageOf(opened) ?? `${server.origin()}/`, opened)
+    // A start of this computer's pages may be under way, or have failed: its
+    // screen stays where it is.
+    const covered = startView.current() === undefined
+    const opened = windows.open(`${server.origin()}/`, server, covered)
+    const url = windows.pageOf(opened) ?? `${server.origin()}/`
+    if (covered) {
+      startView.open(opened)
+      // With a slow server, what the web shows meanwhile will do. A page that
+      // cannot be loaded is shown as it is.
+      void startView.enter(url, '#root > *').catch(() => startView.drop(opened))
+    } else void windows.show(url, opened)
     if (!smokeTest) windows.restore(server)
   }
 
