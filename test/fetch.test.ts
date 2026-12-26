@@ -84,7 +84,7 @@ test('download: a mismatch is refused and not cached; a cached good file is not 
 test('file names follow core.json when its version changes', () => {
   const next = {
     core: 'v9.8.7',
-    titleBar: true,
+    titleBar: true, accountEngine: false,
     release: 'https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v9.8.7',
     sha256: { 'petalbook-engine-v9.8.7-darwin-arm64.tar.gz': 'a'.repeat(64) },
   }

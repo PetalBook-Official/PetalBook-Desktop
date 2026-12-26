@@ -2,7 +2,7 @@
 // without a network: this device forgets the person at once, and the server is
 // told as soon as it can be, also in a later run.
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import type { Clock } from './engine.ts'
 import { writeWhole } from './wholeFile.ts'
 
@@ -94,6 +94,8 @@ export class Endings {
   private fresh: string[] = []
   // The file is not as it should be.
   private behind = false
+  // There is a file, and it cannot be read now (its rights, a virus scanner).
+  private unread = false
   private telling = false
   private started = false
   // The last try had no answer at all.
@@ -219,7 +221,7 @@ export class Endings {
   over(): void {
     this.fresh = []
     delete this.kept.leaving
-    if (this.save() || this.save()) return
+    if (this.save() || this.save() || this.unread) return
     try {
       rmSync(this.host.file, { force: true })
     } catch (error) {
@@ -257,24 +259,87 @@ export class Endings {
     this.wait = Math.min(this.wait * 2, endTimes.longest)
   }
 
-  private load(): void {
-    let value: Partial<Kept> | null = null
+  // A file that could not be read is looked at once more. One that still cannot is
+  // set aside when somebody is signed in: of the sign-out it may speak of nothing
+  // is cleared later, when they have written since. What the server is to be told
+  // is not lost.
+  look(isSignedIn: boolean): void {
+    if (this.unread) this.load()
+    if (!this.unread || !isSignedIn) return
     try {
-      value = JSON.parse(readFileSync(this.host.file, 'utf8')) as Partial<Kept> | null
+      this.setAside()
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.host.log('could not read what is still to be signed out', (error as NodeJS.ErrnoException).code)
-      return
+      this.host.log('could not set aside what is still to be signed out', error)
     }
-    if (value?.v !== 1) return
-    const all = Array.isArray(value.ended) ? (value.ended as unknown[]).filter(isNote) : []
+  }
+
+  private get aside(): string {
+    return `${this.host.file}.unread`
+  }
+
+  private setAside(): void {
+    // One that is there already is not written over either.
+    if (existsSync(this.aside)) this.recover()
+    if (existsSync(this.aside)) throw new Error('two notes cannot be read')
+    if (existsSync(this.host.file)) renameSync(this.host.file, this.aside)
+    this.unread = false
+  }
+
+  private load(): void {
+    const value = this.read(this.host.file)
+    this.unread = value === 'unread'
+    if (value === 'unread') return
+    if (value) {
+      const dropped = this.takeAll(value)
+      const { keep, of } = value.leaving ?? {}
+      if (typeof keep === 'boolean' && Array.isArray(of) && of.every(plain)) {
+        this.kept.leaving = { keep, of }
+        this.fresh = of
+      }
+      if (dropped) this.save()
+    }
+    this.recover()
+  }
+
+  // What was set aside, once it can be read.
+  private recover(): void {
+    const before = this.read(this.aside)
+    if (before === null || before === 'unread') return
+    this.takeAll(before)
+    if (!this.save()) return
+    try {
+      rmSync(this.aside, { force: true })
+    } catch (error) {
+      this.host.log('could not remove what was set aside', error)
+    }
+  }
+
+  // null: there is none.
+  private read(file: string): Partial<Kept> | null | 'unread' {
+    let text: string
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException
+      if (code === 'ENOENT') return null
+      this.host.log('could not read what is still to be signed out', code)
+      return 'unread'
+    }
+    try {
+      const value = JSON.parse(text) as Partial<Kept> | null
+      return value?.v === 1 ? value : {}
+    } catch {
+      this.host.log('could not read what is still to be signed out', 'it is damaged')
+      return {}
+    }
+  }
+
+  // Returns whether some of it is too old.
+  private takeAll({ ended }: Partial<Kept>): boolean {
+    const all = Array.isArray(ended) ? (ended as unknown[]).filter(isNote) : []
     const recent = all.filter((one) => this.now() - one.at < endTimes.forgotten)
-    for (const note of recent) this.take(note)
-    const { keep, of } = value.leaving ?? {}
-    if (typeof keep === 'boolean' && Array.isArray(of) && of.every(plain)) {
-      this.kept.leaving = { keep, of }
-      this.fresh = of
-    }
-    if (recent.length < all.length) this.save()
+    for (const note of recent) if (!this.has('locked' in note ? { locked: note.locked, of: note.of } : { value: note.value })) this.take(note)
+    return recent.length < all.length
   }
 
   private take(note: Ended | Locked): void {
@@ -326,6 +391,11 @@ export class Endings {
 
   private write(): void {
     const text = this.written()
+    if (this.unread) {
+      // Nothing of ours is in it.
+      if (text === null) return
+      this.setAside()
+    }
     if (text === null) rmSync(this.host.file, { force: true })
     else writeWhole(this.host.file, text)
   }
@@ -430,6 +500,7 @@ export async function resume(host: LeavingHost): Promise<void> {
     // one that the disk still has.
     const token = host.held()
     const signedIn = token ?? (session ? { value: session.value } : null)
+    endings.look(signedIn !== null)
     // Somebody has signed in since: all of it is theirs.
     if (endings.leaving && signedIn && !endings.leaves(signedIn)) endings.over()
     if (endings.leaving) {

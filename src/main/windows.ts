@@ -1,7 +1,7 @@
 // The app's windows: how they are made, where they may go and how they close.
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
-import { accountArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
+import { accountArgument, copiesArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
 import { closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
 import { classify, enginePath, fileName } from './navigation.ts'
@@ -39,6 +39,8 @@ export interface Place {
   session: Session
   // Also while what serves it is down.
   origin(): string | null
+  // Its spaces can be kept on this device.
+  keepsSpaces?: boolean
 }
 
 export interface WindowsHost {
@@ -300,7 +302,7 @@ export class Windows {
       webPreferences: {
         ...webPreferences('app.cjs'),
         session: place.session,
-        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : [])],
+        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : []), ...(place.keepsSpaces ? [copiesArgument] : [])],
       },
     })
     this.all.add(window)

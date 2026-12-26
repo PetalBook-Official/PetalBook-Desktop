@@ -1,8 +1,10 @@
 // Builds dist/. With --dev, the development app for the server named by
-// PETALBOOK_DEV_SERVER or build/dev-server.json; without it neither is read.
+// PETALBOOK_DEV_SERVER or build/dev-server.json; without it neither is read. With
+// PETALBOOK_DEV_ENGINE set, its engine is one that keeps spaces of the server.
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { bundle } from './bundle.ts'
+import { readPins } from './pins.ts'
 import { devServer } from './server.ts'
 import { type UpdateSource, updateSource } from './updateSource.ts'
 
@@ -18,4 +20,5 @@ try {
   console.error((error as Error).message)
   process.exit(1)
 }
-await bundle({ server, updates, out: fileURLToPath(new URL('../dist', import.meta.url)) })
+const keepsSpaces = readPins().core.accountEngine || Boolean(process.env['PETALBOOK_DEV_ENGINE'])
+await bundle({ server, keepsSpaces, updates, out: fileURLToPath(new URL('../dist', import.meta.url)) })

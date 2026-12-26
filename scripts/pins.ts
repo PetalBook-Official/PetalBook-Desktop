@@ -8,6 +8,9 @@ export interface CorePin {
   // Whether this release's web app draws the window's title row (apps.md §7.5).
   // With false every window keeps the system's frame.
   titleBar: boolean
+  // Whether its engine keeps spaces of a server on this device ("petalbook-engine
+  // account"). With false the app's windows of a server have no such calls.
+  accountEngine: boolean
   sha256: Record<string, string>
 }
 

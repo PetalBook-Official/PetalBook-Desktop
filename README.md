@@ -82,7 +82,7 @@ sandbox off.
 
 ## 数据在哪里 / Where your data is
 
-`~/Library/Application Support/PetalBook`（macOS）、`%APPDATA%\PetalBook`（Windows）、
+`~/Library/Application Support/PetalBook`（macOS）、`%LOCALAPPDATA%\PetalBook`（Windows）、
 `~/.local/share/petalbook`（Linux，跟随 `XDG_DATA_HOME`）。页面是 `spaces/` 下的
 Git 仓库。菜单“帮助 > 打开数据文件夹”可以直接打开。
 Pages are Git repositories under `spaces/`. Help > Show Data Folder opens it.

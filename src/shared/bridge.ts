@@ -9,13 +9,19 @@ export const unsentChannel = 'petalbook:unsent'
 const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
 // Of the server's windows. The last is only listed: the one before takes `keep`.
 const ofAccount = ['account.signIn', 'signin.finish', 'account.renew', 'account.signOut', 'account.signOut.keep'] as const
-export type CallName = (typeof everywhere)[number] | (typeof ofAccount)[number] | 'titlebar.set' | 'menu.popup'
+// Of those too, in a build whose engine keeps spaces of the server on this device.
+// `account.signOut.export` is only listed: `account.signOut` takes `changes` then.
+const ofCopies = ['copies.list', 'copies.set', 'copies.export', 'account.signOut.export', 'account.signOut.cancel', 'engine.restart'] as const
+export type CallName = (typeof everywhere)[number] | (typeof ofAccount)[number] | (typeof ofCopies)[number] | 'titlebar.set' | 'menu.popup'
+
+// Whose pages a window shows; `copies`: a server's, with spaces kept here.
+export type Of = 'local' | 'account' | 'copies'
 
 // The calls of one window, the same for its preload and for the check of a
 // call. One with the system's frame has neither of the last two: that frame
 // holds the title bar and, but on macOS, the menu.
-export function callsOf(platform: NodeJS.Platform, integrated: boolean, account = false): CallName[] {
-  const calls = [...everywhere, ...(account ? ofAccount : [])]
+export function callsOf(platform: NodeJS.Platform, integrated: boolean, of: Of = 'local'): CallName[] {
+  const calls = [...everywhere, ...(of === 'local' ? [] : ofAccount), ...(of === 'copies' ? ofCopies : [])]
   if (!integrated) return calls
   return [...calls, 'titlebar.set', ...(platform === 'darwin' ? [] : ['menu.popup' as const])]
 }
@@ -24,11 +30,14 @@ export const integratedArgument = '--petalbook-integrated-title-bar'
 
 // Tells the preload that its window shows a server's pages.
 export const accountArgument = '--petalbook-place-account'
+export const copiesArgument = '--petalbook-keeps-spaces'
 
 // nav.open comes when the web listens to it.
-export const eventsOf = (account: boolean): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'update.changed', ...(account ? ['account.changed'] : [])]
+export const eventsOf = (of: Of): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'update.changed', ...(of === 'local' ? [] : ['account.changed']), ...(of === 'copies' ? ['copies.changed'] : [])]
 export const eventChannel = 'petalbook:event'
 
-export type ErrorCode = 'unsupported' | 'denied' | 'failed'
+// The last two: something of the kept spaces is not on the server; the person closed
+// the window that asks for a folder.
+export type ErrorCode = 'unsupported' | 'denied' | 'failed' | 'unsent' | 'canceled'
 // Electron's invoke drops the fields of an error, so it crosses as a value.
 export type Answer = { ok: true; value: unknown } | { ok: false; code: ErrorCode; message: string }

@@ -7,6 +7,7 @@ import { readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { secretHeader, sessionIn } from './appSignIn.ts'
+import type { PageAnswer, PageRequest } from './engineCalls.ts'
 import { answerHeaders, fileFor, fileHeaders, httpOnly, makesSession, mayCall, route, untilTheEnd, withoutCookies } from './carrierRules.ts'
 import { type Asked, Requests } from './requests.ts'
 
@@ -54,8 +55,17 @@ export interface Signs {
   gives(value: string, secret: string | null): boolean
 }
 
-// reached: the server has answered.
-export function carry(ses: Session, { origin, webRoot, signs, reached }: { origin: string; webRoot: string; signs: Signs; reached(): void }): Carrier {
+export interface Carried {
+  origin: string
+  webRoot: string
+  signs: Signs
+  // The spaces kept on this device: a word when nothing answers for them now.
+  device?: ((request: PageRequest) => Promise<PageAnswer | 'closed' | 'stopped'>) | undefined
+  // Whether the server has answered.
+  reached(isThere: boolean): void
+}
+
+export function carry(ses: Session, { origin, webRoot, signs, device, reached }: Carried): Carrier {
   const scheme = new URL(origin).protocol.slice(0, -1)
   // Read once: no path of a request can name a file outside this list.
   const files = filesBelow(webRoot)
@@ -200,6 +210,35 @@ export function carry(ses: Session, { origin, webRoot, signs, reached }: { origi
     return answer(response.status, response.statusText, response.headers, request.method === 'HEAD' ? null : response.body)
   }
 
+  const underWay = (sent: Promise<unknown>) => {
+    writes.add(sent)
+    void sent.finally(() => writes.delete(sent)).catch(() => {})
+  }
+
+  // What the engine of the account answers. Only to the page's own requests: no
+  // address of it is ever a page or a frame. Without PetalBook-API there was no
+  // answer, and a write may or may not have been made.
+  async function kept(request: Request, asked: Asked | undefined): Promise<Response> {
+    if (!asked || asked.type === 'mainFrame' || asked.type === 'subFrame') return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
+    if (!mayCall((request as Request & { initiatorOrigin?: string }).initiatorOrigin, origin)) return new Response(null, { status: 403 })
+    const none = (error: string) => Response.json({ error }, { status: 503, headers: { 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
+    if (!device) return none('closed')
+    const { pathname, search } = new URL(request.url)
+    const ask = async () => {
+      const body = request.body ? Buffer.from(await request.arrayBuffer()) : null
+      asked.signal.throwIfAborted()
+      return device({ method: request.method, path: `${pathname}${search}`, headers: request.headers, body, signal: asked.signal })
+    }
+    const sent = ask()
+    if (!reading.has(request.method)) underWay(sent)
+    try {
+      const given = await sent
+      return typeof given === 'string' ? none(given) : answer(given.status, '', given.headers, request.method === 'HEAD' ? null : given.body)
+    } catch {
+      return none('closed')
+    }
+  }
+
   async function server(request: Request, asked: Asked | undefined): Promise<Response> {
     // A request nothing is known of is taken for a page.
     const page = !asked || asked.type === 'mainFrame' || asked.type === 'subFrame'
@@ -208,15 +247,13 @@ export function carry(ses: Session, { origin, webRoot, signs, reached }: { origi
     // As the server says it.
     if (makesSession(request.method, request.url) && signs.refuses()) return Response.json({ error: 'signin_expired' }, { status: 409, headers: { 'petalbook-api': '1', 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
     const sent = forward(request, asked)
-    if (!reading.has(request.method)) {
-      writes.add(sent)
-      void sent.finally(() => writes.delete(sent)).catch(() => {})
-    }
+    if (!reading.has(request.method)) underWay(sent)
     try {
       const answered = await sent
-      reached()
+      reached(true)
       return answered
     } catch {
+      if (!asked?.signal.aborted) reached(false)
       // A page that cannot be had leaves the one that is there.
       return page ? new Response(null, { status: 204 }) : Response.error()
     }
@@ -258,7 +295,7 @@ export function carry(ses: Session, { origin, webRoot, signs, reached }: { origi
         // A page that cannot be had leaves the one that is there.
         return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
       case 'device':
-        return Response.json({ error: 'not_available' }, { status: 503, headers: { 'content-disposition': 'attachment' } })
+        return kept(request, asked)
       case 'file':
         return file(request)
       case 'foreign':

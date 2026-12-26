@@ -1,8 +1,9 @@
 // Fetches the pinned engine and git for one target into vendor-bin/<os>-<arch>.
 //   node scripts/fetch.ts [--os mac|win|linux] [--arch x64|arm64]
+// PETALBOOK_DEV_ENGINE names an engine that is taken instead of the pinned one;
 // or, with --web, the pinned interface into vendor-bin/web; PETALBOOK_DEV_WEB
 // names a folder with another one, which is copied there instead.
-import { rmSync } from 'node:fs'
+import { copyFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -42,5 +43,7 @@ const gitData = gitPin && (await download(gitPin.url, gitPin.sha256, cache))
 
 rmSync(out, { recursive: true, force: true })
 unpack(engineData, engine.sha256, join(out, 'engine'), keepEngine)
+const own = process.env['PETALBOOK_DEV_ENGINE']
+if (own) copyFileSync(own, join(out, 'engine', target.os === 'win' ? 'petalbook-engine.exe' : 'petalbook-engine'))
 if (gitPin && gitData) unpack(gitData, gitPin.sha256, join(out, 'git'), (n) => keepGit(n, target))
-console.log(`${out}: ${engine.name}${gitPin ? `, ${gitPin.name}` : ''}`)
+console.log(`${out}: ${own || engine.name}${gitPin ? `, ${gitPin.name}` : ''}`)

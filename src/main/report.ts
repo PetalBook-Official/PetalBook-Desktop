@@ -69,6 +69,8 @@ export function buildReport(info: {
   state: string
   reason: string
   lines: string[]
+  // Of the engine of the account, where there is one.
+  account?: { state: string; lines: string[] } | undefined
   places: Places
 }): string {
   return [
@@ -79,6 +81,7 @@ export function buildReport(info: {
     `State: ${info.state}${info.reason ? ` (${redact(info.reason, info.places)})` : ''}`,
     '',
     ...info.lines.map((l) => redact(l, info.places)),
+    ...(info.account ? ['', `Account: ${info.account.state}`, ...info.account.lines.map((l) => redact(l, info.places))] : []),
     '',
   ].join('\n')
 }

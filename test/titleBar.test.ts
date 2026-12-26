@@ -30,8 +30,8 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
   const events = ['app.focus', 'downloads.changed', 'menu.command', 'update.changed']
-  assert.deepEqual(eventsOf(false), events)
-  assert.deepEqual(eventsOf(true), [...events, 'account.changed'])
+  assert.deepEqual(eventsOf('local'), events)
+  assert.deepEqual(eventsOf('account'), [...events, 'account.changed'])
 })
 
 test('the frame of a window', () => {

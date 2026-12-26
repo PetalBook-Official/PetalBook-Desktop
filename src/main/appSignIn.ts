@@ -56,6 +56,13 @@ export interface SignInHost {
   now?(): number
 }
 
+// ended: the server's words, as they came.
+export interface EngineToken {
+  token?: string
+  notNow?: true
+  ended?: { code: string; message: string; copies: string; remove: string[] }
+}
+
 // The header with the secret of a sign-in.
 export const secretHeader = 'petalbook-signin'
 
@@ -340,6 +347,28 @@ export class AppSignIn {
     await this.renew()
   }
 
+  // What the engine of an account is told when it asks for a token of its person
+  // (Core's docs/api.md, "The engine of an account"). refused: the one it had. No
+  // member at all: none now.
+  async forEngine(person: string, refused?: string): Promise<EngineToken> {
+    const { credential, log } = this.host
+    if (credential.held.user !== person) return {}
+    try {
+      const token = await this.token(refused)
+      if (credential.held.user !== person) return {}
+      return token !== null ? { token } : this.shut ? { notNow: true } : {}
+    } catch (error) {
+      if (!(error instanceof Over)) {
+        log('could not get a token for the engine', error)
+        return {}
+      }
+      const { held } = credential
+      // An earlier run may have heard it, and nobody told the engine.
+      const end = error.end ?? (held.refresh === null ? held.ended : null)
+      return end && held.user === person ? { ended: { code: end.reason, message: '', copies: end.copies ?? '', remove: end.remove ?? [] } } : {}
+    }
+  }
+
   // An access token for the engine; refused: one the server did not take. null: not
   // now. Rejects with Over when the sign-in is over.
   token(refused?: string): Promise<string | null> {
@@ -356,22 +385,29 @@ export class AppSignIn {
 
   // ---- Signing out
 
-  // Runs work, which signs the person out of this device, with nothing beside it
-  // that could bring the sign-in back. While the page is in a sign-in that is not
-  // finished that alone is ended.
-  leave(work: () => Promise<void>): Promise<void> {
+  // Runs first, what has to go before the sign-in does and may refuse, and then
+  // work, which signs the person out of this device, with nothing beside it
+  // that could bring the sign-in back. first may ask for a token. While the page is
+  // in a sign-in that is not finished that alone is ended.
+  async leave(work: () => Promise<void>, first?: () => Promise<void>): Promise<void> {
     this.stop.abort()
-    return this.inTurn(async () => {
+    const unfinished = await this.inTurn(async () => {
       this.stop = new AbortController()
-      if (!(await this.leaveUnfinished())) {
+      return this.leaveUnfinished()
+    })
+    if (!unfinished) {
+      await first?.()
+      this.stop.abort()
+      await this.inTurn(async () => {
+        this.stop = new AbortController()
         await work()
         this.attempt = this.access = this.unknown = this.renewAt = this.entered = null
         this.shut = this.anew = false
         this.say(null)
-      }
-      // What the server may have given without our hearing of it.
-      if (this.lost) void this.check()
-    })
+      })
+    }
+    // What the server may have given without our hearing of it.
+    if (this.lost) void this.check()
   }
 
   private async leaveUnfinished(): Promise<boolean> {

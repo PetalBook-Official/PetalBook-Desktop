@@ -2,13 +2,18 @@
 // and signing out.
 import { powerMonitor, safeStorage, session } from 'electron'
 import { hostname } from 'node:os'
+import { AccountEngine, type Changes, type Choose, type Copy } from './accountEngine.ts'
 import { AppSignIn, type Begun, type Finished, type Jar, type Renewed } from './appSignIn.ts'
 import { carry } from './carrier.ts'
 import { Credential } from './credential.ts'
 import type { Downloads } from './downloads.ts'
+import type { EngineProcess } from './engine.ts'
+import { proxyOf } from './proxy.ts'
 import { configurePlace } from './session.ts'
 import { serverAt } from './server.ts'
 import { answers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
+import { bridgeVersion } from '../shared/bridge.ts'
+import { metered } from './updates/here.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -24,9 +29,27 @@ export interface Account {
   signIn(again: boolean): Promise<Begun>
   finishSignIn(): Promise<Finished>
   renewSession(): Promise<Renewed>
-  // keep: what the pages stored stays, but for the sign-in. Rejects when the
-  // person is still signed in.
-  signOut(keep: boolean): Promise<void>
+  // keep: what the pages stored stays, but for the sign-in. changes: what
+  // becomes of what the kept spaces have and the server does not. Rejects when the
+  // person is still signed in, with a Refusal when the kept spaces are why.
+  signOut(keep: boolean, changes: Changes | undefined, choose: Choose): Promise<void>
+  // The spaces kept on this device, in a build whose engine has them.
+  copies: Copies | null
+  // The app ends: what the kept spaces have is sent for a few seconds.
+  stop(timeout?: number): Promise<void>
+}
+
+export interface Copies {
+  list(): Promise<Copy[]>
+  set(space: string, keep: boolean, sure: boolean): Promise<void>
+  export(space: string, choose: Choose): Promise<void>
+  cancelSignOut(): Promise<void>
+  restart(): Promise<void>
+  // A window of the account is looked at.
+  inFront(): void
+  // For the report.
+  readonly state: string
+  tail(): string[]
 }
 
 export interface AccountHost {
@@ -37,8 +60,12 @@ export interface AccountHost {
   // ended.
   credential: string
   endings: string
+  // Its engine; null: this build has none.
+  spawn: (() => EngineProcess) | null
+  version: string
   // To the server's windows.
   changed(user: string | null): void
+  copiesChanged(news: { space?: string; state?: string }): void
   // The stored sign-in cannot be opened now: whether the person signs in anew.
   // null: they cannot be asked yet.
   asks(): Promise<boolean> | null
@@ -59,7 +86,7 @@ const keys: Keys = {
 // How often it is looked whether the page's session has to be made anew.
 const often = 5 * 60_000
 
-export function accountPlace({ server, webRoot, downloads, credential: signInFile, endings: file, changed, asks, forget }: AccountHost): Account {
+export function accountPlace({ server, webRoot, downloads, credential: signInFile, endings: file, spawn, version, changed, copiesChanged, asks, forget }: AccountHost): Account {
   const ses = session.fromPartition('persist:account')
   const source = { place: 'account' as const, origin: () => server, running: () => true }
   configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
@@ -92,13 +119,32 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     },
     remove: () => ses.cookies.remove(server, name),
   }
+  const deviceName = hostname().replace(/\.local$/, '').slice(0, 80)
+  let wasReached = true
+  const engine = spawn
+    ? new AccountEngine({
+        origin: server,
+        device: deviceName,
+        version,
+        bridge: bridgeVersion,
+        spawn,
+        credential,
+        token: (person, refused) => signIn.forEngine(person, refused),
+        network: async () => ({ proxy: proxyOf(await ses.resolveProxy(server)), metered: await metered().catch(() => false) }),
+        changed: copiesChanged,
+        log,
+      })
+    : null
   const signIn = new AppSignIn({
     server: serverAt(server, os),
     jar,
     credential,
     endings,
-    device: { name: hostname().replace(/\.local$/, '').slice(0, 80), os },
-    changed,
+    device: { name: deviceName, os },
+    changed(user) {
+      changed(user)
+      engine?.follow()
+    },
     async another() {
       forget()
       // The page clears them too, but only once it has read whose session it has.
@@ -113,7 +159,12 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     origin: server,
     webRoot,
     signs: { cookie: name, secret: () => signIn.secret(), refuses: () => signIn.refuses(), gives: (value, secret) => signIn.gives(value, secret) },
-    reached: () => endings.reached(),
+    device: engine ? (request) => engine.forPage(request) : undefined,
+    reached(isThere) {
+      if (isThere) endings.reached()
+      if (isThere && !wasReached) void engine?.look(true)
+      wasReached = isThere
+    },
   })
   const leaving: LeavingHost = { storage: ses, origin: server, endings, held: () => credential.held.refresh, drop: () => credential.drop(), seal: carrier.seal, forget, log }
 
@@ -139,26 +190,61 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
 
   let going: Promise<void> | undefined
   return {
-    place: { id: 'account', session: ses, origin: () => server },
+    place: { id: 'account', session: ses, origin: () => server, keepsSpaces: engine !== null },
     idle: carrier.idle,
     flush,
     async start() {
       await resume(leaving)
+      const unfinished = await engine?.unfinished()
+      if (unfinished) await signIn.leave(() => signOut(leaving, unfinished.keep)).catch((error: unknown) => log('could not end a sign-out', error))
+      engine?.left()
       await signIn.clearFormer()
       endings.start()
-      const check = () => void signIn.check().catch((error: unknown) => log('could not renew the sign-in', error))
-      check()
-      setInterval(check, often).unref()
-      powerMonitor.on('resume', check)
+      const check = async (isBack: boolean) => {
+        const wasShut = signIn.isShut
+        await signIn.check().catch((error: unknown) => log('could not renew the sign-in', error))
+        if (wasShut && !signIn.isShut) engine?.unlocked()
+        // The file of the sign-in may only now be there to be read.
+        engine?.follow()
+        await engine?.look(isBack)
+      }
+      void check(false)
+      setInterval(() => void check(false), often).unref()
+      powerMonitor.on('resume', () => void check(true))
     },
     signIn: (again) => signIn.begin(again),
-    finishSignIn: () => signIn.finish(),
+    async finishSignIn() {
+      const finished = await signIn.finish()
+      if ('result' in finished && finished.result === 'done') engine?.follow(true)
+      return finished
+    },
     async renewSession() {
       const result = await signIn.renew()
       // Nothing waits for the answer: the page goes on with what the device has.
       if (signIn.isShut) ask()
       return result
     },
-    signOut: (keep) => (going ??= signIn.leave(() => signOut(leaving, keep)).finally(() => (going = undefined))),
+    // The engine first, which still needs the sign-in to tell the server, and which
+    // may refuse.
+    signOut: (keep, changes, choose) =>
+      (going ??= signIn
+        .leave(() => signOut(leaving, keep), engine ? () => engine.leave(keep, changes, choose) : undefined)
+        .finally(() => {
+          going = undefined
+          engine?.left()
+        })),
+    copies: engine && {
+      list: () => engine.list(),
+      set: (space, keep, sure) => engine.set(space, keep, sure),
+      export: (space, choose) => engine.export(space, choose),
+      cancelSignOut: () => engine.cancel(),
+      restart: () => engine.restart(),
+      inFront: () => engine.inFront(),
+      get state() {
+        return engine.state
+      },
+      tail: () => engine.tail(),
+    },
+    stop: (timeout) => engine?.stop(timeout) ?? Promise.resolve(),
   }
 }

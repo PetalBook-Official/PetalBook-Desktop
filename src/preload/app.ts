@@ -1,9 +1,10 @@
 // window.petalbookShell (apps.md §7.1), and nothing else of Electron.
 import { contextBridge, ipcRenderer } from 'electron'
-import { accountArgument, type Answer, bridgeVersion, callsOf, channel, eventChannel, eventsOf, integratedArgument, unsentChannel } from '../shared/bridge.ts'
+import { accountArgument, type Answer, bridgeVersion, callsOf, channel, copiesArgument, eventChannel, eventsOf, integratedArgument, unsentChannel } from '../shared/bridge.ts'
 
 const ofAccount = process.argv.includes(accountArgument)
-const events = eventsOf(ofAccount)
+const of = !ofAccount ? 'local' : process.argv.includes(copiesArgument) ? 'copies' : 'account'
+const events = eventsOf(of)
 
 async function call(name: string, payload?: unknown): Promise<unknown> {
   let answer: Answer
@@ -32,7 +33,7 @@ contextBridge.exposeInMainWorld('petalbookShell', {
   platform: 'desktop',
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
   place: ofAccount ? 'account' : 'local',
-  calls: callsOf(process.platform, process.argv.includes(integratedArgument), ofAccount),
+  calls: callsOf(process.platform, process.argv.includes(integratedArgument), of),
   events: [...events],
   call,
   on,

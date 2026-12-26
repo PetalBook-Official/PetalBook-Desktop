@@ -92,6 +92,10 @@ test('the data root of each system, and the override for trials', () => {
   assert.equal(dataRoot({ ...base, platform: 'linux', env: { XDG_DATA_HOME: 'rel' } }), join('/home/a', '.local', 'share', 'petalbook'))
   assert.equal(dataRoot({ ...base, platform: 'linux', override: '/tmp/t' }), '/tmp/t')
   assert.throws(() => dataRoot({ ...base, platform: 'linux', override: 'rel' }), /absolute/)
+  // Not in the roaming folder, which a company's Windows copies to a server.
+  const windows = { ...base, platform: 'win32' as const, appData: '/u/AppData/Roaming', home: '/u' }
+  assert.equal(dataRoot({ ...windows, env: { LOCALAPPDATA: '/l' } }), join('/l', 'PetalBook'))
+  assert.equal(dataRoot(windows), join('/u', 'AppData', 'Local', 'PetalBook'))
 })
 
 test('a new window stands lower and to the right, of the same size, inside its screen', () => {

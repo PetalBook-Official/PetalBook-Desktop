@@ -16,6 +16,10 @@ export function engineArgs(root: string, port: number, git: string): string[] {
   return ['serve', '--data', root, '--listen', `127.0.0.1:${port}`, '--git', git, '--app-launch']
 }
 
+// The engine of an account (accountEngine.ts). It finds a free port itself, and
+// waits for one of an earlier run that is still at its end.
+export const accountArgs = (folder: string): string[] => ['account', '--dir', folder, '--listen', '127.0.0.1:0', '--app-launch', '--lock-wait', '15s']
+
 // The engine drops GIT_EXEC_PATH, so a git that was moved finds its helpers
 // (git-remote-https) only through PATH.
 export function shippedGit(platform: 'darwin' | 'win32', arch: string, dir: string, path: PlatformPath): GitProgram {

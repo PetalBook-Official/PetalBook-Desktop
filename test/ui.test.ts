@@ -274,7 +274,7 @@ test('the installer: words for both languages, and its copy goes with the app', 
     'Delete "$EXEDIR\\start"',
     'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
     'RMDir "$LOCALAPPDATA\\petalbook-desktop-updater"',
-    'RMDir /r "$APPDATA\\${PRODUCT_FILENAME}\\updates"',
+    'RMDir /r "$LOCALAPPDATA\\${PRODUCT_FILENAME}\\updates"',
   ])
   const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
   assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])

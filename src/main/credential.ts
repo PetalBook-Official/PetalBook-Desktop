@@ -34,16 +34,30 @@ export interface Held {
   // Sign-ins that another one has taken the place of, until they are noted to be
   // ended (Endings).
   replaced: Ending[]
+  // Whose kept spaces there may be on this device, by their ids: from before
+  // the engine first opens until they are known to be gone (accountEngine.ts).
+  copies: string[]
+  // Of whom also what no server has was given up and is still to be deleted.
+  givenUp: string[]
+  // A sign-out that was asked for, from before the engine is told until nobody is
+  // signed in any more, or it came to nothing.
+  leaving: { keep: boolean; discard: boolean } | null
 }
 
-const nothing: Held = { device: null, user: null, refresh: null, ended: null, former: null, replaced: [] }
+const nothing: Held = { device: null, user: null, refresh: null, ended: null, former: null, replaced: [], copies: [], givenUp: [], leaving: null }
 
 const text = (v: unknown): string | null => (typeof v === 'string' ? v : null)
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((one) => typeof one === 'string')
+const ids = (v: unknown): string[] => (strings(v) ? v : [])
 const sealed = (v: unknown): Sealed | null => {
   const { locked, of } = (v ?? {}) as Partial<Sealed>
   return typeof locked === 'string' && typeof of === 'string' ? { locked, of } : null
 }
+const leavingOf = (v: unknown): Held['leaving'] => {
+  const { keep, discard } = (v ?? {}) as Partial<NonNullable<Held['leaving']>>
+  return typeof keep === 'boolean' && typeof discard === 'boolean' ? { keep, discard } : null
+}
+const both = (a: string[], b: string[]) => [...new Set([...a, ...b])]
 const endOf = (v: unknown): End | null => {
   const { reason, copies, remove } = (v ?? {}) as Partial<End>
   if (typeof reason !== 'string') return null
@@ -121,8 +135,8 @@ export class Credential {
   // Nobody is signed in any more. Without room for the new file the old one
   // goes, rather than sign somebody in at the next start.
   drop(): void {
-    const { device, replaced } = this.held
-    const left = { ...nothing, device, replaced }
+    const { device, replaced, copies, givenUp } = this.held
+    const left = { ...nothing, device, replaced, copies, givenUp }
     try {
       this.change(left)
     } catch (error) {
@@ -154,12 +168,17 @@ export class Credential {
     if (held === 'unread') return
     this.now = held ?? nothing
     // Whose place another sign-in, or a sign-out, has taken meanwhile: it is over,
-    // and the server is to hear of it.
+    // and the server is to hear of it. What it says of kept spaces still holds.
     const before = this.read(this.aside)
     if (before === null || before === 'unread') return
     const same = before.device !== null && before.device === this.now.device && this.now.refresh !== null
     try {
-      this.change({ replaced: [...this.now.replaced, ...(before.refresh && !same ? [before.refresh] : []), ...before.replaced] })
+      this.change({
+        replaced: [...this.now.replaced, ...(before.refresh && !same ? [before.refresh] : []), ...before.replaced],
+        copies: both(this.now.copies, before.copies),
+        // Not of somebody who is here again: they have written since.
+        givenUp: both(this.now.givenUp, before.givenUp.filter((one) => one !== this.now.user)),
+      })
       rmSync(this.aside, { force: true })
     } catch (error) {
       this.host.log('could not write the sign-in of this device', error)
@@ -189,6 +208,6 @@ export class Credential {
       const cookie = text((one as { cookie?: unknown } | null)?.cookie)
       return secret ? [{ ...secret, ...(cookie === null ? {} : { cookie }) }] : []
     })
-    return { device: text(value['device']), user: text(value['user']), refresh: sealed(value['refresh']), ended: endOf(value['ended']), former: text(value['former']), replaced }
+    return { device: text(value['device']), user: text(value['user']), refresh: sealed(value['refresh']), ended: endOf(value['ended']), former: text(value['former']), replaced, copies: ids(value['copies']), givenUp: ids(value['givenUp']), leaving: leavingOf(value['leaving']) }
   }
 }

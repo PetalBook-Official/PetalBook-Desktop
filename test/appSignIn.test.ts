@@ -272,7 +272,7 @@ test('the server ended the device: said once, with its reason for the engine, an
   assert.equal(await signIn.renew(), 'ended')
   assert.equal(await signIn.renew(), 'ended')
   assert.deepEqual(events, [null])
-  assert.deepEqual(run().credential.held, { device: credential.held.device, user: 'u1', refresh: null, ended: { reason: 'device_wipe', copies: 'remove', remove: ['s1'] }, former: null, replaced: [] })
+  assert.deepEqual(run().credential.held, { device: credential.held.device, user: 'u1', refresh: null, ended: { reason: 'device_wipe', copies: 'remove', remove: ['s1'] }, former: null, replaced: [], copies: [], givenUp: [], leaving: null })
 })
 
 test('the answer to the end of a sign-in is lost: asked for again, and never two devices', async (t) => {
@@ -634,6 +634,6 @@ test('a file that is none is as nothing', async (t) => {
   const { file, run } = device(t)
   for (const text of ['', '{', 'null', '[]', '{"v":2,"user":"u1"}', '{"v":1,"user":4,"refresh":{"locked":1},"replaced":[null,{}]}']) {
     writeFileSync(file, text)
-    assert.deepEqual(run().credential.held, { device: null, user: null, refresh: null, ended: null, former: null, replaced: [] }, text)
+    assert.deepEqual(run().credential.held, { device: null, user: null, refresh: null, ended: null, former: null, replaced: [], copies: [], givenUp: [], leaving: null }, text)
   }
 })

@@ -2,8 +2,8 @@
 // by the engine as a child process (Core's docs/design/apps.md §6).
 // First, before anything of a new version can fail.
 import { goingBack } from './updates/atStart.ts'
-import { spawn } from 'node:child_process'
-import { accessSync, constants, statSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { accessSync, constants, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
@@ -17,7 +17,8 @@ import { type BridgeHost, handleCall } from './bridge.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
 import { Supervisor, times, TooLate } from './engine.ts'
-import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
+import { accountArgs, engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
+import { exportFolder } from './exportFolder.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, updateItems } from './menu.ts'
@@ -221,6 +222,13 @@ async function run(): Promise<void> {
   const lastOrigin = () => (engine.address ? `http://${engine.address}` : null)
   const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), downloads)
   const local: Place = { id: 'local', session: ses, origin: lastOrigin }
+  // The spaces of the server that are kept here. A copy of them in a backup could
+  // bring back what somebody was signed out of; and it is all on the server.
+  const accountFolder = join(root, 'account')
+  if (__KEEPS_SPACES__) {
+    mkdirSync(accountFolder, { recursive: true, mode: 0o700 })
+    if (process.platform === 'darwin') execFile('/usr/bin/tmutil', ['addexclusion', accountFolder], (error) => void (error && console.error('could not leave the kept spaces out of the backup')))
+  }
   // A development build alone has a server.
   const account = __DEV_SERVER__
     ? accountPlace({
@@ -230,6 +238,11 @@ async function run(): Promise<void> {
         credential: join(root, 'account.json'),
         // With the profile, which has the cookies.
         endings: join(root, 'chromium', 'signed-out.json'),
+        spawn: __KEEPS_SPACES__ ? () => spawn(paths.engine, accountArgs(accountFolder), { stdio: 'pipe', windowsHide: true, cwd: root, env }) : null,
+        version: app.getVersion(),
+        copiesChanged: (news) => {
+          for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'copies.changed', news)
+        },
         changed: (user) => {
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
         },
@@ -376,7 +389,8 @@ async function run(): Promise<void> {
     if (running) await writes.idle(2_000)
     await account?.idle(2_000)
     await account?.flush().catch(() => {})
-    await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
+    const wait = hurry.signal.aborted ? 5_000 : times.stop
+    await Promise.all([engine.stop(wait), account?.stop(wait)])
     ses.flushStorageData()
     finished = true
     // The app may be started once more while the new version is still checked.
@@ -402,6 +416,9 @@ async function run(): Promise<void> {
     if (engine.state === 'crashed') showStopped()
   }
 
+  app.on('browser-window-focus', (_event, window) => {
+    if (windows.placeOf(window.webContents)?.id === 'account') account?.copies?.inFront()
+  })
   app.on('before-quit', (event) => {
     if (finished) return
     event.preventDefault()
@@ -430,6 +447,7 @@ async function run(): Promise<void> {
         state: engine.state,
         reason: lastReason,
         lines: engine.tail(),
+        account: account?.copies ? { state: account.copies.state, lines: account.copies.tail() } : undefined,
         places: { root, home: app.getPath('home') },
       }),
     )
@@ -505,7 +523,7 @@ async function run(): Promise<void> {
   async function giveWay(): Promise<void> {
     quitting = true
     await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 })
-    await engine.stop()
+    await Promise.all([engine.stop(), account?.stop()])
     flushPages()
     finished = true
     // Not brought back: the next start decides again.
@@ -636,7 +654,8 @@ async function run(): Promise<void> {
     mayRestartToUpdate: () => false,
     restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
-  const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
+  const chooseFor = (window: BrowserWindow) => (isFull: boolean) => exportFolder(window, s, root, isFull)
+  const ofPlace = (window: BrowserWindow, place = windows.placeOf(window.webContents)): Partial<BridgeHost> =>
     account && place?.id === 'account'
       ? {
           origin: () => place.origin(),
@@ -645,14 +664,15 @@ async function run(): Promise<void> {
           signIn: (again) => account.signIn(again),
           finishSignIn: () => account.finishSignIn(),
           renewSession: () => account.renewSession(),
-          signOut: (keep) => account.signOut(keep),
+          signOut: (keep, changes) => account.signOut(keep, changes, chooseFor(window)),
+          ...(account.copies ? { copies: { ...account.copies, export: (space) => account.copies!.export(space, chooseFor(window)) } } : {}),
         }
       : {}
   // The windows whose menu is open.
   const menuOpen = new WeakSet<BrowserWindow>()
   // What a call can do to the window it came from.
   const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
-    ...ofPlace(windows.placeOf(window.webContents)),
+    ...ofPlace(window),
     openWindow: (url) => {
       const place = windows.placeOf(window.webContents)
       if (place) windows.openFrom(url, place, window)
@@ -682,7 +702,10 @@ async function run(): Promise<void> {
     showDownloads: (icon) => downloads.toggle(window, icon),
     mayRestartToUpdate: () => window.isFocused() && updateState().step === 'ready',
   })
-  const callsIn = (window: BrowserWindow | null) => callsOf(process.platform, noFrame, window !== null && windows.placeOf(window.webContents)?.id === 'account')
+  const callsIn = (window: BrowserWindow | null) => {
+    const place = window && windows.placeOf(window.webContents)
+    return callsOf(process.platform, noFrame, place?.id !== 'account' ? 'local' : place.keepsSpaces ? 'copies' : 'account')
+  }
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     return handleCall(

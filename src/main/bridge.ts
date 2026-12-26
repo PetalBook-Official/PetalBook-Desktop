@@ -1,6 +1,7 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
+import { type Changes, type Copy, Refusal } from './accountEngine.ts'
 import type { Begun, Finished, Renewed } from './appSignIn.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
@@ -51,7 +52,18 @@ export interface BridgeHost {
   finishSignIn?(): Promise<Finished>
   renewSession?(): Promise<Renewed>
   // Resolves when nobody is signed in there any more.
-  signOut?(keep: boolean): Promise<void>
+  signOut?(keep: boolean, changes?: Changes): Promise<void>
+  // Of a server's window whose spaces can be kept on this device. They reject with
+  // a Refusal.
+  copies?: {
+    list(): Promise<Copy[]>
+    set(space: string, keep: boolean, sure: boolean): Promise<void>
+    export(space: string): Promise<void>
+    // Ends the sending of a sign-out that is under way.
+    cancelSignOut(): Promise<void>
+    // Starts the engine that stays stopped; resolves when it is there.
+    restart(): Promise<void>
+  }
   updateState(): UpdateState
   // Resolves when the look is over.
   checkForUpdate(): Promise<void>
@@ -80,6 +92,14 @@ function exactly<K extends string>(payload: unknown, keys: K[]): Record<K, unkno
   const got = Object.keys(payload)
   if (got.length !== keys.length || got.some((k) => !keys.includes(k as K))) throw new Denied('The payload has the wrong fields.')
   return payload as Record<K, unknown>
+}
+
+// The id of a space.
+const maxSpace = 100
+
+function space(value: unknown): string {
+  if (typeof value !== 'string' || value === '' || value.length > maxSpace) throw new Denied('space must be the id of a space.')
+  return value
 }
 
 // fields returns the payload when it is an object of exactly these strings.
@@ -131,9 +151,35 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     return { result: await host.renewSession!() }
   },
   'account.signOut': async (host, payload) => {
-    const { keep } = exactly(payload, ['keep'])
+    const says = host.copies !== undefined && typeof payload === 'object' && payload !== null && 'changes' in payload
+    const { keep, changes } = says ? exactly(payload, ['keep', 'changes']) : { ...exactly(payload, ['keep']), changes: undefined }
     if (typeof keep !== 'boolean' || !host.signOut) throw new Denied('keep must be true or false.')
-    await host.signOut(keep)
+    if (changes !== undefined && changes !== 'send' && changes !== 'export' && changes !== 'discard') throw new Denied('changes must be send, export or discard.')
+    await host.signOut(keep, changes)
+  },
+  'account.signOut.cancel': async (host, payload) => {
+    nothing(payload)
+    await host.copies!.cancelSignOut()
+  },
+  'account.signOut.export': () => {
+    throw new Denied('This is not called.')
+  },
+  'copies.list': (host, payload) => {
+    nothing(payload)
+    return host.copies!.list()
+  },
+  'copies.set': async (host, payload) => {
+    const says = typeof payload === 'object' && payload !== null && 'sure' in payload
+    const got = says ? exactly(payload, ['space', 'keep', 'sure']) : { ...exactly(payload, ['space', 'keep']), sure: false }
+    if (typeof got.keep !== 'boolean' || typeof got.sure !== 'boolean') throw new Denied('keep and sure must be true or false.')
+    await host.copies!.set(space(got.space), got.keep, got.sure)
+  },
+  'copies.export': async (host, payload) => {
+    await host.copies!.export(space(exactly(payload, ['space']).space))
+  },
+  'engine.restart': async (host, payload) => {
+    nothing(payload)
+    await host.copies!.restart()
   },
   'account.signOut.keep': () => {
     throw new Denied('This is not called.')
@@ -213,6 +259,7 @@ export async function handleCall(host: BridgeHost, sender: Sender, name: unknown
     return { ok: true, value: await handlers[name as CallName](host, payload, origin) }
   } catch (error) {
     if (error instanceof Denied) return refuse('denied', error.message)
+    if (error instanceof Refusal) return refuse(error.code, 'The call failed.')
     // The system's message may hold paths; the page does not get it.
     return refuse('failed', 'The call failed.')
   }

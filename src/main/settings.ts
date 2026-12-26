@@ -49,6 +49,10 @@ export function dataRoot(where: {
     return where.override
   }
   const names = where.names ?? { folder: 'PetalBook', linux: 'petalbook' }
+  // Never the folder that a company's Windows copies to a server at each sign-out:
+  // the pages are too large for that, and those of an account may not leave.
+  const local = where.env['LOCALAPPDATA']
+  if (where.platform === 'win32') return join(local && isAbsolute(local) ? local : join(where.home, 'AppData', 'Local'), names.folder)
   if (where.platform !== 'linux') return join(where.appData, names.folder)
   const xdg = where.env['XDG_DATA_HOME']
   return join(xdg && isAbsolute(xdg) ? xdg : join(where.home, '.local', 'share'), names.linux)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
@@ -497,4 +497,41 @@ test('a token that this run never opened is told in this run all the same, and w
     await start()
     assert.deepEqual(state.told.map((e) => e.value), ['pbr_one'])
   }
+})
+
+test('a note that cannot be read now is not written over: the server hears of all of them later', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const d = device(t)
+  d.signIn('first')
+  await signOut((await d.start()).host, true)
+  chmodSync(d.file, 0)
+  let run = await d.start()
+  assert.equal(run.endings.any(), false)
+  // Nothing to be written, and then something.
+  run.endings.signedIn('second')
+  assert.equal(existsSync(d.file), true)
+  d.signIn('second')
+  await signOut(run.host, true)
+  chmodSync(`${d.file}.unread`, 0o600)
+  d.state.answer = 204
+  d.state.told.length = 0
+  run = await d.start()
+  assert.deepEqual(d.state.told.map((one) => one.value).sort(), ['first', 'second'])
+  assert.equal(run.endings.any(), false)
+  assert.equal(existsSync(`${d.file}.unread`), false)
+  assert.equal(existsSync(d.file), false)
+})
+
+test('a sign-out cut short whose note cannot be read at the start clears nothing that is written since', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const d = device(t)
+  d.signIn('first')
+  // Noted, and then the app is ended.
+  ;(await d.start()).endings.begin(origin, [{ cookie: name, value: 'first' }], false)
+  chmodSync(d.file, 0)
+  await d.start()
+  chmodSync(`${d.file}.unread`, 0o600)
+  d.log.length = 0
+  await d.start()
+  // The session is over all the same.
+  assert.equal(d.jar.has(name), false)
+  assert.equal(d.log.includes('storage cleared'), false)
 })

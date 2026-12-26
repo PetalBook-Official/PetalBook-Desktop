@@ -57,7 +57,7 @@ times are upper bounds. Most rows were seen with the first build of 0.1.0; what 
 said to be fixed was seen again with a build that holds the fix.
 
 Uninstalling on Windows removes the app, its shortcuts and its entry, and keeps the
-pages in `%APPDATA%\PetalBook`; the uninstaller says so.
+pages in `%LOCALAPPDATA%\PetalBook`; the uninstaller says so.
 
 ## The integrated title row
 
@@ -130,7 +130,7 @@ on and a busy host: its times are upper bounds. What is empty was not tried.
 | Run from the disk image, and an ad hoc signed build: only Get the New Version | | does not apply |
 | A list changed after signing, an older list, a package with other bytes: refused, the running version goes on | | ok; the package is deleted |
 | Start the app while it runs, its window minimized: the window comes to the front, with one engine | | ok |
-| Uninstall: `petalbook-desktop-updater` and `%APPDATA%\PetalBook\updates` are gone, the pages are kept | | ok |
+| Uninstall: `petalbook-desktop-updater` and `%LOCALAPPDATA%\PetalBook\updates` are gone, the pages are kept | | ok |
 | Note what SmartScreen, Smart App Control and Defender say to the unsigned installer when the app runs it | | nothing at all, and no UAC prompt: the file does not carry the mark of a download. Opened by hand with that mark: the SmartScreen words at the top of this page. Smart App Control was only evaluating; with it on this is not tried |
 
 ## Measured so far
