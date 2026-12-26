@@ -81,6 +81,7 @@ the engine in `vendor-bin/`; with an older web such a window cannot be moved.
 | Maximize, snap to a half, restore; on macOS also tile and Stage Manager: each time the bell is beside the controls | | | |
 | The menu button and Alt open the menu; its shortcuts work; macOS has its menu bar and no such button | | | |
 | Linux: the menu has the colors of the desktop's theme, also when the app is set to the other mode | | | |
+| Zoom with the = and - keys, and with +, - and 0 of the number block (Windows, Linux: Num Lock on) | | | |
 | Find in page: the bar is below the row, also after zooming and in a second window | | | |
 | Settings, a dialog and the drawer of a narrow window: their close buttons are not under the controls, and over a long page the window is dimmed up to its right edge | | | |
 | The narrowest window (600): no control of the page is under the window's; zoomed to 200%, it gets wider and still none is | | | |
@@ -160,5 +161,11 @@ Built as the README says, against a test server.
 - With a local engine that cannot start (rename `petalbook-engine`), File >
   Pages on This Computer opens a window that says so; the account window can be
   used meanwhile, and closing the new one does not quit the app.
+- With the network off, sign out: nobody is signed in at once, also after a new
+  start; with "keep", the text not sent is offered after signing in again, with
+  "delete" it is gone. With the network back, also only after the next start, the
+  sign-in is no longer under "Signed-in devices".
+- macOS, and Linux with a keyring: signing out shows no question of the system
+  for the keychain.
 - A file over the server's size limit: the page says that it is too large.
 - An attachment opened from a page is downloaded; a picture in a page is shown.

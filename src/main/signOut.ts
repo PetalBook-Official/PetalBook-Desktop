@@ -14,6 +14,9 @@ export interface Ended {
   at: number
 }
 
+// As it is on the disk where the system has a key store.
+type Locked = Omit<Ended, 'value'> & { locked: string }
+
 interface Kept {
   v: 1
   ended: Ended[]
@@ -25,16 +28,26 @@ export const endTimes = { first: 5_000, longest: 600_000, forgotten: 90 * 24 * 3
 
 export const sessionCookie = (origin: string): string => (origin.startsWith('https:') ? '__Host-petalbook_session' : 'petalbook_session')
 
-const isEnded = (v: unknown): v is Ended => {
+const plain = (s: unknown): s is string => typeof s === 'string' && /^[\w-]+$/.test(s)
+const isNote = (v: unknown): v is Ended | Locked => {
   if (typeof v !== 'object' || v === null) return false
-  const { origin, cookie, value, at } = v as Record<string, unknown>
-  return typeof origin === 'string' && URL.parse(origin)?.origin === origin && typeof at === 'number' && [cookie, value].every((s) => typeof s === 'string' && /^[\w-]+$/.test(s))
+  const { origin, cookie, value, locked, at } = v as Record<string, unknown>
+  return typeof origin === 'string' && URL.parse(origin)?.origin === origin && typeof at === 'number' && plain(cookie) && (typeof locked === 'string' || plain(value))
+}
+
+// The system's key store.
+export interface Keys {
+  // null: there is none.
+  lock(value: string): string | null
+  // Throws when it cannot be opened.
+  unlock(locked: string): string
 }
 
 export interface EndingsHost {
-  // Beside the cookies, and readable by the same person alone: until the
-  // sign-out the same value stood among them.
+  // Beside the cookies, and readable by the same person alone. Without a key
+  // store the value stands there as it stood among the cookies until then.
   file: string
+  keys: Keys
   // Tells the server, and returns its status; rejects without an answer.
   tell(one: Ended): Promise<number>
   clock?: Clock
@@ -44,6 +57,9 @@ export interface EndingsHost {
 
 export class Endings {
   private kept: Kept = { v: 1, ended: [] }
+  // Of an earlier run, which the key store does not open now; it may at a later
+  // start.
+  private readonly locked: Locked[] = []
   private readonly host: EndingsHost
   private readonly clock: Clock
   private readonly now: () => number
@@ -147,22 +163,53 @@ export class Endings {
       return
     }
     if (value?.v !== 1) return
-    const all = Array.isArray(value.ended) ? value.ended.filter(isEnded) : []
-    this.kept.ended = all.filter((one) => this.now() - one.at < endTimes.forgotten)
+    const all = Array.isArray(value.ended) ? (value.ended as unknown[]).filter(isNote) : []
+    const recent = all.filter((one) => this.now() - one.at < endTimes.forgotten)
+    for (const note of recent) this.take(note)
     if (typeof value.leaving?.keep === 'boolean') this.kept.leaving = { keep: value.leaving.keep }
-    if (this.kept.ended.length < all.length) this.save()
+    if (recent.length < all.length) this.save()
+  }
+
+  private take(note: Ended | Locked): void {
+    const { origin, cookie, at } = note
+    if (!('locked' in note)) return void this.kept.ended.push({ origin, cookie, value: note.value, at })
+    try {
+      const value = this.host.keys.unlock(note.locked)
+      if (plain(value)) this.kept.ended.push({ origin, cookie, value, at })
+    } catch {
+      this.locked.push(note)
+      this.host.log('could not open a note of a sign-out', 'the key store refused')
+    }
+  }
+
+  private lock(value: string): string | null {
+    try {
+      return this.host.keys.lock(value)
+    } catch {
+      this.host.log('could not lock a note of a sign-out', 'the key store refused')
+      return null
+    }
+  }
+
+  private written(): unknown {
+    const { v, ended, leaving } = this.kept
+    const notes = ended.map(({ value, ...rest }) => {
+      const locked = this.lock(value)
+      return locked === null ? { ...rest, value } : { ...rest, locked }
+    })
+    return { v, ended: [...this.locked, ...notes], leaving }
   }
 
   // Without it the server is still told in this run.
   private save(): void {
     const { file } = this.host
     try {
-      if (this.kept.ended.length === 0 && !this.kept.leaving) return rmSync(file, { force: true })
+      if (this.kept.ended.length + this.locked.length === 0 && !this.kept.leaving) return rmSync(file, { force: true })
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       rmSync(`${file}.tmp`, { force: true })
       const to = openSync(`${file}.tmp`, 'wx', 0o600)
       try {
-        writeSync(to, JSON.stringify(this.kept))
+        writeSync(to, JSON.stringify(this.written()))
         fsyncSync(to)
       } finally {
         closeSync(to)

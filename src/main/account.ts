@@ -1,9 +1,9 @@
 // The place on the server: its own storage, the carrier, and signing out.
-import { session } from 'electron'
+import { safeStorage, session } from 'electron'
 import { carry } from './carrier.ts'
 import type { Downloads } from './downloads.ts'
 import { configurePlace } from './session.ts'
-import { type Ended, Endings, type LeavingHost, resume, signOut } from './signOut.ts'
+import { type Ended, Endings, type Keys, type LeavingHost, resume, signOut } from './signOut.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -29,6 +29,15 @@ export interface AccountHost {
   forget(): void
 }
 
+// basic_text is a key that everybody knows, so no key store.
+const keys: Keys = {
+  lock(value) {
+    const real = safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+    return real ? safeStorage.encryptString(value).toString('base64') : null
+  },
+  unlock: (locked) => safeStorage.decryptString(Buffer.from(locked, 'base64')),
+}
+
 export function accountPlace({ server, webRoot, downloads, endings: file, forget }: AccountHost): Account {
   const ses = session.fromPartition('persist:account')
   const source = { place: 'account' as const, origin: () => server, running: () => true }
@@ -51,7 +60,7 @@ export function accountPlace({ server, webRoot, downloads, endings: file, forget
     })
     return response.status
   }
-  const endings = new Endings({ file, tell, log })
+  const endings = new Endings({ file, keys, tell, log })
   const carrier = carry(ses, { origin: server, webRoot, reached: () => endings.reached() })
   const leaving: LeavingHost = { storage: ses, origin: server, endings, seal: carrier.seal, forget, log }
 

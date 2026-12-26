@@ -17,7 +17,7 @@ function device(t: TestContext) {
   const log: string[] = []
   const said: string[] = []
   const jar = new Map<string, string>()
-  const state = { now: 1_000_000, answer: null as number | null, stuck: '', told: [] as Ended[], clear: 0 }
+  const state = { now: 1_000_000, answer: null as number | null, stuck: '', told: [] as Ended[], clear: 0, store: 'none' as 'none' | 'open' | 'shut' }
   const signIn = (value: string) => (jar.set(name, value), jar.set('flow', 'x'))
   const cookie = (n: string) => ({ name: n, value: jar.get(n)!, domain: 'server.example', path: '/', secure: true, sameSite: 'lax' as const })
   const storage: Storage = {
@@ -43,6 +43,10 @@ function device(t: TestContext) {
     const clock = new ManualClock()
     const endings = new Endings({
       file,
+      keys: {
+        lock: (value) => (state.store === 'none' ? null : Buffer.from(value).toString('hex')),
+        unlock: (locked) => (state.store === 'open' ? Buffer.from(locked, 'hex').toString() : assert.fail('shut')),
+      },
       clock,
       now: () => state.now,
       log: (what, error) => said.push(`${what}: ${String(error)}`),
@@ -184,6 +188,27 @@ test('storage that cannot be cleared at first is cleared at the second try', asy
   await signOut(run().host, false)
   assert.ok(log.includes('storage cleared'))
   assert.deepEqual(said, [])
+})
+
+test('with a key store the session is not readable in the file, and waits when the store is shut', async (t) => {
+  const { file, state, signIn, run } = device(t)
+  state.store = 'open'
+  signIn('session-one')
+  await signOut(run().host, false)
+  assert.equal(readFileSync(file, 'utf8').includes('session-one'), false)
+  state.answer = 204
+  state.store = 'shut'
+  const shut = run()
+  shut.endings.start()
+  signIn('session-two')
+  await signOut(shut.host, false)
+  await settled()
+  assert.deepEqual(state.told.map((e) => e.value), ['session-two'])
+  state.store = 'open'
+  run().endings.start()
+  await settled()
+  assert.deepEqual(state.told.map((e) => e.value), ['session-two', 'session-one'])
+  assert.equal(existsSync(file), false)
 })
 
 test('a note is forgotten after 90 days, and a file that is none is as nothing', async (t) => {

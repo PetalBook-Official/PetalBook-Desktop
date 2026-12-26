@@ -34,7 +34,8 @@ export function args(data: string): string[] {
   const headless = process.platform === 'linux'
   // Without a display Chromium's attempt to use the GPU fails, and on a busy
   // computer it then sometimes draws nothing at all: no attempt is made.
-  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu'] : []), `--data-root=${data}`]
+  // And nothing is written to the keyring of whoever runs the tests.
+  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu', '--password-store=basic'] : []), `--data-root=${data}`]
 }
 
 export function trial(): Trial {
