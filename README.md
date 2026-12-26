@@ -122,10 +122,10 @@ then run the checks above.
 ## 开发版（连接服务器） / The development app (with a server)
 
 “PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
-数据来自服务器），用户名和密码登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
+数据来自服务器），用密码或邮件验证码登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
 PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
 server (the interface from this computer, the data from the server), signed in
-by username and password; this computer's pages stay in the File menu. The
+with a password or a mailed code; this computer's pages stay in the File menu. The
 ordinary build has none of this.
 
 在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器：
@@ -138,13 +138,33 @@ PETALBOOK_DEV_SERVER=http://petalbook.example:8090 npm run start:dev
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
 结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
 该文件不提交）。地址会编进构建里，不要把这样的包发给别人。只有开发版允许 http；这样连接时
-通行密钥不可用，复制按钮也可能无效。目前只能用用户名和密码登录。
+通行密钥不可用，复制按钮也可能无效。目前可以用密码或邮件验证码登录，还不能用其他账号（例如
+Google）登录。
 For a package with its own name and icon, `npm run package:dev -- --mac --arm64`
 (`--x64` on Intel) writes to `out/dev/`. The address may also be written to
 `build/dev-server.json` (as `build/dev-server.example.json` shows; it is never
 committed). It is compiled into the build, so do not pass such a package on.
 Only a development build may use http; over it passkeys are missing and copy
-buttons may not work. Username and password are the only way to sign in yet.
+buttons may not work. A password and a mailed code are the ways to sign in yet;
+signing in with another account (Google, for example) is not there.
+
+登录后，服务器把这台电脑当作一台设备，应用自己更新会话。设备的凭据用系统的密钥库（macOS 钥匙串、
+Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account.json` 中。
+没有密钥库的 Linux 上，凭据只留在内存里，磁盘上只记下是谁：每次启动都要重新登录。页面始终拿不到
+凭据，`/api/app/` 和 `/oauth/` 也不对页面开放。
+After signing in, this computer is a device to the server, and the app renews
+the session by itself. The device's credential is in `account.json` in the data
+folder, locked by the system's key store (the Keychain on macOS, DPAPI on
+Windows, the Secret Service or KWallet on Linux). On a Linux without a key store
+it stays in memory and only who signed in is written: the person signs in again
+at each start. The page never gets the credential, and `/api/app/` and `/oauth/`
+are closed to it.
+
+`core.json` 固定的 Core v0.3.0 的界面还不会通过应用登录，用它无法登录服务器。在固定下一个 Core
+之前，请把 Core `main` 的 `web/dist` 放到 `vendor-bin/web`。
+The interface of the pinned Core v0.3.0 does not know the sign-in through the
+app and cannot sign in to a server. Until a newer Core is pinned, put `web/dist`
+of Core's `main` into `vendor-bin/web`.
 
 开发版的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
 服务器恢复后用“显示 > 重新载入”。服务器关闭时，页面会说明无法连接并提供重试。上传的进度不显示；

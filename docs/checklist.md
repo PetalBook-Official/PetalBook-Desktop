@@ -153,8 +153,12 @@ busy machine:
 
 Built as the README says, against a test server.
 
-- Sign in by username and password, edit a page, quit at once, start again:
-  still signed in, the text is there.
+- Sign in with a password, and once with a mailed code; edit a page, quit at once, start again:
+  still signed in, the text is there. On Linux without a key store: the sign-in
+  page, as the credential is not kept.
+- Leave the app off for more than a day and start it: signed in, with no page to
+  sign in on. The same with the network off: what the device has is shown.
+- Change the password on another device: this one asks to sign in and says why.
 - File > Pages on This Computer opens the local pages; File > Your Account comes
   back. Quitting with both open ends the app and the engine.
 - With the server unreachable, the app starts and quits normally.
@@ -165,7 +169,7 @@ Built as the README says, against a test server.
   start; with "keep", the text not sent is offered after signing in again, with
   "delete" it is gone. With the network back, also only after the next start, the
   sign-in is no longer under "Signed-in devices".
-- macOS, and Linux with a keyring: signing out shows no question of the system
+- macOS, and Linux with a keyring: signing in and out shows no question of the system
   for the keychain.
 - A file over the server's size limit: the page says that it is too large.
 - An attachment opened from a page is downloaded; a picture in a page is shown.
