@@ -27,6 +27,8 @@ class Disk {
   starts = 0
   // Holds the answer of a call back.
   holds: Record<string, Promise<unknown>> = {}
+  // Does what it is asked for, and its answer never comes.
+  silent: string[] = []
   names = () => this.calls.map(([name, { event, how, person }]) => [name, event ?? how, person].filter((v) => v !== undefined && v !== '').join(' '))
 }
 
@@ -79,6 +81,7 @@ class Fake extends EventEmitter implements EngineProcess {
     else if (name !== 'state') this.disk.calls.push([name, body])
     await this.disk.holds[name]
     const word = this.disk.refuses[name]?.shift() ?? this.act(name, body)
+    if (this.disk.silent.includes(name)) return
     if (typeof word === 'string') return void give(409, { code: word, message: '/home/somebody/x', server: '' })
     give(200, word)
   }
@@ -118,7 +121,7 @@ function device(t: TestContext) {
   const disk = new Disk()
   const news: { space?: string; state?: string }[] = []
   const said: string[] = []
-  const state = { now: 1_000_000, token: { token: 'T1' } as EngineToken, asked: [] as [string, string | undefined][], proxy: 'direct', metered: false }
+  const state = { now: 1_000_000, token: { token: 'T1' } as EngineToken, asked: [] as [string, string | undefined][], proxy: 'direct', metered: false, away: null as Promise<never> | null }
   const all: AccountEngine[] = []
   t.after(async () => {
     await Promise.all(all.map((one) => one.stop()))
@@ -137,7 +140,8 @@ function device(t: TestContext) {
       spawn: () => (processes.push(new Fake(disk)), processes.at(-1)!),
       credential,
       token: async (person, refused) => (state.asked.push([person, refused]), state.token),
-      network: async () => ({ proxy: state.proxy, metered: state.metered }),
+      proxy: async () => state.away ?? state.proxy,
+      metered: async () => state.away ?? state.metered,
       changed: (one) => news.push(one),
       log,
       clock,
@@ -369,20 +373,76 @@ test('nothing is unsent and there is no network: signed out all the same', async
 
 test('a sending that stands still is ended by the person, who stays signed in', async (t) => {
   const { disk, run } = device(t)
-  const { engine, signedIn, page } = run()
+  const { engine, clock, signedIn, page } = run()
   signedIn('u1')
   engine.follow()
   await page()
   let go = () => {}
   disk.holds['signOut'] = new Promise<void>((resolve) => (go = resolve))
-  disk.refuses['signOut'] = ['cancelled']
-  const leaving = engine.leave(false, 'send', nowhere)
+  disk.refuses['signOut'] = ['canceled']
+  const stop = new AbortController()
+  const leaving = engine.leave(false, 'send', nowhere, { stop: stop.signal })
   await until(() => disk.names().includes('signOut send'))
-  await engine.cancel()
-  assert.ok(disk.names().includes('cancel'))
+  stop.abort()
+  // Again, as the engine may not have begun with the sign-out when it hears of it.
+  const cancels = (n: number) => until(() => disk.names().filter((name) => name === 'cancel').length === n && clock.pending().length === 1)
+  await cancels(1)
+  clock.advance(accountTimes.cancel)
+  await cancels(2)
+  go()
+  await assert.rejects(leaving, refused('canceled'))
+  assert.deepEqual(clock.pending(), [])
+  assert.equal((await json(await page())).of, 'u1')
+})
+
+test('ended by the person before the engine is asked, or between two calls: nothing more is asked of it', async (t) => {
+  const { disk, run } = device(t)
+  const { engine, signedIn, page } = run()
+  signedIn('u1')
+  let go = () => {}
+  disk.holds['open'] = new Promise<void>((resolve) => (go = resolve))
+  engine.follow()
+  await until(() => disk.names().includes('open u1'))
+  let stop = new AbortController()
+  // It waits for the account to be open.
+  const early = engine.leave(false, 'discard', nowhere, { stop: stop.signal })
+  stop.abort()
+  await assert.rejects(early, refused('canceled'))
+  go()
+  await page()
+  assert.deepEqual(disk.names(), ['open u1'])
+
+  // Nothing is unsent: the second call would sign the person out.
+  stop = new AbortController()
+  disk.holds['signOut'] = new Promise<void>((resolve) => (go = resolve))
+  disk.refuses['signOut'] = ['offline']
+  const late = engine.leave(false, 'send', nowhere, { stop: stop.signal })
+  await until(() => disk.names().includes('signOut send'))
+  stop.abort()
+  go()
+  await assert.rejects(late, refused('canceled'))
+  assert.deepEqual(disk.names().filter((name) => name !== 'cancel'), ['open u1', 'signOut send'])
+  assert.equal((await json(await page())).of, 'u1')
+})
+
+test('a deletion that is ended before it began deletes nothing', async (t) => {
+  const { disk, run } = device(t)
+  const { engine, credential, signedIn, page } = run()
+  signedIn('u1')
+  engine.follow()
+  await page()
+  disk.people.get('u1')!.unsent = 2
+  let go = () => {}
+  disk.holds['signOut'] = new Promise<void>((resolve) => (go = resolve))
+  disk.refuses['signOut'] = ['canceled']
+  const stop = new AbortController()
+  const leaving = engine.leave(false, 'discard', nowhere, { stop: stop.signal })
+  await until(() => disk.names().includes('signOut discard'))
+  stop.abort()
   go()
   await assert.rejects(leaving, refused('canceled'))
   assert.equal((await json(await page())).of, 'u1')
+  assert.deepEqual([disk.people.get('u1'), credential.held.givenUp], [{ unsent: 2 }, []])
 })
 
 test('a broken engine: signing out fails, but not for who gives everything up, and that is done later', async (t) => {
@@ -448,6 +508,49 @@ test('the app ends in the middle of a sign-out: the next start ends it, but neve
     await engine.stop()
     credential.change({ user: null, refresh: null, copies: [], givenUp: [] })
   }
+})
+
+test('the engine does not answer when a sign-out is finished at the start: the start goes on, and with a new process so does the account', async (t) => {
+  const { disk, run } = device(t)
+  const { unfinished } = accountTimes
+  accountTimes.unfinished = 200
+  t.after(() => (accountTimes.unfinished = unfinished))
+  for (const [discard, silent] of [[false, ['signOut']], [true, ['signOut', 'close', 'forget']], [true, ['open', 'forget']]] as const) {
+    disk.people = new Map([['u1', { unsent: 0 }]])
+    disk.silent = [...silent]
+    const { engine, credential, processes, signedIn, page } = run()
+    signedIn('u1')
+    credential.change({ copies: ['u1'], leaving: { keep: true, discard } })
+    const began = Date.now()
+    assert.deepEqual(await engine.unfinished(), discard ? { keep: true } : null)
+    assert.ok(Date.now() - began < 1_500)
+    disk.silent = []
+    if (discard) credential.drop()
+    engine.left()
+    if (discard) await until(() => credential.held.copies.length === 0)
+    else assert.equal((await json(await page())).of, 'u1')
+    assert.equal(processes.length, 2)
+    assert.equal(disk.people.has('u1'), !discard)
+    await engine.stop()
+    credential.change({ user: null, refresh: null, copies: [], givenUp: [] })
+  }
+})
+
+test('the system does not say how the network is: the account opens all the same, and hears of it later', async (t) => {
+  const { disk, state, run } = device(t)
+  let answer = (_: never) => {}
+  state.away = new Promise<never>((resolve) => (answer = resolve))
+  const { engine, signedIn, page } = run()
+  signedIn('u1')
+  engine.follow()
+  assert.equal((await json(await page())).of, 'u1')
+  // It goes past no proxy, and takes nothing large, before that is known.
+  const [, { proxy, metered }] = disk.calls[0]!
+  assert.deepEqual([proxy, metered], ['unknown', true])
+  assert.deepEqual(disk.names(), ['open u1'])
+  answer('http://proxy.example:1' as never)
+  await until(() => disk.names().includes('event networkBack'))
+  assert.deepEqual(disk.calls[1], ['event', { event: 'proxy', proxy: 'http://proxy.example:1' }])
 })
 
 test('proxy, metered and the network that is back are told once, in this order', async (t) => {

@@ -226,7 +226,13 @@ async function run(): Promise<void> {
   // bring back what somebody was signed out of; and it is all on the server.
   const accountFolder = join(root, 'account')
   if (__KEEPS_SPACES__) {
-    mkdirSync(accountFolder, { recursive: true, mode: 0o700 })
+    // Without it the engine does not start, which is said where it is missed; the
+    // rest of the app does.
+    try {
+      mkdirSync(accountFolder, { recursive: true, mode: 0o700 })
+    } catch (error) {
+      console.error('could not make the folder of the kept spaces:', error instanceof Error ? error.message : error)
+    }
     if (process.platform === 'darwin') execFile('/usr/bin/tmutil', ['addexclusion', accountFolder], (error) => void (error && console.error('could not leave the kept spaces out of the backup')))
   }
   // A development build alone has a server.

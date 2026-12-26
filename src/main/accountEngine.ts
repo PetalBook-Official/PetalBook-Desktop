@@ -9,7 +9,7 @@
 // stopped is that said, by the page.
 import type { EngineToken } from './appSignIn.ts'
 import type { Credential } from './credential.ts'
-import { type Clock, type EngineProcess, type Ready, Supervisor } from './engine.ts'
+import { type Clock, type EngineProcess, type Ready, Supervisor, times } from './engine.ts'
 import { call, Fault, forPage, type PageAnswer, type PageRequest } from './engineCalls.ts'
 
 // Why a call of the page's came to nothing.
@@ -32,9 +32,19 @@ export interface Network {
   proxy: string
   metered: boolean
 }
+// Until the system has said it, which may take long: a proxy that is none, so that
+// the engine goes past no proxy, and nothing large.
+const notSaid: Network = { proxy: 'unknown', metered: true }
+
 // A new folder for files, where the person says; null: they do not. full: the one
 // before had no room.
 export type Choose = (full: boolean) => Promise<string | null>
+
+// stop: the person does not want to sign out any more. limit: how long it may take.
+export interface Ends {
+  stop?: AbortSignal | undefined
+  limit?: AbortSignal | undefined
+}
 
 export interface AccountEngineHost {
   origin: string
@@ -46,7 +56,9 @@ export interface AccountEngineHost {
   spawn(): EngineProcess
   credential: Credential
   token(person: string, refused?: string): Promise<EngineToken>
-  network(): Promise<Network>
+  // What the system says of the network, whenever that is.
+  proxy(): Promise<string>
+  metered(): Promise<boolean>
   // To every window of the account: `copies.changed`. Without a space it is about
   // the engine itself: it is there again, or stays stopped.
   changed(news: { space?: string; state?: string }): void
@@ -60,7 +72,8 @@ export interface AccountEngineHost {
 // after so long nothing of that counts any more. again: until an account that does
 // not open is tried once more. ready: how long a request waits while the engine
 // starts. unfinished: how long a start waits for a sign-out that was cut short.
-export const accountTimes = { first: 1_000, failures: 5, well: 60_000, again: 60_000, ready: 10_000, unfinished: 10_000 }
+// cancel: until a call that is to end is told so once more.
+export const accountTimes = { first: 1_000, failures: 5, well: 60_000, again: 60_000, ready: 10_000, unfinished: 10_000, cancel: 500 }
 
 const wordOf = (error: unknown) => (error instanceof Fault ? error.word : 'failed')
 
@@ -75,7 +88,10 @@ export class AccountEngine {
   private opened: string | null = null
   private whose: string | null = null
   private given: string | undefined
-  private network: Network | null = null
+  // What the system has said, and what of it the engine has.
+  private network: Partial<Network> = {}
+  private passedOn: Network = notSaid
+  private telling: Promise<void> = Promise.resolve()
   // A sign-in since the account was opened.
   private isNew = false
   private failures = 0
@@ -130,6 +146,7 @@ export class AccountEngine {
     if (!credential.isRead || (held.refresh && held.user === null)) return
     const wanted = held.user
     if (wanted === null && held.copies.length === 0) return this.rest()
+    if (this.network.proxy === undefined || this.network.metered === undefined) void this.learn()
     if (!(await this.up())) return
     if (wanted === null || this.opened !== wanted) {
       if (this.opened !== null) await this.dismiss(this.opened)
@@ -154,9 +171,9 @@ export class AccountEngine {
     this.gone()
   }
 
-  private async forgetOther(person: string): Promise<void> {
+  private async forgetOther(person: string, limit?: AbortSignal): Promise<void> {
     const how = this.host.credential.held.givenUp.includes(person) ? 'discard' : ''
-    if ((await this.tried('the spaces of somebody else', 'forget', { origin: this.host.origin, person, how })) === null) this.forgotten(person)
+    if ((await this.tried('the spaces of somebody else', 'forget', { origin: this.host.origin, person, how }, limit)) === null) this.forgotten(person)
   }
 
   // Nothing of theirs is here any more.
@@ -186,9 +203,18 @@ export class AccountEngine {
     } catch (error) {
       const word = wordOf(error)
       // The message may name files. (What is only not to be done now is no fault.)
-      if (!['unsent', 'left', 'cancelled'].includes(word)) this.host.log(what, word)
+      if (!['unsent', 'left', 'canceled'].includes(word)) this.host.log(what, word)
+      if (word === 'late') this.giveUp()
       return word
     }
+  }
+
+  // The engine did not answer in time, and nobody knows what it did. A new process
+  // does, and finishes what was begun.
+  private giveUp(): void {
+    const ended = this.supervisor.stop(times.grace)
+    this.gone()
+    this.line = this.line.then(() => ended)
   }
 
   private gone(): void {
@@ -205,10 +231,10 @@ export class AccountEngine {
     }
     // First: what is there of them must not be forgotten when the app is ended now.
     const isNoted = credential.held.copies.includes(person) || this.note({ copies: [...credential.held.copies, person] })
-    this.network = await this.host.network().catch(() => ({ proxy: '', metered: false }))
+    const network = (this.passedOn = { ...notSaid, ...this.network })
     this.whose = person
     const word = isNoted
-      ? await this.tried('the account does not open', 'open', { origin, person, name: '', device, version, bridge, writes: true, ...this.network })
+      ? await this.tried('the account does not open', 'open', { origin, person, name: '', device, version, bridge, writes: true, ...network })
       : 'failed'
     if (word !== null) {
       this.whose = null
@@ -220,6 +246,7 @@ export class AccountEngine {
     this.openedAt = this.now()
     this.isStopped = false
     this.told.clear()
+    void this.passOn()
     await this.tell(true)
     return true
   }
@@ -346,12 +373,34 @@ export class AccountEngine {
   // The network may be another one. isBack: it was away, or the computer slept.
   async look(isBack: boolean): Promise<void> {
     if (!this.opened) return
-    const now = await this.host.network().catch(() => this.network)
-    const before = this.network
-    this.network = now
-    if (now && now.proxy !== before?.proxy) await this.event({ event: 'proxy', proxy: now.proxy })
-    if (now && now.metered !== before?.metered) await this.event({ event: 'metered', on: now.metered })
+    await this.learn()
     if (isBack) await this.event({ event: 'networkBack' })
+  }
+
+  // Asks the system. Each answer is passed on when it is there.
+  private async learn(): Promise<void> {
+    const { host, network } = this
+    const heard = (said: Partial<Network>) => {
+      Object.assign(network, said)
+      return this.passOn()
+    }
+    await Promise.all([
+      host.proxy().catch(() => network.proxy ?? '').then((proxy) => heard({ proxy })),
+      host.metered().catch(() => network.metered ?? false).then((metered) => heard({ metered })),
+    ])
+  }
+
+  // Tells the engine what it does not have yet, one after the other.
+  private passOn(): Promise<void> {
+    return (this.telling = this.telling.then(async () => {
+      if (!this.opened) return
+      const before = this.passedOn
+      const { proxy, metered } = (this.passedOn = { ...before, ...this.network })
+      if (proxy !== before.proxy) await this.event({ event: 'proxy', proxy })
+      if (metered !== before.metered) await this.event({ event: 'metered', on: metered })
+      // Until now it reached nothing.
+      if (before.proxy === notSaid.proxy && proxy !== before.proxy) await this.event({ event: 'networkBack' })
+    }))
   }
 
   // ---- What the page asks for
@@ -421,36 +470,46 @@ export class AccountEngine {
   // until that is done. Rejects with a Refusal, and all is then as it was; but not
   // for `discard`, which always lets the person out. From here to left() nothing
   // is opened.
-  async leave(keep: boolean, changes: Changes | undefined, choose: Choose, limit?: AbortSignal): Promise<void> {
+  async leave(keep: boolean, changes: Changes | undefined, choose: Choose, ends: Ends = {}): Promise<void> {
     if (this.isLeaving) throw new Refusal('failed')
     this.isLeaving = true
     try {
       // After it, for an engine that is just being opened.
-      await until(this.line, limit)
+      await until(this.line, ends)
+      if (ends.stop?.aborted) throw new Refusal('canceled')
       const { credential } = this.host
       const { user } = credential.held
       // Without a word of whose it is here nobody knows whether something is unsent.
       if (!credential.isRead && changes !== 'discard') throw new Refusal('failed')
       if (user === null) return
       this.note({ leaving: { keep, discard: changes === 'discard' } })
-      await this.leaves(user, changes, choose, limit)
+      await this.leaves(user, changes, choose, ends)
     } catch (error) {
       this.left()
       throw error
     }
   }
 
-  private async leaves(person: string, changes: Changes | undefined, choose: Choose, limit?: AbortSignal): Promise<void> {
-    await until(this.reach(person), limit)
+  private async leaves(person: string, changes: Changes | undefined, choose: Choose, ends: Ends): Promise<void> {
+    const { stop, limit } = ends
+    this.line = this.line.then(() => this.reach(person)).catch((error: unknown) => this.host.log('the engine of the account', error))
+    await until(this.line, ends)
     const ask = async (how: string, exportTo?: string): Promise<string | null> => {
+      if (stop?.aborted) throw new Refusal('canceled')
       const said = { how, ...(exportTo === undefined ? {} : { exportTo }) }
-      if (this.opened === person) return this.tried('the account is not signed out', 'signOut', said, limit)
-      return this.tried('the account is not forgotten', 'forget', { origin: this.host.origin, person, ...said }, limit)
+      const answered = this.cancels(stop)
+      try {
+        if (this.opened === person) return await this.tried('the account is not signed out', 'signOut', said, limit)
+        return await this.tried('the account is not forgotten', 'forget', { origin: this.host.origin, person, ...said }, limit)
+      } finally {
+        answered()
+      }
     }
     let word: string | null
     if (changes === 'export') {
       let isFull = false
       do {
+        if (stop?.aborted) throw new Refusal('canceled')
         const to = await choose(isFull)
         if (to === null) throw new Refusal('canceled')
         word = await ask('export', to)
@@ -459,41 +518,56 @@ export class AccountEngine {
     } else word = await ask(changes ?? '')
     // Where it cannot send now it does not say what is here, and that may be
     // nothing that is unsent.
-    if (changes === 'send' && word !== null && !['left', 'unsent', 'cancelled'].includes(word)) word = await ask('')
+    if (changes === 'send' && word !== null && !['left', 'unsent', 'canceled'].includes(word)) word = await ask('')
     if (word === null || word === 'left') {
       if (this.opened === person) this.gone()
       // Else it is still remembered, and the rest goes later.
       if (word === null) this.forgotten(person)
       return
     }
+    // Nothing was deleted, and the person wants to stay.
+    if (stop?.aborted) throw new Refusal('canceled')
     if (changes === 'discard') {
       // Whatever is wrong with the engine must not hold a person who has given
       // everything up.
-      if (this.opened === person) await this.tried('closing the account', 'close')
+      if (this.opened === person) await this.tried('closing the account', 'close', {}, limit)
       this.gone()
       const { copies, givenUp } = this.host.credential.held
       this.note({ copies: [...new Set([...copies, person])], givenUp: [...new Set([...givenUp, person])] })
-      return this.forgetOther(person)
+      return this.forgetOther(person, limit)
     }
-    if (word === 'cancelled') throw new Refusal('canceled')
+    if (word === 'canceled') throw new Refusal('canceled')
     const isUnsent = word === 'unsent' || (this.opened === person && (await this.list().catch(() => [])).some((copy) => copy.unsent > 0))
     throw new Refusal(isUnsent ? 'unsent' : 'failed')
   }
 
+  // Ends the call that is about to be made once the person asks for it; the call
+  // says what became of it. Repeated until it has, as the engine may hear of the end
+  // before it has begun with the call. To be called when it has answered.
+  private cancels(stop: AbortSignal | undefined): () => void {
+    let isAnswered = false
+    let timer: unknown
+    const cancel = async () => {
+      await this.tried('ending a sign-out', 'cancel')
+      if (!isAnswered) timer = this.clock.setTimeout(() => void cancel(), accountTimes.cancel)
+    }
+    const stopped = () => void cancel()
+    stop?.addEventListener('abort', stopped, { once: true })
+    return () => {
+      isAnswered = true
+      stop?.removeEventListener('abort', stopped)
+      this.clock.clearTimeout(timer)
+    }
+  }
+
   // Has the engine there for a sign-out, if it can be had.
   private async reach(person: string): Promise<void> {
-    if (this.opened === person) return
+    if (this.opened === person || !this.isLeaving) return
     if (!this.supervisor.ready) this.fresh()
-    if (await this.up()) await this.open(person)
+    if ((await this.up()) && this.isLeaving) await this.open(person)
     // The sign-out goes by itself from here.
     this.clock.clearTimeout(this.timer)
     this.timer = undefined
-  }
-
-  // The person does not wait for the sending any longer. The sign-out says what
-  // became of it.
-  async cancel(): Promise<void> {
-    if (this.isLeaving) await this.tried('ending a sign-out', 'cancel')
   }
 
   // The sign-out is over, or came to nothing.
@@ -514,7 +588,7 @@ export class AccountEngine {
       return null
     }
     try {
-      await this.leave(leaving.keep, leaving.discard ? 'discard' : undefined, async () => null, AbortSignal.timeout(accountTimes.unfinished))
+      await this.leave(leaving.keep, leaving.discard ? 'discard' : undefined, async () => null, { limit: AbortSignal.timeout(accountTimes.unfinished) })
       return { keep: leaving.keep }
     } catch {
       return null
@@ -530,7 +604,7 @@ async function copiesOf(ready: Ready): Promise<Copy[]> {
 
 // Work, or the end of the wait for it: what comes after looks for itself how far
 // it is.
-function until(work: Promise<unknown>, limit: AbortSignal | undefined): Promise<unknown> {
-  if (!limit) return work
-  return Promise.race([work, new Promise<void>((resolve) => (limit.aborted ? resolve() : limit.addEventListener('abort', () => resolve(), { once: true })))])
+function until(work: Promise<unknown>, { stop, limit }: Ends): Promise<unknown> {
+  const ends = AbortSignal.any([stop, limit].filter((one) => one !== undefined))
+  return Promise.race([work, new Promise<void>((resolve) => (ends.aborted ? resolve() : ends.addEventListener('abort', () => resolve(), { once: true })))])
 }

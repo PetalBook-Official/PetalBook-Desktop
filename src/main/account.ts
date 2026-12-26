@@ -130,7 +130,8 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
         spawn,
         credential,
         token: (person, refused) => signIn.forEngine(person, refused),
-        network: async () => ({ proxy: proxyOf(await ses.resolveProxy(server)), metered: await metered().catch(() => false) }),
+        proxy: async () => proxyOf(await ses.resolveProxy(server)),
+        metered,
         changed: copiesChanged,
         log,
       })
@@ -189,6 +190,8 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
   }
 
   let going: Promise<void> | undefined
+  // Of the sign-out under way, from its first moment: the engine may not be asked yet.
+  let stop = new AbortController()
   return {
     place: { id: 'account', session: ses, origin: () => server, keepsSpaces: engine !== null },
     idle: carrier.idle,
@@ -226,18 +229,21 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     },
     // The engine first, which still needs the sign-in to tell the server, and which
     // may refuse.
-    signOut: (keep, changes, choose) =>
-      (going ??= signIn
-        .leave(() => signOut(leaving, keep), engine ? () => engine.leave(keep, changes, choose) : undefined)
+    signOut(keep, changes, choose) {
+      if (going) return going
+      const { signal } = (stop = new AbortController())
+      return (going = signIn
+        .leave(() => signOut(leaving, keep), engine ? () => engine.leave(keep, changes, choose, { stop: signal }) : undefined)
         .finally(() => {
           going = undefined
           engine?.left()
-        })),
+        }))
+    },
     copies: engine && {
       list: () => engine.list(),
       set: (space, keep, sure) => engine.set(space, keep, sure),
       export: (space, choose) => engine.export(space, choose),
-      cancelSignOut: () => engine.cancel(),
+      cancelSignOut: async () => stop.abort(),
       restart: () => engine.restart(),
       inFront: () => engine.inFront(),
       get state() {

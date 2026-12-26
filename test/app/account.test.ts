@@ -1043,6 +1043,18 @@ test('the kept spaces: their engine answers the page alone, comes back by itself
   assert.equal(await restart(), 'ok')
   assert.equal((await ask('/device/api/copies'))[0], 200)
 
+  // Stopped at once, also before the engine is asked: the person is still signed in.
+  writeFileSync(join(kept, 'engine', 'waits'), '')
+  const stopped = page.evaluate(() => {
+    const { petalbookShell: shell } = globalThis as unknown as { petalbookShell: { call(name: string, payload?: unknown): Promise<unknown> } }
+    const leaving = shell.call('account.signOut', { keep: false, changes: 'discard' }).then(() => 'signed out', (e: { code: string }) => e.code)
+    void shell.call('account.signOut.cancel')
+    return Promise.race([leaving, new Promise((resolve) => setTimeout(() => resolve('nothing'), 10_000))])
+  })
+  assert.equal(await stopped, 'canceled')
+  assert.equal((await ask('/device/api/copies'))[0], 200)
+  rmSync(join(kept, 'engine', 'waits'))
+
   // Signing out: the engine first, and then the sign-in.
   await page.evaluate(() => (globalThis as unknown as { petalbookShell: { call(name: string, payload: unknown): Promise<unknown> } }).petalbookShell.call('account.signOut', { keep: false, changes: 'send' }))
   assert.ok(log().includes('signOut send'))
@@ -1056,4 +1068,20 @@ test('the kept spaces: their engine answers the page alone, comes back by itself
   await until(() => log().at(-1)?.startsWith('open') === true, 'the account')
   await quit(again)
   assert.equal(log().at(-1), 'end')
+})
+
+test('the folder of the kept spaces cannot be made: the app starts all the same', { skip: process.platform === 'win32' }, async (t) => {
+  const own = trial()
+  const server = standIn()
+  t.after(() => {
+    server.close()
+    own.clean()
+  })
+  const kept = await devApp(own.dir, await server.listen(), true)
+  // A file is in its place.
+  mkdirSync(own.data, { recursive: true })
+  writeFileSync(join(own.data, 'account'), '')
+  const run = await launch(own.dir, kept, started)
+  assert.ok(await run.page.evaluate(() => document.body !== null))
+  await quit(run)
 })

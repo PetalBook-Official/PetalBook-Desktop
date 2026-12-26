@@ -5,7 +5,8 @@ import { type IncomingMessage, request } from 'node:http'
 import { Readable } from 'node:stream'
 import type { Ready } from './engine.ts'
 
-// Words of the engine's, and `gone`: no engine, or it went without an answer.
+// Words of the engine's, and two more. `gone`: no engine, or it went without an
+// answer. `late`: none came in the time given.
 export class Fault extends Error {
   readonly word: string
   constructor(word: string, message = word) {
@@ -62,7 +63,7 @@ export async function call(ready: Ready, name: string, body: object | null = {},
     status = answer.statusCode ?? 0
     for await (const part of answer.setEncoding('utf8')) text += part as string
   } catch {
-    throw new Fault(signal?.aborted ? 'cancelled' : 'gone')
+    throw new Fault(signal?.aborted ? 'late' : 'gone')
   }
   let said: Record<string, unknown> | null = null
   try {
