@@ -138,14 +138,17 @@ then run the checks above.
 
 “PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
 数据来自服务器），用密码、邮件验证码或其他账号登录。不登录也能使用：登录页的“不使用账号，仅在本机使用”在同一个
-窗口中打开本机页面，侧栏的“登录”返回；“文件”菜单也能打开两者。应用启动时回到上次使用的一处。
+窗口中打开本机页面，侧栏的“登录”返回。空间菜单在账号与本机页面之间切换，仍在同一个窗口（窗口里有未发送
+的文字时另开窗口）；“文件”菜单让另一处有自己的窗口。应用启动时回到上次使用的一处。
 普通构建没有这部分。
 PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
 server (the interface from this computer, the data from the server), signed in
 with a password, a mailed code or another account. It is of use without an account too:
 "Use on this computer without an account" on the sign-in page opens this computer's pages
-in the same window, and Sign In in their sidebar leads back; the File menu opens both as
-well. The app starts in the one used last. The ordinary build has none of this.
+in the same window, and Sign In in their sidebar leads back. The space menu switches between
+the account and this computer's pages in the same window (in another one where the window
+holds unsent text); the File menu gives the other place a window of its own. The app starts
+in the one used last. The ordinary build has none of this.
 
 在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器，目录换成你构建的界面（在 Core `main` 的
 `web` 目录中运行 `npm ci` 和 `npm run build`，结果在 `web/dist`）：

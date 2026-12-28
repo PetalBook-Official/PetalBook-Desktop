@@ -370,7 +370,8 @@ test('the last window goes while the browser is out, and the app stays: the sign
   // Quit with this computer's pages in front, and another one out.
   void go(again, { provider: 'acme' }, 'account.reauthenticate').catch(() => {})
   const last = await nth(3)
-  assert.equal(await openPlace(again, 'local'), 'ok')
+  // From the menu, which gives them a window of their own; the page's own way would take this one, and end its sign-in.
+  await electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.flatMap((item) => item.submenu?.items ?? []).find((item) => ['Pages on This Computer', '本机页面'].includes(item.label))!.click())
   await shows(electron, isAt('/'), isLocal)
   assert.equal(await listening(portOf(last)), true)
   await electron.evaluate(({ app }) => app.quit()).catch(() => {})

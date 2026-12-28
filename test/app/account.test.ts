@@ -981,22 +981,56 @@ test('without an account: the local pages take the window of the sign-in page, a
   await quit(run)
 })
 
-test('the local pages never close a window with pages of the account, and who is signed in starts there', async (t) => {
+test('the local pages take the window of the account’s pages, and lead back in it', async (t) => {
   const own = trial()
   t.after(own.clean)
+  mkdirSync(own.data)
+  const bounds = { x: 120, y: 60, width: 1000, height: 700 }
+  writeFileSync(join(own.data, 'app.json'), JSON.stringify({ v: 1, port: 41_998, windows: [{ ...bounds, maximized: false, account: true }] }))
   let run = await launch(own.dir, folder, started)
   await signIn(run.page)
   assert.deepEqual((await listPlaces(run.page)).map((p) => [p.id, p.used]), [['local', false], ['account', true]])
-  assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
-  await localPage(run)
-  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
-  assert.equal((await inSight(run)).length, 2)
-  assert.equal(await run.page.locator('#text').isVisible(), true)
+  void openPlace(run.page, { id: 'local' }).catch(() => {})
+  let page = await localPage(run)
+  await until(() => isAlone(run, isLocal), 'one window, of this computer')
+  assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
+  void openPlace(page, { id: 'account' }).catch(() => {})
+  await until(() => isAlone(run, (url) => url === `${origin}/`), 'the account’s pages in it again')
+  assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
   await quit(run)
 
+  // Who was signed in and left the account for this computer starts there.
   run = await launch(own.dir, folder, started)
   await run.page.locator('#text').waitFor()
   assert.equal(await isAlone(run, (url) => url === `${origin}/`), true)
+  await quit(run)
+})
+
+test('a window of the account with unsent text stays, and the local pages have their own', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  // As a page does that the engine has not all of yet.
+  await run.page.evaluate(() => {
+    Object.assign(window, { holds: true })
+    addEventListener('beforeunload', (event) => (window as any).holds && event.preventDefault())
+    document.body.click()
+  })
+  await run.page.waitForTimeout(300)
+  assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
+  const local = await localPage(run)
+  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  assert.equal((await inSight(run)).length, 2)
+  assert.equal(await run.page.locator('#text').isVisible(), true)
+  // A window of the other place is open: it comes forward, and this one stays.
+  await run.page.evaluate(() => Object.assign(window, { holds: false }))
+  await run.page.evaluate(() => void document.body.click())
+  await run.page.waitForTimeout(2_500)
+  assert.equal(await openPlace(local, { id: 'account' }), 'ok')
+  assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
+  await run.page.waitForTimeout(300)
+  assert.equal((await inSight(run)).length, 2)
   await quit(run)
 })
 
@@ -1053,11 +1087,11 @@ test('with every window closed the app goes on, and its icon opens the place use
   assert.deepEqual((await inSight(run)).map((w) => w.bounds), [bounds])
 
   // The place used last is this computer's, whose engine still runs.
-  assert.equal(await openPlace(page, { id: 'local' }), 'ok')
+  // The window goes over to it, and its answer may not arrive.
+  void openPlace(page, { id: 'local' }).catch(() => {})
   await localPage(run)
   await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
-  await run.electron.evaluate(({ BrowserWindow }, origin) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(origin))!.close(), origin)
-  await until(async () => (await count()) === 1, 'the account’s window closed')
+  await until(() => isAlone(run, isLocal), 'one window, of this computer')
   await closeAll()
   await until(async () => (await count()) === 0, 'no window')
   await click()

@@ -674,22 +674,25 @@ async function run(): Promise<void> {
   // The window whose place on the screen another one is about to take.
   let moving: BrowserWindow | undefined
 
-  // The other place, as a page asks for it (apps.md §7.2, "Places"). It takes the
-  // window of the sign-in page, and one of this computer's pages, which have saved what
-  // they hold before they ask. A window with pages of the account stays, and so does
-  // everything when the place cannot be shown.
+  // The other place, as a page asks for it (apps.md §7.2, "Places"). It takes the window
+  // it is asked from: the page has saved what it holds before it asks, and one that still
+  // holds text stays. So does everything when the place cannot be shown.
   async function openPlace(from: BrowserWindow, id: Place['id'], path?: string): Promise<void> {
     const place = id === 'local' ? local : account?.place
     const here = windows.placeOf(from.webContents)
     if (!place || !here || quitting || moving) throw new Error('no other place can be opened now')
     if (here.id === id) return
-    const canGo = () => here.id === 'local' || (windows.isAt(from, '/login') && !windows.isUnsent(from))
+    const isSignIn = () => windows.isAt(from, '/login')
+    const askedAtSignIn = here.id === 'account' && isSignIn()
+    // Somebody may have signed in on the sign-in page while the other place was on its way: then both stay.
+    const canGo = () => here.id === 'local' || (!windows.isUnsent(from) && (!askedAtSignIn || isSignIn()))
     const givesWay = canGo()
     const there = path === undefined ? windows.lastUsed(id) : windows.list(id).find((w) => windows.isAt(w, path))
     if (there) {
       windows.focus(there)
       // Not for one that is still on its start screen, which may say that it failed.
-      if (here.id === 'account' && givesWay && there !== startView.current() && engine.ready) windows.leave(from)
+      // Of the account's windows only the sign-in page goes for one that is open already.
+      if (askedAtSignIn && givesWay && there !== startView.current() && engine.ready) windows.leave(from)
       return
     }
     if (!givesWay) {
@@ -738,7 +741,6 @@ async function run(): Promise<void> {
     } finally {
       moving = undefined
     }
-    // Somebody may have signed in there otherwise meanwhile: then both stay.
     windows.replace(from, window, canGo())
     if (id === 'local') usedLocal()
     windows.restore(place)
