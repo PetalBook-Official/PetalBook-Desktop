@@ -16,9 +16,11 @@ export const usualHeight = 55
 
 // Whether windows are made without a frame. Only a web that draws the row can
 // be used in one, as nothing else moves the window or opens the menu, so the
-// answer is core.json's. A run from the sources may try another engine.
-export function integrated(core: { titleBar: boolean }, run: { packaged: boolean; trial: boolean }): boolean {
-  return core.titleBar || (run.trial && !run.packaged)
+// answer is core.json's, for the interface it pins. A developer's own (own) draws
+// it. A run from the sources may be told either way.
+export function integrated(core: { titleBar: boolean }, run: { packaged: boolean; own: boolean; on: boolean; off: boolean }): boolean {
+  if (!run.packaged && run.off) return false
+  return core.titleBar || run.own || (run.on && !run.packaged)
 }
 
 // What the page's row needs free of the controls, in CSS px, and the most the

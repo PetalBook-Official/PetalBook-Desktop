@@ -13,8 +13,9 @@ export const developmentMark = 'petalbook-development-build'
 // server is the address of a development build's server, null for the ordinary
 // build, which therefore holds neither an address nor the code that uses one.
 // keepsSpaces: its engine is one that keeps spaces of a server.
+// ownWeb, ownEngine: a development build whose interface, or engine, is not the pinned one.
 // updates: where new versions come from; null for a build that has no updater.
-export async function bundle({ server, out, keepsSpaces = false, updates = null }: { server: string | null; out: string; keepsSpaces?: boolean; updates?: UpdateSource | null }): Promise<void> {
+export async function bundle({ server, out, keepsSpaces = false, ownWeb = false, ownEngine = false, updates = null }: { server: string | null; out: string; keepsSpaces?: boolean; ownWeb?: boolean; ownEngine?: boolean; updates?: UpdateSource | null }): Promise<void> {
   const common: BuildOptions = { absWorkingDir: root, bundle: true, external: ['electron'], logLevel: 'warning' }
   rmSync(out, { recursive: true, force: true })
   await build({
@@ -25,7 +26,7 @@ export async function bundle({ server, out, keepsSpaces = false, updates = null 
     platform: 'node',
     format: 'cjs',
     target: 'node24',
-    define: { __DEV_SERVER__: JSON.stringify(server), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
+    define: { __DEV_SERVER__: JSON.stringify(server), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
     // So that nothing of the other build stays behind, not even a name.
     minifySyntax: true,
     ...(server === null && !updates?.trial ? {} : { banner: { js: `// ${developmentMark}` } }),

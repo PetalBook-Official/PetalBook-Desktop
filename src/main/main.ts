@@ -44,7 +44,15 @@ import { type Place, Windows } from './windows.ts'
 Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
-const noFrame = integrated(core, { packaged: app.isPackaged, trial: app.commandLine.hasSwitch('integrated-title-bar') })
+// The server's pages have the interface beside the app, this computer's the one in the engine.
+const ownInterface = { account: __OWN_WEB__, local: __OWN_ENGINE__ }
+const noFrame = (place: Place['id']): boolean =>
+  integrated(core, {
+    packaged: app.isPackaged,
+    own: ownInterface[place],
+    on: app.commandLine.hasSwitch('integrated-title-bar'),
+    off: app.commandLine.hasSwitch('system-title-bar'),
+  })
 
 if (process.platform === 'win32') app.setAppUserModelId(__DEV_SERVER__ ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
 noDictionaryDownloads()
@@ -814,7 +822,7 @@ async function run(): Promise<void> {
   })
   const callsIn = (window: BrowserWindow | null) => {
     const place = window && windows.placeOf(window.webContents)
-    return callsOf(process.platform, noFrame, place?.id !== 'account' ? 'local' : place.keepsSpaces ? 'copies' : 'account', account !== null)
+    return callsOf(process.platform, noFrame(place?.id ?? 'local'), place?.id !== 'account' ? 'local' : place.keepsSpaces ? 'copies' : 'account', account !== null)
   }
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)

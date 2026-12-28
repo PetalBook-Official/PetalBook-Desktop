@@ -164,11 +164,25 @@ that `core.json` pins is used; that of Core v0.3.0 does not know the sign-in thr
 the app and cannot sign in to a server, so the folder is needed until a newer Core is
 pinned.
 
-要试用保留在这台电脑上的空间，再用 `PETALBOOK_DEV_ENGINE` 写上你自己构建的引擎（在 Core 中运行
-`go build ./cmd/petalbook-engine`）；固定的引擎还没有这个命令。
-To try the spaces kept on this computer, name an engine you built as well, in
-`PETALBOOK_DEV_ENGINE` (`go build ./cmd/petalbook-engine` in Core); the pinned one
-does not have the command yet.
+本机页面的界面在引擎里，不受 `PETALBOOK_DEV_WEB` 影响：固定的引擎显示的是 Core v0.3.0 的旧界面，侧栏
+没有“登录”。要让本机页面也用你构建的界面，或试用保留在这台电脑上的空间，再用 `PETALBOOK_DEV_ENGINE`
+写上你自己构建的引擎。在 Core 中运行 `make release-engine`，得到 `petalbook-engine`（含界面）和 `web/dist`；
+只用 `go build` 构建的引擎没有界面。
+The interface of this computer's pages is in the engine, and `PETALBOOK_DEV_WEB` does not
+change it: the pinned engine shows the older one of Core v0.3.0, with no Sign In in the
+sidebar. For your interface there too, and to try the spaces kept on this computer, name
+an engine you built in `PETALBOOK_DEV_ENGINE`. `make release-engine` in Core makes
+`petalbook-engine`, with the interface in it, and `web/dist`; an engine of `go build`
+alone has none.
+
+```sh
+PETALBOOK_DEV_SERVER=http://petalbook.example:8090 PETALBOOK_DEV_WEB=/path/to/PetalBook-Core/web/dist PETALBOOK_DEV_ENGINE=/path/to/PetalBook-Core/petalbook-engine npm run start:dev
+```
+
+使用你自己的界面时，窗口没有系统标题栏，与将来的安装包一样；在命令末尾加 `-- --system-title-bar` 可以
+恢复系统标题栏。
+With an interface of your own the window has no title bar of the system's, as the packaged
+app will have none; `-- --system-title-bar` at the end of the command brings it back.
 
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
 同样写上这两个变量，结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；

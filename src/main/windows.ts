@@ -50,7 +50,7 @@ export interface WindowsHost {
   account: Place | undefined
   strings: Strings
   // Whether the page draws the title row (titleBar.ts).
-  integrated: boolean
+  integrated(place: Place['id']): boolean
   // A window's title row became higher or lower.
   titleBarMoved(window: BrowserWindow): void
   // Where the windows were, the one last used first.
@@ -329,7 +329,7 @@ export class Windows {
     const before = over ? undefined : earlier
     const source = !before && from && !from.isDestroyed() ? from : undefined
     const { maximized, ...bounds } = over ? { ...over.getNormalBounds(), maximized: over.isMaximized() } : source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
-    const integrated = this.host.integrated && fileName(url, place.origin()) === null
+    const integrated = this.host.integrated(place.id) && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
       // It may have been saved narrower, with the system's frame.

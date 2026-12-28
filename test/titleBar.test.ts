@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { bundle } from '../scripts/bundle.ts'
 import { readPins } from '../scripts/pins.ts'
 import { findPlace, findView, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
 import { callsOf, eventsOf } from '../src/shared/bridge.ts'
@@ -10,13 +13,37 @@ const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed',
 
 test('core.json alone says whether the pinned web draws the title row', () => {
   assert.equal(typeof readPins().core.titleBar, 'boolean')
+  const run = { packaged: true, own: false, on: false, off: false }
   for (const packaged of [true, false]) {
-    assert.equal(integrated({ titleBar: false }, { packaged, trial: false }), false)
-    assert.equal(integrated({ titleBar: true }, { packaged, trial: false }), true)
+    assert.equal(integrated({ titleBar: false }, { ...run, packaged }), false)
+    assert.equal(integrated({ titleBar: true }, { ...run, packaged }), true)
   }
-  // The switch for trying another engine does nothing in a package.
-  assert.equal(integrated({ titleBar: false }, { packaged: false, trial: true }), true)
-  assert.equal(integrated({ titleBar: false }, { packaged: true, trial: true }), false)
+  // The switches do nothing in a package.
+  for (const titleBar of [true, false]) for (const own of [true, false]) assert.equal(integrated({ titleBar }, { ...run, own, on: true, off: true }), titleBar || own)
+  assert.equal(integrated({ titleBar: false }, { ...run, packaged: false, on: true }), true)
+})
+
+test('an interface of one’s own draws the title row, and a run from the sources can turn it off', () => {
+  const run = { packaged: false, own: true, on: false, off: false }
+  assert.equal(integrated({ titleBar: false }, run), true)
+  assert.equal(integrated({ titleBar: false }, { ...run, packaged: true }), true)
+  assert.equal(integrated({ titleBar: false }, { ...run, off: true }), false)
+  assert.equal(integrated({ titleBar: true }, { ...run, own: false, off: true }), false)
+})
+
+// The server's pages have the interface that was named, this computer's the one in the engine.
+test('a build says for each place whether its interface is one’s own', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-title-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const drawn = async (given: { ownWeb?: boolean; keepsSpaces?: boolean; ownEngine?: boolean }, server: string | null = 'http://built.example:8090') => {
+    await bundle({ server, out: join(dir, 'dist'), ...given })
+    const text = readFileSync(join(dir, 'dist', 'main.cjs'), 'utf8')
+    return ['account', 'local'].map((place) => new RegExp(`${place}: (true|false|!0|!1)`).exec(/ownInterface = \{[^}]*\}/.exec(text)![0])![1]).map((v) => v === 'true' || v === '!0')
+  }
+  assert.deepEqual(await drawn({}), [false, false])
+  assert.deepEqual(await drawn({ ownWeb: true }), [true, false])
+  assert.deepEqual(await drawn({ ownWeb: true, ownEngine: true }), [true, true])
+  assert.deepEqual(await drawn({ ownWeb: true, ownEngine: true }, null), [false, false])
 })
 
 test('Core v0.3.0 has no title row, so it keeps the system frame', () => {

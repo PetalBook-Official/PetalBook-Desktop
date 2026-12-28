@@ -63,14 +63,18 @@ pages in `%LOCALAPPDATA%\PetalBook`; the uninstaller says so.
 
 ## The integrated title row
 
-Only with a Core release whose web draws the row (`titleBar` in `core.json` is
-`true`). Until then every window has the system's frame, and these rows do not
-apply. From the sources, `npx electron . --integrated-title-bar` tries it with
-the engine in `vendor-bin/`; with an older web such a window cannot be moved.
+With a Core release whose web draws the row (`titleBar` in `core.json` is `true`),
+and in a development app with an interface of your own: the server's pages have the row
+with `PETALBOOK_DEV_WEB`, this computer's with `PETALBOOK_DEV_ENGINE`, as their interface
+is the one in the engine. Else every window has the system's frame, and these rows do not
+apply. From the sources, `--system-title-bar` turns the row off, and
+`npx electron . --integrated-title-bar` turns it on with the pinned engine; with an older
+web such a window cannot be moved.
 
 | Check | macOS | Windows 11 | Linux (two distributions) |
 |---|---|---|---|
 | The window controls are centered in the row, with the sidebar open and closed; nothing of the page is under them | | | |
+| This computer's pages, with Sign In at the foot of the sidebar: the space's name is on the line below the controls (macOS), nothing is covered, also with the sidebar folded | | | |
 | macOS: the three buttons are level with the row's text also after zooming to 125% and 80% and back | | | |
 | Drag by the empty part of the row, by the sidebar's head and beside the controls; buttons in the row do not drag | | | |
 | Double click on the row does what the system does with a title bar; right click on it | | | |
