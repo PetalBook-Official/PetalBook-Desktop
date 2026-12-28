@@ -26,6 +26,7 @@ import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } f
 import { enginePath } from './navigation.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeTest } from './root.ts'
+import { pageIn } from './providerSignIn.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { drawn, loaded, StartView } from './startView.ts'
@@ -250,6 +251,7 @@ async function run(): Promise<void> {
   const account = __DEV_SERVER__
     ? accountPlace({
         server: __DEV_SERVER__,
+        lang,
         webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
         downloads,
         credential: join(root, 'account.json'),
@@ -681,7 +683,8 @@ async function run(): Promise<void> {
     const here = windows.placeOf(from.webContents)
     if (!place || !here || quitting || moving) throw new Error('no other place can be opened now')
     if (here.id === id) return
-    const givesWay = here.id === 'local' || (windows.isAt(from, '/login') && !windows.isUnsent(from))
+    const canGo = () => here.id === 'local' || (windows.isAt(from, '/login') && !windows.isUnsent(from))
+    const givesWay = canGo()
     const there = path === undefined ? windows.lastUsed(id) : windows.list(id).find((w) => windows.isAt(w, path))
     if (there) {
       windows.focus(there)
@@ -698,6 +701,9 @@ async function run(): Promise<void> {
       return windows.show(url, opened)
     }
     moving = from
+    // Whoever goes on without an account waits for no browser. Now, as the other place
+    // may take a while, and a sign-in that ends meanwhile would go with the window.
+    account?.givesUpExternal(from)
     let window: BrowserWindow | undefined
     // Closed meanwhile, or the app is on its way out.
     const check = () => {
@@ -732,7 +738,8 @@ async function run(): Promise<void> {
     } finally {
       moving = undefined
     }
-    windows.replace(from, window)
+    // Somebody may have signed in there otherwise meanwhile: then both stay.
+    windows.replace(from, window, canGo())
     if (id === 'local') usedLocal()
     windows.restore(place)
   }
@@ -773,6 +780,11 @@ async function run(): Promise<void> {
     mayRestartToUpdate: () => false,
     restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
+  // From another program, which macOS leaves in front unless told otherwise.
+  const comeBack = (window: BrowserWindow) => {
+    if (process.platform === 'darwin') app.focus({ steal: true })
+    windows.focus(window)
+  }
   const chooseFor = (window: BrowserWindow) => (isFull: boolean) => exportFolder(window, s, root, isFull)
   const ofPlace = (window: BrowserWindow, place = windows.placeOf(window.webContents)): Partial<BridgeHost> =>
     account && place?.id === 'account'
@@ -780,6 +792,7 @@ async function run(): Promise<void> {
           origin: () => place.origin(),
           signIn: (again) => account.signIn(again),
           finishSignIn: () => account.finishSignIn(),
+          external: (way) => account.external(way, pageIn(window, () => comeBack(window))),
           renewSession: () => account.renewSession(),
           signOut: (keep, changes) => account.signOut(keep, changes, chooseFor(window)),
           ...(account.copies ? { copies: { ...account.copies, export: (space) => account.copies!.export(space, chooseFor(window)) } } : {}),

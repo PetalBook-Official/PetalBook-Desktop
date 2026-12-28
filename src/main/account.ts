@@ -3,17 +3,20 @@
 import { powerMonitor, safeStorage, session } from 'electron'
 import { hostname } from 'node:os'
 import { AccountEngine, type Changes, type Choose, type Copy } from './accountEngine.ts'
-import { AppSignIn, type Begun, type Finished, type Jar, type Renewed } from './appSignIn.ts'
+import { AppSignIn, type Begun, type External, type Finished, type Jar, type Renewed, type Way } from './appSignIn.ts'
 import { carry } from './carrier.ts'
 import { Credential } from './credential.ts'
 import type { Downloads } from './downloads.ts'
 import type { EngineProcess } from './engine.ts'
+import { type AskingPage, ProviderSignIn } from './providerSignIn.ts'
 import { proxyOf } from './proxy.ts'
 import { configurePlace } from './session.ts'
 import { serverAt } from './server.ts'
 import { clearAnswers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
 import { bridgeVersion } from '../shared/bridge.ts'
 import { metered } from './updates/here.ts'
+import type { Lang } from './strings.ts'
+import { openInBrowser } from './systemBrowser.ts'
 import type { Place } from './windows.ts'
 
 export interface Account {
@@ -28,6 +31,10 @@ export interface Account {
   // What the page asks for as it signs somebody in (apps.md §7.2).
   signIn(again: boolean): Promise<Begun>
   finishSignIn(): Promise<Finished>
+  // The same through a provider, in the system's browser; page waits for it.
+  external(way: Way, page: AskingPage): Promise<External>
+  // This window's page waits for it no more.
+  givesUpExternal(window: object): void
   renewSession(): Promise<Renewed>
   isSignedIn(): Promise<boolean>
   // The same without asking the page's session: also a person whose sign-in ends
@@ -59,6 +66,7 @@ export interface Copies {
 export interface AccountHost {
   server: string
   webRoot: string
+  lang: Lang
   downloads: Downloads
   // The files of the sign-in of this device, and of those that are still to be
   // ended.
@@ -90,7 +98,7 @@ const keys: Keys = {
 // How often it is looked whether the page's session has to be made anew.
 const often = 5 * 60_000
 
-export function accountPlace({ server, webRoot, downloads, credential: signInFile, endings: file, spawn, version, changed, copiesChanged, asks, forget }: AccountHost): Account {
+export function accountPlace({ server, webRoot, lang, downloads, credential: signInFile, endings: file, spawn, version, changed, copiesChanged, asks, forget }: AccountHost): Account {
   const ses = session.fromPartition('persist:account')
   const source = { place: 'account' as const, origin: () => server, running: () => true }
   configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
@@ -140,8 +148,9 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
         log,
       })
     : null
+  const at = serverAt(server, os)
   const signIn = new AppSignIn({
-    server: serverAt(server, os),
+    server: at,
     jar,
     credential,
     endings,
@@ -158,6 +167,15 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
       await ses.clearCache().catch((error: unknown) => log('could not clear the cache', error))
     },
     seal: () => carrier.seal(),
+    log,
+  })
+  const provider = new ProviderSignIn({
+    origin: server,
+    development: __DEV_SERVER__ !== null,
+    lang,
+    signIn,
+    ask: at.ask,
+    open: openInBrowser,
     log,
   })
   const carrier = carry(ses, {
@@ -233,6 +251,8 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
       if ('result' in finished && finished.result === 'done') engine?.follow(true)
       return finished
     },
+    external: (way, page) => provider.begin(way, page),
+    givesUpExternal: (window) => provider.stop(window),
     async renewSession() {
       const result = await signIn.renew()
       // Nothing waits for the answer: the page goes on with what the device has.
@@ -243,6 +263,7 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     // may refuse.
     signOut(keep, changes, choose) {
       if (going) return going
+      provider.stop()
       const { signal } = (stop = new AbortController())
       return (going = signIn
         .leave(() => signOut(leaving, keep), engine ? () => engine.leave(keep, changes, choose, { stop: signal }) : undefined)
@@ -263,6 +284,9 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
       },
       tail: () => engine.tail(),
     },
-    stop: (timeout) => engine?.stop(timeout) ?? Promise.resolve(),
+    stop(timeout) {
+      provider.stop()
+      return engine?.stop(timeout) ?? Promise.resolve()
+    },
   }
 }

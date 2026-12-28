@@ -232,12 +232,13 @@ export class Windows {
   }
 
   // Shows a window made over another (open()), which then closes: like any other, so
-  // one that holds text stays until the person has said what becomes of it.
-  replace(over: BrowserWindow, window: BrowserWindow): void {
+  // one that holds text stays until the person has said what becomes of it. goes: false
+  // when that one is to stay after all.
+  replace(over: BrowserWindow, window: BrowserWindow, goes: boolean): void {
     if (over.isFullScreen()) window.setFullScreen(true)
     this.recent = [window, ...this.recent.filter((w) => w !== window)]
     this.reveal(window)
-    void this.closeOne(over)
+    if (goes) void this.closeOne(over)
   }
 
   // Closes a window whose place another one that is open has taken.

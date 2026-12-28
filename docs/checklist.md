@@ -192,6 +192,28 @@ Built as the README says, against a test server.
   for the keychain.
 - A file over the server's size limit: the page says that it is too large.
 
+Through a provider (Google, Apple, GitHub, Microsoft, an organization's single sign-on), on a
+server that lets desktops sign in this way. The macOS and Windows columns are to be filled in;
+on Linux `npm test` and `test/app/providerSignIn.test.ts` cover what a stand-in for the browser can show.
+
+| Check | macOS | Windows |
+|---|---|---|
+| The button opens the default browser (Safari, Chrome, Edge and Firefox once each), also one that was not running | | |
+| After the sign-in the tab says to return to PetalBook, its address has no `code`, and nothing blocks `http://127.0.0.1` (HTTPS-only modes included) | | |
+| PetalBook is in front and signed in without another click; also when minimized, on another desktop or behind a full-screen browser. Windows may only flash the taskbar button: note it | | |
+| The system's firewall asks nothing | | |
+| The first address of the tab (`http://127.0.0.1:…/start/…`) leads on at once, in each browser, and is not said to have been opened twice; Reload and Back during the sign-in and after it do no harm | | |
+| Cancel in the app, then the same button again: a new tab, which signs in; the old tab does not | | |
+| The tab closed and nothing else done: after 10 minutes the page says that it expired | | |
+| The window that asked is closed, or the app quit, before the browser is done: nobody is signed in at the next start | | |
+| Cancel in the app, then "Use on this computer without an account", with the browser still open: this computer's pages come, and going on in the browser says that the sign-in has ended and signs in nobody. Sign In in the sidebar then leads back, and the same button works | | |
+| The last window is closed with the browser still open: nothing opens by itself when the browser goes on; the Dock's icon opens the sign-in page, which works | | does not apply |
+| Two windows: both show the person afterwards; a button pressed in the second ends the first's attempt | | |
+| Network off: no browser opens, and the page says that it did not work | | |
+| Settings: link another provider, and prove who you are again through one; the browser signed in as somebody else is refused | | |
+| No default browser (Linux: `xdg-mime` names none): the page says that it did not work, at once | does not apply | |
+| Linux, on X11 and Wayland, installed and as an AppImage: the browser comes to the front, and afterwards the app does | does not apply | does not apply |
+
 With an engine that keeps spaces (`PETALBOOK_DEV_ENGINE`), and a space kept on this computer:
 
 - With the network off: write, quit, start, read and write again. With the network back,

@@ -9,7 +9,7 @@ export const unsentChannel = 'petalbook:unsent'
 // `places.open` (below) is listed only where there is another place.
 const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
 // Of the server's windows. The last is only listed: the one before takes `keep`.
-const ofAccount = ['account.signIn', 'signin.finish', 'account.renew', 'account.signOut', 'account.signOut.keep'] as const
+const ofAccount = ['account.signIn', 'signin.finish', 'signin.external', 'account.reauthenticate', 'account.renew', 'account.signOut', 'account.signOut.keep'] as const
 // Of those too, in a build whose engine keeps spaces of the server on this device.
 // `account.signOut.export` is only listed: `account.signOut` takes `changes` then.
 const ofCopies = ['copies.list', 'copies.set', 'copies.export', 'account.signOut.export', 'account.signOut.cancel', 'engine.restart'] as const

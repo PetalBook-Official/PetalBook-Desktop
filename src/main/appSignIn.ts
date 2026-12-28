@@ -70,15 +70,37 @@ export type Renewed = 'ok' | 'ended' | 'offline'
 export type Begun = { result: Renewed } | { result: 'refused'; code: string }
 export type Finished = { result: 'done' } | { result: 'failed'; code?: string } | { needs: string; layer?: string; termsUrl?: string; privacyUrl?: string; version?: string }
 
+// What the page asks a provider for: a sign-in, an invitation, or, as the device that
+// is signed in, a link (its ticket), who the person is (again), or the sign-in that an
+// organization asks for (tenant).
+export interface Way {
+  provider: string
+  address?: string
+  invite?: string
+  link?: string
+  tenant?: string
+  again?: true
+}
+export type External = { result: 'signedIn' | 'canceled' } | { result: 'failed'; code?: string }
+export interface AskedFor {
+  way: Way
+  attempt: Attempt
+  // The one made in the attempt before the browser was opened.
+  session: string | null
+}
+
 // attempt: how long one is begun with, and how long the server knows it (30
 // minutes); one that ends while the person types is of no use. repeat: how long
 // the end of a sign-in can be asked for again. early: a session is renewed so
 // long before it ends, as pictures and streams of events do not ask for it.
 // arrives: how long a session the server gave may take to be among the cookies.
-export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000, arrives: 5_000 }
+// tells: how long the server is waited for when it is only told something.
+export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000, arrives: 5_000, tells: 3_000 }
 
 interface Attempt {
   secret: string
+  // What it is called in an address; no secret.
+  name: string
   until: number
   known: number
   // The last session that was made in it: the page is then the new person's. come:
@@ -137,7 +159,9 @@ const givenOf = (answer: Answer): Closing['given'] => {
   const id = (answer.json?.['device'] as { id?: unknown } | undefined)?.id
   return tokens && typeof id === 'string' && id !== '' ? { device: id, tokens } : null
 }
-const failed = (code?: string | null): Finished => ({ result: 'failed', ...(code ? { code } : {}) })
+const failed = (code?: string | null): { result: 'failed'; code?: string } => ({ result: 'failed', ...(code ? { code } : {}) })
+const canceled: External = { result: 'canceled' }
+const ofDevice = (way: Way) => way.again === true || way.link !== undefined
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` })
 
 // The session that a Set-Cookie header sets; null for another cookie, or one that
@@ -241,26 +265,35 @@ export class AppSignIn {
 
   // again: the server no longer knows the one that is open.
   begin(again: boolean): Promise<Begun> {
-    return this.inTurn(async () => {
-      if (again) this.attempt = null
-      if (this.attempt && !this.attempt.adopted && this.now() < this.attempt.until) return { result: 'ok' }
-      const { device, jar, credential } = this.host
-      const from = this.now()
-      const known = credential.held.device
-      const answer = await this.ask('POST', '/api/app/signin', { json: { client: 'desktop', os: device.os, deviceName: device.name, ...(known ? { device: known } : {}) } }).catch(() => null)
-      const secret = answer?.status === 200 ? word(answer, 'secret') : null
-      this.refusal = answer && codeOf(answer)
-      this.plain = answer?.status === 404 && this.refusal === 'not_found'
-      if (secret) {
-        const here = await jar.session()
-        const own = here && here.value !== this.entered && !credential.held.refresh ? here.value : null
-        this.attempt = { secret, until: from + signInTimes.attempt, known: from + signInTimes.known, session: null, come: 0, own, adopted: false }
-        return { result: 'ok' }
-      }
-      // The page goes on by itself, as it does without this call.
-      if (this.plain) return { result: 'ended' }
-      return this.refusal ? { result: 'refused', code: this.refusal } : { result: 'offline' }
-    })
+    return this.inTurn(() => this.begins(again))
+  }
+
+  private async begins(again: boolean): Promise<Begun> {
+    if (again) this.attempt = null
+    if (this.attempt && !this.attempt.adopted && this.now() < this.attempt.until) return { result: 'ok' }
+    const { jar, credential } = this.host
+    const { answer, attempt } = await this.attempts()
+    this.refusal = answer && codeOf(answer)
+    this.plain = answer?.status === 404 && this.refusal === 'not_found'
+    if (attempt) {
+      const here = await jar.session()
+      const own = here && here.value !== this.entered && !credential.held.refresh ? here.value : null
+      this.attempt = { ...attempt, own }
+      return { result: 'ok' }
+    }
+    // The page goes on by itself, as it does without this call.
+    if (this.plain) return { result: 'ended' }
+    return this.refusal ? { result: 'refused', code: this.refusal } : { result: 'offline' }
+  }
+
+  private async attempts(headers?: Record<string, string>, more: object = {}): Promise<{ answer: Answer | null; attempt: Attempt | null }> {
+    const { device, credential } = this.host
+    const from = this.now()
+    const known = credential.held.device
+    const json = { client: 'desktop', os: device.os, deviceName: device.name, ...(known ? { device: known } : {}), ...more }
+    const answer = await this.ask('POST', '/api/app/signin', { json, ...(headers ? { headers } : {}) }).catch(() => null)
+    const secret = answer?.status === 200 ? word(answer, 'secret') : null
+    return { answer, attempt: secret && answer ? { secret, name: word(answer, 'attempt') ?? '', until: from + signInTimes.attempt, known: from + signInTimes.known, session: null, come: 0, own: null, adopted: false } : null }
   }
 
   finish(): Promise<Finished> {
@@ -326,6 +359,98 @@ export class AppSignIn {
     this.anew = true
     this.shut = false
     this.say(null)
+  }
+
+  // ---- A provider, in the system's browser (providerSignIn.ts)
+
+  // The attempt to open the browser for, or why there is none.
+  asks(way: Way): Promise<AskedFor | External> {
+    return this.inTurn(async () => {
+      if (ofDevice(way)) return this.asksAsDevice(way)
+      const begun = await this.begins(false)
+      const { attempt } = this
+      if (begun.result === 'ok' && attempt?.name) return { way, attempt, session: attempt.session }
+      return failed(begun.result === 'refused' ? begun.code : begun.result === 'offline' ? null : 'provider_unavailable')
+    })
+  }
+
+  private async asksAsDevice(way: Way): Promise<AskedFor | External> {
+    if (!(await this.settled())) return failed()
+    const { tenant, link } = way
+    let refused: string | undefined
+    for (let i = 0; ; i++) {
+      let token: string
+      try {
+        token = await this.accessToken(refused)
+      } catch (error) {
+        if (error instanceof Over) return failed('unauthenticated')
+        if (error instanceof Away) return failed()
+        throw error
+      }
+      const { answer, attempt } = await this.attempts(bearer(token), { ...(tenant ? { tenant } : {}), ...(link ? { link } : {}) })
+      if (attempt) return attempt.name ? { way, attempt, session: null } : failed('provider_unavailable')
+      const code = answer && codeOf(answer)
+      if (i > 0 || answer?.status !== 401 || !code?.startsWith('token_')) return failed(code)
+      refused = token
+    }
+  }
+
+  // The browser was opened for it and nobody came back. The server may have forgotten
+  // the attempt, and has then said so there alone: the next way in begins another,
+  // unless somebody is in this one.
+  givesUp({ way, attempt }: AskedFor, evenEntered = false): void {
+    if (!ofDevice(way) && this.attempt === attempt && (evenEntered || attempt.session === null)) this.attempt = null
+  }
+
+  // What the browser was opened for is over at the server too: a code that is none ends it
+  // there. A server that does not hear it forgets it by itself. In an attempt that goes on
+  // it has to arrive before the next address, which it would end otherwise.
+  async ends({ attempt }: AskedFor): Promise<void> {
+    const tell = async () => {
+      const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(signInTimes.tells)])
+      await this.host.server.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code: '' }, signal }).catch(() => {})
+    }
+    await (this.attempt === attempt ? this.inTurn(tell) : tell())
+  }
+
+  // What the browser came back with. redirect: the address it came to. isOver: nobody waits for it any more.
+  redeem(asked: AskedFor, code: string, verifier: string, redirect: string, isOver: () => boolean): Promise<External> {
+    return this.inTurn(async () => {
+      const { way, attempt } = asked
+      if (isOver()) return canceled
+      if (!ofDevice(way)) {
+        if (this.attempt !== attempt || attempt.adopted) return failed('expired')
+        // Signed in otherwise meanwhile.
+        if (attempt.session !== asked.session) return canceled
+      }
+      const answer = await this.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code, verifier, redirect_uri: redirect } }).catch(() => null)
+      if (isOver() || this.stop.signal.aborted) return canceled
+      if (answer?.status !== 204) {
+        const why = answer && (word(answer, 'error') === 'signin_failed' ? word(answer, 'code') : codeOf(answer))
+        if (why && why !== 'signin_expired') return failed(why)
+        // The code is good once, so an answer that was lost cannot be asked for again.
+        this.givesUp(asked, true)
+        return failed(why && 'expired')
+      }
+      if (way.tenant !== undefined || way.link !== undefined) return { result: 'signedIn' }
+      const { jar } = this.host
+      const given = answer.cookies.map((c) => sessionIn(c, jar.name, this.now())).findLast((s) => s !== null)
+      if (!given) return failed()
+      if (way.again) return this.again(attempt, given.value)
+      if (!this.gives(given.value, attempt.secret)) return failed('expired')
+      await jar.set({ value: given.value, until: null })
+      return { result: 'signedIn' }
+    })
+  }
+
+  // The same person on the same device, with new tokens. The page keeps its session
+  // until there is the new one.
+  private async again(attempt: Attempt, session: string): Promise<External> {
+    const why = await this.close({ of: attempt, session, until: this.now() + signInTimes.repeat, asked: false, given: null })
+    if (why) return 'needs' in why ? failed('signin_unfinished') : why.result === 'failed' ? why : failed()
+    const next = await this.session().catch(() => null)
+    if (!next) return failed()
+    return (await this.show(next)) ? { result: 'signedIn' } : canceled
   }
 
   // ---- By itself
