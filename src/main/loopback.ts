@@ -58,9 +58,9 @@ const texts = {
     twice: ['登录已终止', '此登录被打开了两次，为保障安全已终止。请返回 PetalBook 重新登录。'],
   },
 } as const
-// The look of the app's own views (pages/shell.css): the mark over a card in the middle, light or dark.
+// The look of the app's sign-in page: the mark on a card in the middle, which stands out from its ground, light or dark.
 const style =
-  ':root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:light-dark(#fff,#0a0a0a);color:light-dark(#171717,#f5f5f5)}main{box-sizing:border-box;width:100%;max-width:360px;display:flex;flex-direction:column;align-items:center;padding:40px 24px;text-align:center;border:1px solid light-dark(#e5e5e5,#262626);border-radius:16px}.mark{width:72px;height:72px}.name{width:148px;height:23px;margin-top:16px}.name path{fill:light-dark(#1a1a1a,#f5f5f5)}h1{margin:28px 0 8px;font-size:20px;line-height:1.4;text-wrap:balance}p{margin:0;opacity:.75;text-wrap:pretty}'
+  ':root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:radial-gradient(60rem 32rem at 50% -6rem,light-dark(#be185d2e,#be185d38),transparent) no-repeat light-dark(#f4f2f3,#0a0a0a);color:light-dark(#171717,#f5f5f5)}main{box-sizing:border-box;width:100%;max-width:360px;display:flex;flex-direction:column;align-items:center;padding:40px 24px;text-align:center;background:light-dark(#fff,#1a1a1a);border:1px solid light-dark(#e2dee0,#333);border-radius:16px;box-shadow:0 1px 2px light-dark(#0000000f,#0006),0 12px 32px light-dark(#0000001a,#0006)}.mark{width:72px;height:72px}.name{width:148px;height:23px;margin-top:16px}.name path{fill:light-dark(#1a1a1a,#f5f5f5)}h1{margin:28px 0 8px;font-size:20px;line-height:1.4;text-wrap:balance}p{margin:0;color:light-dark(#525252,#b5b5b5);text-wrap:pretty}'
 // The logo, from the pages of the shell (in the bundle beside it, from the sources one up).
 const pages = typeof __dirname === 'string' ? join(__dirname, 'pages') : join(import.meta.dirname, '..', 'pages')
 let logo: string | undefined
