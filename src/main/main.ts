@@ -14,6 +14,7 @@ import { accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
 import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
+import { staysWithoutWindow } from './closing.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
 import { Supervisor, times, TooLate } from './engine.ts'
@@ -213,6 +214,7 @@ async function run(): Promise<void> {
     const later = updates.later()
     const text =
       step === 'ready' ? s.updateReady : step === 'downloading' || later ? s.updateComing : step === 'available' ? (mode === 'tell' ? s.updateTell : s.updateMetered) : problem ? s.updateFailed : s.updateNone
+    if (!quitting && windows.list().length === 0) showLast()
     const window = windows.current()
     if (window && !quitting) await dialog.showMessageBox(window, { type: 'info', message: text.replace('{version}', next ?? later ?? version), noLink: true })
   }
@@ -251,6 +253,7 @@ async function run(): Promise<void> {
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'copies.changed', news)
         },
         changed: (user) => {
+          fitMenu()
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
         },
         asks: () => {
@@ -285,6 +288,11 @@ async function run(): Promise<void> {
       // Somebody who is signed in, with a window of the account open, starts there.
       if (account) settings.lastPlace = last === 'local' && account.isKnown() && windows.list('account').length > 0 ? 'account' : last
       save()
+    },
+    staysOpen: staysWithoutWindow(process.platform, { packaged: app.isPackaged, told: app.commandLine.getSwitchValue('without-window') }),
+    emptied: () => {
+      // As at the end of the app: what the pages kept is on the disk.
+      if (!quitting) flushPages()
     },
     quit: () => void quit({ ask: true }),
     closingOne: (window) => downloads.giveUp(window),
@@ -438,6 +446,7 @@ async function run(): Promise<void> {
   app.on('second-instance', (_event, argv: string[] = []) => {
     if (quitting) again = true
     else if (argv.includes(newWindowSwitch)) return newWindow()
+    if (!quitting && windows.list().length === 0) return showLast()
     windows.focus()
   })
   powerMonitor.on('shutdown', (event?: Electron.Event) => {
@@ -630,6 +639,7 @@ async function run(): Promise<void> {
 
   // Another window on the place of the one in use.
   function newWindow(): void {
+    if (!quitting && windows.list().length === 0) return showLast()
     const from = windows.current()
     const place = from && windows.placeOf(from.webContents)
     if (quitting || !from || !place) return
@@ -637,6 +647,11 @@ async function run(): Promise<void> {
     // window that says so comes forward.
     if (from === startView.current() || (place.id === 'local' && (!engine.ready || crashView.covers(from)))) return windows.focus(from)
     windows.openFrom(`${place.origin()}/`, place, from)
+  }
+  // With every window closed: one of the place used last, where it was.
+  function showLast(): void {
+    if (account && windows.placeUsedLast() === 'account') showAccount(account.place)
+    else showLocalPages()
   }
   // The engine starts when this computer's pages are first asked for.
   function showLocalPages(): void {
@@ -845,7 +860,7 @@ async function run(): Promise<void> {
           settings: () => {
             const window = uncovered()
             if (window) return window.webContents.send(eventChannel, 'menu.command', { id: 'preferences' })
-            // On macOS the menu is there without a window.
+            // The menu may be there without a window.
             if (!windows.current()) windows.openStart('/settings')
           },
           saveFile: () => {
@@ -896,6 +911,13 @@ async function run(): Promise<void> {
     ),
   )
 
+  // macOS: the icon in the Dock was clicked. It also says so as the app starts, and where a
+  // window is only out of sight the system brings it back.
+  let started = false
+  app.on('activate', () => {
+    if (started && !quitting && windows.list().length === 0) showLast()
+  })
+
   app.dock?.setMenu(Menu.buildFromTemplate([{ label: s.newWindow, click: newWindow }]))
   // Run from the sources, the program is Electron's, which is told where the app is.
   if (process.platform === 'win32') app.setUserTasks(jumpTasks(process.execPath, app.isPackaged ? [] : [app.getAppPath()], s))
@@ -920,7 +942,8 @@ async function run(): Promise<void> {
   }
   app.on('browser-window-created', (_event, window) => {
     window.on('focus', fitMenu)
-    window.on('closed', fitMenu)
+    // Once it is no longer one of the app's.
+    window.on('closed', () => setImmediate(fitMenu))
     window.webContents.on('did-navigate', fitMenu)
   })
   ipcMain.on(commandsChannel, (event, listens: unknown) => {
@@ -970,8 +993,10 @@ async function run(): Promise<void> {
     if (inAccount) updates?.started()
     // Also with this computer's pages in front: a sign-out may have to be ended.
     await account.start()
+    started = true
     if (inAccount) return showAccount(account.place)
   }
+  started = true
   await openLocal()
   if (smokeTest && engine.ready) await smoke()
 }

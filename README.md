@@ -124,6 +124,12 @@ from Linux `--mac zip` packages without the signature, so it is not for use.
 试验时用 `--data-root=/绝对路径` 指到别的数据目录。
 For trials, `--data-root=/absolute/path` uses another data directory.
 
+在 macOS 上关掉最后一个窗口后应用留在程序坞，其他系统上则退出。从源码运行时，`--without-window=stay`
+或 `--without-window=quit` 可以在任何系统上试用其中一种。
+On macOS the app stays in the Dock when its last window is closed; elsewhere it quits. A
+run from the sources can try either on any system with `--without-window=stay` or
+`--without-window=quit`.
+
 **升级 Core / Raising Core**：只改 `core.json`（版本和每个产物的 SHA-256），然后跑
 上面的检查。Change `core.json` only (the version and each artefact's SHA-256),
 then run the checks above.

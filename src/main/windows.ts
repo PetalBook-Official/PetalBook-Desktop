@@ -57,6 +57,10 @@ export interface WindowsHost {
   savedPlaces(): SavedWindow[]
   // last: whose window was used last.
   savePlaces(places: SavedWindow[], last: Place['id']): void
+  // The app goes on without a window (closing.ts).
+  staysOpen: boolean
+  // The last window has gone, and the app goes on.
+  emptied(): void
   // The last window is being closed: the whole app quits.
   quit(): void
   // A window is about to be asked to close.
@@ -188,6 +192,10 @@ export class Windows {
     const url = `${this.places.get(window)?.origin()}${path}`
     // Not from inside the event that asks for this.
     setImmediate(() => !window.isDestroyed() && void this.show(url, window))
+  }
+
+  placeUsedLast(): Place['id'] {
+    return this.lastPlace.id
   }
 
   // The place of the last window. One whose engine never ran has no address: then
@@ -386,6 +394,7 @@ export class Windows {
       event.preventDefault()
       if (this.all.size > 1) return void this.closeOne(window)
       this.savePlaces()
+      if (this.host.staysOpen) return void this.closeOne(window)
       this.last.add(window)
       this.host.closingOne(window)
       this.host.quit()
@@ -403,8 +412,10 @@ export class Windows {
       // Not at once: a taskbar or a dock closes all one after the other, and then
       // they are all to come back.
       this.saveSoon(1_000)
+      if (this.all.size > 0) return
+      if (this.host.staysOpen) this.host.emptied()
       // Not reached by closing the last window, which quits first.
-      if (this.all.size === 0) this.host.quit()
+      else this.host.quit()
     })
     // Windows: the person logs out or shuts down.
     window.on('query-session-end', (event) => {

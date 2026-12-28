@@ -201,14 +201,14 @@ async function devApp(dir: string, origin: string, keeps = false): Promise<strin
 }
 
 // first: a file that runs in the main process before the app's own code.
-async function launch(dir: string, app: string, started: ChildProcess[], first?: string): Promise<Run> {
+async function launch(dir: string, app: string, started: ChildProcess[], first?: string, switches: string[] = []): Promise<Run> {
   const home = join(dir, 'home')
   mkdirSync(home, { recursive: true })
   const electron = await _electron.launch({
     executablePath: electronPath,
     chromiumSandbox: true,
     cwd: app,
-    args: [...(first ? ['-r', first] : []), '.', ...args(join(dir, 'data'))],
+    args: [...(first ? ['-r', first] : []), '.', ...args(join(dir, 'data')), ...switches],
     env: {
       ...(process.env as Record<string, string>),
       ...(process.platform === 'linux'
@@ -1022,6 +1022,65 @@ test('Settings is off on the sign-in page, and works in the pages', async (t) =>
   await next.page.locator('#user').waitFor()
   await until(async () => !(await next.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled)), 'the item off')
   await quit(next)
+})
+
+// As on macOS: the app stays in the Dock.
+test('with every window closed the app goes on, and its icon opens the place used last', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  let run = await launch(own.dir, folder, started, undefined, ['--without-window=stay'])
+  const count = async () => (await inSight(run)).length
+  const closeAll = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
+  const click = () => run.electron.evaluate(({ app }) => void app.emit('activate', {}, false))
+  const accountPage = async () => {
+    await until(() => run.electron.windows().some((w) => w.url() === `${origin}/`) && startScreen(run.electron) === undefined, 'the account')
+    const page = run.electron.windows().find((w) => w.url() === `${origin}/`)!
+    await page.locator('#text').waitFor()
+    return page
+  }
+  const settingsOn = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled)
+  await signIn(run.page)
+  const { bounds } = (await inSight(run))[0]!
+  // What was just typed goes with the window, as at the end of the app.
+  await run.page.locator('#text').fill('written before the last window went')
+  await closeAll()
+  await until(async () => (await count()) === 0, 'no window')
+  await until(settingsOn, 'the settings of a window to come')
+  await click()
+  const page = await accountPage()
+  assert.equal(await page.locator('#text').inputValue(), 'written before the last window went')
+  assert.deepEqual((await inSight(run)).map((w) => w.bounds), [bounds])
+
+  // The place used last is this computer's, whose engine still runs.
+  assert.equal(await openPlace(page, { id: 'local' }), 'ok')
+  await localPage(run)
+  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  await run.electron.evaluate(({ BrowserWindow }, origin) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith(origin))!.close(), origin)
+  await until(async () => (await count()) === 1, 'the account’s window closed')
+  await closeAll()
+  await until(async () => (await count()) === 0, 'no window')
+  await click()
+  await click()
+  await localPage(run)
+  await until(() => isAlone(run, isLocal), 'this computer’s pages, once')
+
+  // Quit with none open: at the next start there is one, of the same place.
+  await closeAll()
+  await until(async () => (await count()) === 0, 'no window')
+  await quit(run)
+  run = await launch(own.dir, folder, started, undefined, ['--without-window=stay'])
+  await until(() => isAlone(run, isLocal), 'this computer’s pages at the next start')
+
+  // Signed out by the server while no window is open: the icon leads to the sign-in.
+  await menu(run, ['Your Account', '你的账号'])
+  const again = await accountPage()
+  await again.evaluate(() => fetch('/api/logout', { method: 'POST' }))
+  await closeAll()
+  await until(async () => (await count()) === 0, 'no window')
+  await click()
+  await until(() => run.electron.windows().some((w) => w.url() === `${origin}/`) && startScreen(run.electron) === undefined, 'the account')
+  await run.electron.windows().find((w) => w.url() === `${origin}/`)!.locator('#user').waitFor()
+  await quit(run)
 })
 
 test('a sign-in page that holds text stays, and so does one whose place cannot be opened', { skip: process.platform === 'win32' }, async (t) => {

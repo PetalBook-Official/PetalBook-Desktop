@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
 import { contextTemplate, jumpTasks, menuTemplate, type MenuActions, settingsWork } from '../src/main/menu.ts'
-import { closeWindows } from '../src/main/closing.ts'
+import { closeWindows, staysWithoutWindow } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
 import { Typing, typingTimes } from '../src/main/typing.ts'
@@ -85,6 +85,17 @@ test('Settings is off while the page that is shown cannot open them', () => {
   // macOS, with every window closed: one is made for them, unless it would ask to sign in.
   assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: true }), true)
   assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: false }), false)
+})
+
+test('only macOS goes on without a window, but for a run from the sources that is told otherwise', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const usual = platform === 'darwin'
+    for (const packaged of [true, false]) assert.equal(staysWithoutWindow(platform, { packaged, told: '' }), usual, platform)
+    for (const told of ['stay', 'quit']) {
+      assert.equal(staysWithoutWindow(platform, { packaged: true, told }), usual, platform)
+      assert.equal(staysWithoutWindow(platform, { packaged: false, told }), told === 'stay', platform)
+    }
+  }
 })
 
 // Dots say that the item asks for more before anything happens.

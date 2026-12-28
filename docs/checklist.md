@@ -15,7 +15,9 @@ system's version at the top of its column, and "ok" or what happened.
 | With reduced motion: no bar, only the line, and the interface comes without a fade | | | |
 | With a screen reader: the line of a slow start and the failure are spoken | | | |
 | Quit from the menu; no `petalbook-engine` process is left | | ok, about 0.9 s | |
-| Close the last window; the same | | ok (Alt+F4 just after typing), about 2 s | |
+| Close the last window; the same (on macOS the next row) | | ok (Alt+F4 just after typing), about 2 s | |
+| macOS: close the last window (Cmd+W, the red button) just after typing: the app stays in the Dock with its menus, and `petalbook-engine` goes on; a click on the icon opens one window, of the place used last, where it was, with the text. The same with New Window (Cmd+N, the menu of the icon), Settings… and Check for Updates…, and after hiding (Cmd+H) or minimizing a window, which comes back and no second one with it | | not on Windows | not on Linux |
+| macOS, with no window open: Cmd+Q ends the app and the engine; so do Quit in the menu of the icon, logging out and shutting down; with a download under way the question comes on a new window; Restart to Update installs and opens the app again. The app opened anew while it runs (Finder, Spotlight) opens one window | | not on Windows | not on Linux |
 | Type and quit at once; start again: the text is there | | ok, 3 of 3, about 2 s; an earlier try lost its last two letters, perhaps because the click overtook the keys | |
 | Kill the app (Force Quit, Task Manager, `kill -9`) while typing: the engine is gone within a second | | ok, 0.5 s; the text is there up to about the kill | |
 | Kill `petalbook-engine` while typing: the stopped view, Restart, the text is there | | Was wrong: the view took the keyboard in mid-word and a space pressed Restart. Now ok: it waits for a pause, all the text is there | |

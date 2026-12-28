@@ -3,6 +3,12 @@
 // it within a few seconds, so the close is asked again until it is let.
 import type { Clock } from './engine.ts'
 
+// Whether the app goes on without a window, as is usual on macOS: it stays in the Dock,
+// and its icon opens a window again. A run from the sources may be told otherwise with
+// --without-window=stay or =quit, to try either on any system.
+export const staysWithoutWindow = (platform: NodeJS.Platform, run: { packaged: boolean; told: string }): boolean =>
+  !run.packaged && (run.told === 'stay' || run.told === 'quit') ? run.told === 'stay' : platform === 'darwin'
+
 export interface Closable {
   isDestroyed(): boolean
   close(): void

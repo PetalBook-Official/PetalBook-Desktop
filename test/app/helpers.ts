@@ -35,7 +35,8 @@ export function args(data: string): string[] {
   // Without a display Chromium's attempt to use the GPU fails, and on a busy
   // computer it then sometimes draws nothing at all: no attempt is made.
   // And nothing is written to the keyring of whoever runs the tests.
-  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu', '--password-store=basic'] : []), `--data-root=${data}`]
+  // Closing the last window ends the app on macOS too, as the tests expect.
+  return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu', '--password-store=basic'] : []), `--data-root=${data}`, '--without-window=quit']
 }
 
 export function trial(): Trial {
