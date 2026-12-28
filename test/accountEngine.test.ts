@@ -579,6 +579,11 @@ test('keeping, removing and saving a space; refusals have no more than their wor
   await engine.set('s2', true, false)
   disk.refuses['drop'] = ['unsent']
   await assert.rejects(engine.set('s1', false, false), (error) => refused('unsent')(error) && !String(error).includes('somebody'))
+  // No room for a copy: the page says so (server-spaces-offline.md §7). Any other word is no more than failed.
+  disk.refuses['keep'] = ['disk_full', 'offline']
+  await assert.rejects(engine.set('s3', true, false), (error) => refused('disk_full')(error) && !String(error).includes('somebody'))
+  await assert.rejects(engine.set('s3', true, false), refused('failed'))
+  disk.calls.splice(-2)
   await engine.set('s1', false, true)
   assert.deepEqual(disk.calls.slice(-3), [['keep', { space: 's2' }], ['drop', { space: 's1', sure: false }], ['drop', { space: 's1', sure: true }]])
   await assert.rejects(engine.export('s1', async () => null), refused('canceled'))

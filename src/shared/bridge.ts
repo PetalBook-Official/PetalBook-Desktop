@@ -36,8 +36,8 @@ export const copiesArgument = '--petalbook-keeps-spaces'
 export const eventsOf = (of: Of): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'update.changed', ...(of === 'local' ? [] : ['account.changed']), ...(of === 'copies' ? ['copies.changed'] : [])]
 export const eventChannel = 'petalbook:event'
 
-// The last two: something of the kept spaces is not on the server; the person closed
-// the window that asks for a folder.
-export type ErrorCode = 'unsupported' | 'denied' | 'failed' | 'unsent' | 'canceled'
+// The last three: something of the kept spaces is not on the server; the person closed
+// the window that asks for a folder; this computer has no room for a copy.
+export type ErrorCode = 'unsupported' | 'denied' | 'failed' | 'unsent' | 'canceled' | 'disk_full'
 // Electron's invoke drops the fields of an error, so it crosses as a value.
 export type Answer = { ok: true; value: unknown } | { ok: false; code: ErrorCode; message: string }

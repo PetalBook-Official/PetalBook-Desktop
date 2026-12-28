@@ -135,6 +135,15 @@ test('the texts stay when the person keeps them, and what else the pages stored 
   assert.equal(existsSync(file), false)
 })
 
+// The web keeps each change of a text in a table of the database as well, which
+// goes with the last answers: the storage is on its way to the disk before.
+test('the texts are put on disk before the databases go', async (t) => {
+  const { log, signIn, run } = device(t)
+  signIn('one')
+  await signOut(run().host, true)
+  assert.ok(log.indexOf('storage written') >= 0 && log.indexOf('storage written') < log.indexOf(answers), log.join(', '))
+})
+
 test('somebody signs in right after a sign-out: nothing of that sign-out is done again', async (t) => {
   const { log, jar, signIn, run } = device(t)
   signIn('one')

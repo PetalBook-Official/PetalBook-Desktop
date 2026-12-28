@@ -11,7 +11,7 @@ import type { EngineProcess } from './engine.ts'
 import { proxyOf } from './proxy.ts'
 import { configurePlace } from './session.ts'
 import { serverAt } from './server.ts'
-import { answers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
+import { clearAnswers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
 import { bridgeVersion } from '../shared/bridge.ts'
 import { metered } from './updates/here.ts'
 import type { Place } from './windows.ts'
@@ -149,8 +149,7 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     async another() {
       forget()
       // The page clears them too, but only once it has read whose session it has.
-      const clear = () => ses.clearStorageData(answers)
-      await clear().catch(clear)
+      await clearAnswers(ses)
       await ses.clearCache().catch((error: unknown) => log('could not clear the cache', error))
     },
     seal: () => carrier.seal(),

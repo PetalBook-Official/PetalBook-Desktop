@@ -434,15 +434,23 @@ async function removeCookies({ storage: { cookies }, origin }: LeavingHost): Pro
 // What the pages keep beside the texts that were not sent, which are in
 // localStorage: the server's last answers (Core's lib/lastAnswers). They would be
 // shown to whoever starts the app next without a network.
-export const answers: Electron.ClearStorageDataOptions = { storages: ['indexdb', 'cachestorage', 'serviceworkers'] }
+const answers: Electron.ClearStorageDataOptions = { storages: ['indexdb', 'cachestorage', 'serviceworkers'] }
+
+// The web keeps each change of a text in a table of the database as well (Core's
+// lib/lastingStorage), for an app that ends before its storage is on the disk. The
+// table goes with the last answers, so the storage is written first.
+export async function clearAnswers(storage: Pick<Storage, 'clearStorageData' | 'flushStorageData'>): Promise<void> {
+  storage.flushStorageData()
+  const clear = () => storage.clearStorageData(answers)
+  await clear().catch(clear)
+}
 
 // The cookies are gone: clears the rest, but for the texts if the person keeps
 // them. page: one is there, and says after the answer that nobody is signed in.
 async function finish(host: LeavingHost, keep: boolean, page: boolean): Promise<void> {
   const { storage, endings, log } = host
-  const clear = () => storage.clearStorageData(keep ? answers : undefined)
-  const cleared = await clear()
-    .catch(clear)
+  const all = () => storage.clearStorageData()
+  const cleared = await (keep ? clearAnswers(storage) : all().catch(all))
     .then(
       () => true,
       (error: unknown) => (log('could not clear what the pages stored', error), false),

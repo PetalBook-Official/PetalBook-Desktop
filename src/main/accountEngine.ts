@@ -14,7 +14,7 @@ import { call, Fault, forPage, type PageAnswer, type PageRequest } from './engin
 
 // Why a call of the page's came to nothing.
 export class Refusal extends Error {
-  readonly code: 'unsent' | 'canceled' | 'failed'
+  readonly code: 'unsent' | 'canceled' | 'disk_full' | 'failed'
   constructor(code: Refusal['code']) {
     super(code)
     this.code = code
@@ -444,7 +444,16 @@ export class AccountEngine {
   // `copies.set`.
   async set(space: string, keep: boolean, sure: boolean): Promise<void> {
     if (this.isLeaving) throw new Refusal('failed')
-    await this.asked((ready) => (keep ? call(ready, 'keep', { space }) : call(ready, 'drop', { space, sure })))
+    await this.asked(async (ready) => {
+      try {
+        await (keep ? call(ready, 'keep', { space }) : call(ready, 'drop', { space, sure }))
+      } catch (error) {
+        // The page asks to free up space.
+        if (wordOf(error) !== 'disk_full') throw error
+        this.host.log('a call of the page', 'disk_full')
+        throw new Refusal('disk_full')
+      }
+    })
   }
 
   // `copies.export`: resolves once the files are where the person chose.

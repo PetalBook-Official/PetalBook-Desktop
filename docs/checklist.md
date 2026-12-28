@@ -189,6 +189,8 @@ With an engine that keeps spaces (`PETALBOOK_DEV_ENGINE`), and a space kept on t
 - Sign out with changes that are not sent: send them, save them as files (the system's
   dialog for a folder), delete them. Afterwards `account/` has nothing of the person. Sign in
   as somebody else: nothing of the person before is shown.
+- Keep a space with no room left for its copy (the data folder on a small, full disk):
+  the page says to free up space, not only that it failed.
 - Sleep for ten minutes with the lid closed, and wake on another network: what was written is
   sent within a minute.
 - Behind a proxy set in the system, also one from an automatic configuration: the space is
