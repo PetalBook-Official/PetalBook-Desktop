@@ -919,9 +919,10 @@ test('a window of each place, quit and start again: one of each, not more', asyn
   }
 })
 
-// Every window that is on the screen: its page's address, its place and size.
+// Every window that is on the screen: its page's address, its place and size. (One on its
+// way out may still be listed, with its contents gone.)
 const inSight = (run: Run) =>
-  run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).map((w) => ({ url: w.webContents.getURL(), bounds: w.getBounds() })))
+  run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && w.webContents && !w.webContents.isDestroyed() && w.isVisible()).map((w) => ({ url: w.webContents.getURL(), bounds: w.getBounds() })))
 const openPlace = (page: Page, payload: object) =>
   page.evaluate((payload) => (window as any).petalbookShell.call('places.open', payload).then(() => 'ok', (e: { code: string }) => e.code) as Promise<string>, payload)
 const listPlaces = (page: Page) => page.evaluate(() => (window as any).petalbookShell.call('places.list') as Promise<{ id: string; used: boolean }[]>)

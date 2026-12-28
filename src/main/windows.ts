@@ -104,7 +104,8 @@ export class Windows {
   private saving: NodeJS.Timeout | undefined
   // The window each one was asked from.
   private readonly openers = new WeakMap<BrowserWindow, BrowserWindow>()
-  // The place of the window that went last.
+  // The place of the window used last. Of several that close together it is known as the
+  // first begins to: which of them is gone last says nothing.
   private lastPlace: Place
 
   constructor(host: WindowsHost) {
@@ -401,7 +402,7 @@ export class Windows {
     })
     window.on('closed', () => {
       this.all.delete(window)
-      this.lastPlace = place
+      if (!this.closing.has(window)) this.lastPlace = place
       this.places.delete(window)
       this.closing.delete(window)
       this.last.delete(window)
@@ -455,6 +456,7 @@ export class Windows {
   }
 
   private async closeOne(window: BrowserWindow): Promise<void> {
+    if (this.closing.size === 0) this.lastPlace = this.places.get(this.recent[0] ?? window) ?? this.lastPlace
     this.closing.add(window)
     this.host.closingOne(window)
     if (!(await closeWindows([window], { ask: () => this.host.ask(window) }))) this.closing.delete(window)
