@@ -26,6 +26,8 @@ export async function bundle({ server, out, keepsSpaces = false, ownWeb = false,
     platform: 'node',
     format: 'cjs',
     target: 'node24',
+    // loopback.ts reads import.meta.dirname only when run from the sources, where there is no __dirname.
+    logOverride: { 'empty-import-meta': 'silent' },
     define: { __DEV_SERVER__: JSON.stringify(server), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
     // So that nothing of the other build stays behind, not even a name.
     minifySyntax: true,

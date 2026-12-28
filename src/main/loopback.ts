@@ -8,9 +8,11 @@
 // another's program was started with, and whoever had the server's address could sign
 // in there as themselves and bring the answer here.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
+import { join } from 'node:path'
 import type { Lang } from './strings.ts'
 
 // error: the server's name for why not; '' when it is no name.
@@ -41,12 +43,32 @@ export interface Listening {
 }
 
 const path = '/callback'
+// The title, and one line under it.
 const texts = {
-  en: { done: 'You can close this tab and return to PetalBook.', refused: 'The sign-in was not completed. Return to PetalBook to see why.', foreign: 'This sign-in was not started by this app, or it is over.', twice: 'This sign-in was opened twice and has been ended for your security. Return to PetalBook and sign in again.' },
-  zh: { done: '你可以关闭此标签页，返回 PetalBook。', refused: '登录未完成。请返回 PetalBook 查看原因。', foreign: '此登录不是由本应用发起的，或已经结束。', twice: '此登录被打开了两次，为保障安全已终止。请返回 PetalBook 重新登录。' },
-}
+  en: {
+    done: ['Signed in', 'You can close this tab and return to PetalBook.'],
+    refused: ['Sign-in not completed', 'Return to PetalBook to see why.'],
+    foreign: ['This link is no longer valid', 'This sign-in was not started by this app, or it is over.'],
+    twice: ['Sign-in ended', 'It was opened twice, so it was stopped for your security. Return to PetalBook and sign in again.'],
+  },
+  zh: {
+    done: ['已登录', '你可以关闭此标签页，返回 PetalBook。'],
+    refused: ['登录未完成', '请返回 PetalBook 查看原因。'],
+    foreign: ['此链接已失效', '此登录不是由本应用发起的，或已经结束。'],
+    twice: ['登录已终止', '此登录被打开了两次，为保障安全已终止。请返回 PetalBook 重新登录。'],
+  },
+} as const
+// The look of the app's own views (pages/shell.css): the mark over a card in the middle, light or dark.
 const style =
-  'body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}@media(prefers-color-scheme:dark){body{background:#111;color:#ddd}}'
+  ':root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:light-dark(#fff,#0a0a0a);color:light-dark(#171717,#f5f5f5)}main{box-sizing:border-box;width:100%;max-width:360px;display:flex;flex-direction:column;align-items:center;padding:40px 24px;text-align:center;border:1px solid light-dark(#e5e5e5,#262626);border-radius:16px}.mark{width:72px;height:72px}.name{width:148px;height:23px;margin-top:16px}.name path{fill:light-dark(#1a1a1a,#f5f5f5)}h1{margin:28px 0 8px;font-size:20px;line-height:1.4;text-wrap:balance}p{margin:0;opacity:.75;text-wrap:pretty}'
+// The logo, from the pages of the shell (in the bundle beside it, from the sources one up).
+const pages = typeof __dirname === 'string' ? join(__dirname, 'pages') : join(import.meta.dirname, '..', 'pages')
+let logo: string | undefined
+function mark(): string {
+  const read = (file: string, attributes: string) =>
+    readFileSync(join(pages, file), 'utf8').trim().replace(/^<svg xmlns="[^"]*"/, `<svg ${attributes}`)
+  return (logo ??= read('icon.svg', 'class="mark" aria-hidden="true"') + read('name-light.svg', 'class="name"'))
+}
 const headers = {
   'cache-control': 'no-store',
   'referrer-policy': 'no-referrer',
@@ -103,11 +125,11 @@ export async function listenOnce(listening: Listening): Promise<Loopback> {
   let answer: Back | null = null
   let late: NodeJS.Timeout | undefined
 
-  const page = (res: ServerResponse, status: number, text: string) =>
+  const page = (res: ServerResponse, status: number, [title, line]: readonly [string, string]) =>
     res
       .writeHead(status, { ...headers, 'content-type': 'text/html; charset=utf-8' })
       .end(
-        `<!doctype html><html lang="${lang === 'zh' ? 'zh-CN' : 'en-US'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetalBook</title><style>${style}</style></head><body><h1>PetalBook</h1><p>${text}</p></body></html>`,
+        `<!doctype html><html lang="${lang === 'zh' ? 'zh-CN' : 'en-US'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetalBook</title><style>${style}</style></head><body><main>${mark()}<h1>${title}</h1><p>${line}</p></main></body></html>`,
       )
 
   const starts = (res: ServerResponse, address: string) => {

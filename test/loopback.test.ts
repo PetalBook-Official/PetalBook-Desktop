@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { request } from 'node:http'
 import { connect } from 'node:net'
 import { networkInterfaces } from 'node:os'
@@ -214,4 +215,31 @@ test('closed, it takes nothing any more, nor does a connection that was open', a
   await gone
   assert.equal(await listens('127.0.0.1', port), false)
   assert.deepEqual(said, [])
+})
+
+test('each last page, in both languages: the logo, a title, one line, and nothing of outside or of the answer', async (t) => {
+  const expected = {
+    en: { done: 'Signed in', refused: 'Sign-in not completed', twice: 'Sign-in ended', foreign: 'This link is no longer valid' },
+    zh: { done: '已登录', refused: '登录未完成', twice: '登录已终止', foreign: '此链接已失效' },
+  }
+  for (const lang of ['en', 'zh'] as const) {
+    const done = await open(t, { lang })
+    const foreign = await ask(done.port, done.query({ state: 'x'.repeat(43) }))
+    await ask(done.port, done.query())
+    const refused = await open(t, { lang })
+    await ask(refused.port, refused.query({ code: null, error: 'idp_error' }))
+    const twice = await open(t, { lang })
+    await ask(twice.port, twice.start)
+    const pages = { foreign, done: await ask(done.port, '/callback'), refused: await ask(refused.port, '/callback'), twice: await ask(twice.port, twice.start) }
+    for (const [name, { text, headers }] of Object.entries(pages)) {
+      assert.match(text, new RegExp(`<h1>${expected[lang][name as keyof typeof pages]}</h1><p>[^<]+</p>`), `${lang} ${name}`)
+      assert.equal(text.match(/<svg/g)?.length, 2, 'the icon and the name')
+      assert.match(text, /aria-label="PetalBook"/)
+      assert.match(text, /color-scheme:\s*light dark/)
+      assert.equal(/<script|<link|<img|https?:|\son\w+=|style="|the-code|sssss|idp_error/.test(text), false, `${lang} ${name}`)
+      // The one style there is, and it is the one the policy allows.
+      const style = /<style>([\s\S]*)<\/style>/.exec(text)![1]!
+      assert.ok((headers['content-security-policy'] as string).includes(`'sha256-${createHash('sha256').update(style).digest('base64')}'`))
+    }
+  }
 })
