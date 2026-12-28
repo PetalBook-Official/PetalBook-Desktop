@@ -190,10 +190,14 @@ export class Windows {
     setImmediate(() => !window.isDestroyed() && void this.show(url, window))
   }
 
-  // In the place of the last window. One whose engine never ran has no address:
-  // then the server's, if there is one.
+  // The place of the last window. One whose engine never ran has no address: then
+  // the server's, if there is one.
+  startPlace(): Place | undefined {
+    return this.lastPlace.origin() ? this.lastPlace : this.host.account
+  }
+
   openStart(path = '/'): BrowserWindow | undefined {
-    const place = this.lastPlace.origin() ? this.lastPlace : this.host.account
+    const place = this.startPlace()
     if (!place) return
     const window = this.open(`${place.origin()}${path}`, place)
     this.showStart(window, path)

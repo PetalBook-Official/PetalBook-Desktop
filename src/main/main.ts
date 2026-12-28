@@ -12,7 +12,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powe
 import core from '../../core.json'
 import { accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
-import { bridgeVersion, callsOf, channel, eventChannel, unsentChannel } from '../shared/bridge.ts'
+import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
@@ -21,7 +21,7 @@ import { accountArgs, engineArgs, engineEnv, enginePaths, type GitProgram, shipp
 import { exportFolder } from './exportFolder.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
-import { jumpTasks, menuTemplate, newWindowSwitch, updateItems } from './menu.ts'
+import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
 import { enginePath } from './navigation.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeTest } from './root.ts'
@@ -474,6 +474,7 @@ async function run(): Promise<void> {
     // Never the server's window: it works without the engine.
     windows: () => windows.list('local').filter((w) => w !== startView.current()),
     stripHeight: (window) => windows.stripHeight(window),
+    changed: () => fitMenu(),
     restart,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
@@ -483,6 +484,7 @@ async function run(): Promise<void> {
     lang,
     strings: s,
     stripHeight: (window) => windows.stripHeight(window),
+    changed: () => fitMenu(),
     reveal: (window) => windows.reveal(window),
     alone: () => windows.list().length <= 1,
     restart,
@@ -899,13 +901,33 @@ async function run(): Promise<void> {
   if (process.platform === 'win32') app.setUserTasks(jumpTasks(process.execPath, app.isPackaged ? [] : [app.getAppPath()], s))
 
   const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
-  const canSave = () => {
-    if (saveFile) saveFile.enabled = windows.file(windows.current()) !== null
+  const settingsItem = Menu.getApplicationMenu()?.getMenuItemById('settings')
+  // The pages that take the menu's commands.
+  const listening = new WeakSet<Electron.WebContents>()
+  const fitMenu = () => {
+    const window = windows.current()
+    if (saveFile) saveFile.enabled = windows.file(window) !== null
+    // (A window on its way out may have no contents any more.)
+    const contents = window?.isDestroyed() ? null : (window?.webContents as Electron.WebContents | null | undefined)
+    const place = windows.startPlace()
+    if (settingsItem)
+      settingsItem.enabled = settingsWork({
+        window: window !== undefined,
+        covered: window !== undefined && (window === startView.current() || crashView.covers(window)),
+        listens: Boolean(contents && listening.has(contents)),
+        opens: place?.id === 'account' ? account !== null && account.isKnown() : engine.ready !== undefined,
+      })
   }
   app.on('browser-window-created', (_event, window) => {
-    window.on('focus', canSave)
-    window.on('closed', canSave)
-    window.webContents.on('did-navigate', canSave)
+    window.on('focus', fitMenu)
+    window.on('closed', fitMenu)
+    window.webContents.on('did-navigate', fitMenu)
+  })
+  ipcMain.on(commandsChannel, (event, listens: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame || !windows.owns(event.sender)) return
+    if (listens === true) listening.add(event.sender)
+    else listening.delete(event.sender)
+    fitMenu()
   })
 
   // --smoke-test: load the app, say so in one line, quit. late: only the time ran

@@ -48,6 +48,7 @@ test('the menu’s Settings tells the page to open them', async () => {
     Object.assign(window, { got })
     ;(window as unknown as { petalbookShell: { on(n: string, h: (p: unknown) => void): void } }).petalbookShell.on('menu.command', (p) => got.push(p))
   })
+  await until(() => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled), 'the item on')
   await run.electron.evaluate(({ Menu }) => {
     const file = Menu.getApplicationMenu()?.items.find((i) => i.label === 'File')
     file?.submenu?.items.find((i) => i.label === 'Settings…')?.click()

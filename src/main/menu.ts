@@ -34,8 +34,9 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   const mac = platform === 'darwin'
   const line: MenuItemConstructorOptions = { type: 'separator' }
   const { update } = actions
-  // The page's own settings. In the app's menu on macOS, else under File.
-  const settings: MenuItemConstructorOptions = { label: s.settings, accelerator: 'CmdOrCtrl+,', click: () => actions.settings() }
+  // The page's own settings. In the app's menu on macOS, else under File. Turned on
+  // while they can be opened (settingsWork).
+  const settings: MenuItemConstructorOptions = { id: 'settings', enabled: false, label: s.settings, accelerator: 'CmdOrCtrl+,', click: () => actions.settings() }
   // The last three are shown while they apply (updateItems).
   const updates: MenuItemConstructorOptions[] = update
     ? [
@@ -147,6 +148,12 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   }
   return [...(mac ? [appMenu] : []), file, edit, view, go, window, help]
 }
+
+// Whether the settings can be opened from what is on the screen.
+// covered: something of the shell's lies over the page. listens: the page takes the
+// menu's commands. opens: with no window, one that is made shows the settings.
+export const settingsWork = (shown: { window: boolean; covered: boolean; listens: boolean; opens: boolean }): boolean =>
+  shown.window ? !shown.covered && shown.listens : shown.opens
 
 // Which of the items about updates are to be seen.
 export function updateItems(state: UpdateState): Record<string, boolean> {

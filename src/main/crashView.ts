@@ -53,6 +53,8 @@ export interface CrashHost {
   windows(): BrowserWindow[]
   // What the window's title row takes at the top; 0 with the system's frame.
   stripHeight(window: BrowserWindow): number
+  // A window is covered, or no longer.
+  changed(): void
   restart(): void
   copyDiagnostics(): void
   quit(): void
@@ -174,6 +176,7 @@ export class CrashView {
       cover.blur.fade()
       void cover.layer.leave().then(() => this.remove(cover))
     }
+    this.host.changed()
   }
 
   // For the smoke test: covers the window and returns the label of Restart.
@@ -209,6 +212,7 @@ export class CrashView {
     const layer = new Layer(window, 'crash', { focusOnNavigation: false }, this.host.stripHeight(window) > 0, () => this.lost(cover))
     const cover: Cover = { window, layer, blur: blurred(window.webContents), leaving: false, remade, closed: () => this.remove(cover) }
     this.all.add(cover)
+    this.host.changed()
     window.once('closed', cover.closed)
     void layer.load().then(() => {
       if (this.all.has(cover) && !cover.leaving && !window.isDestroyed() && window.isFocused()) layer.contents.focus()

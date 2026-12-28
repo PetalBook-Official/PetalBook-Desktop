@@ -38,6 +38,8 @@ export const twoPlacesArgument = '--petalbook-two-places'
 // nav.open comes when the web listens to it.
 export const eventsOf = (of: Of): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'update.changed', ...(of === 'local' ? [] : ['account.changed']), ...(of === 'copies' ? ['copies.changed'] : [])]
 export const eventChannel = 'petalbook:event'
+// Whether the page listens to the menu's commands (menu.command).
+export const commandsChannel = 'petalbook:commands'
 
 // The last three: something of the kept spaces is not on the server; the person closed
 // the window that asks for a folder; this computer has no room for a copy.

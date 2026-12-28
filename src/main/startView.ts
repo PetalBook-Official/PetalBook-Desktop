@@ -13,6 +13,8 @@ export interface StartHost {
   strings: Strings
   // What the window's title row takes at the top; 0 with the system's frame.
   stripHeight(window: BrowserWindow): number
+  // A window is covered, or no longer.
+  changed(): void
   // Shows the window for the first time.
   reveal(window: BrowserWindow): void
   // No other window is open.
@@ -135,6 +137,7 @@ export class StartView {
       if (this.cover === cover) this.drop()
     })
     this.make(cover)
+    this.host.changed()
   }
 
   // The window it covers.
@@ -209,6 +212,7 @@ export class StartView {
     cover.layer = undefined
     this.show(cover)
     layer?.remove()
+    this.host.changed()
   }
 
   // For the smoke test: shows the failure and returns the label of Restart.

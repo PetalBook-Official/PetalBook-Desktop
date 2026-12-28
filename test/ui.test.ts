@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
-import { contextTemplate, jumpTasks, menuTemplate, type MenuActions } from '../src/main/menu.ts'
+import { contextTemplate, jumpTasks, menuTemplate, type MenuActions, settingsWork } from '../src/main/menu.ts'
 import { closeWindows } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
@@ -72,6 +72,19 @@ test('Settings is in the app’s menu on macOS, else under File, with the comma'
     assert.deepEqual(at.map((m) => m.label), [menu], platform)
     assert.equal(flat(at).find((i) => i.label === strings.en.settings)?.accelerator, 'CmdOrCtrl+,')
   }
+})
+
+// The sign-in page, a card over the page and a start have no settings to open.
+test('Settings is off while the page that is shown cannot open them', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const)
+    assert.equal(flat(menuTemplate(platform, strings.en, actions, false)).find((i) => i.id === 'settings')?.enabled, false, platform)
+  const shown = { window: true, covered: false, listens: true, opens: false }
+  assert.equal(settingsWork(shown), true)
+  assert.equal(settingsWork({ ...shown, listens: false }), false)
+  assert.equal(settingsWork({ ...shown, covered: true }), false)
+  // macOS, with every window closed: one is made for them, unless it would ask to sign in.
+  assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: true }), true)
+  assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: false }), false)
 })
 
 // Dots say that the item asks for more before anything happens.

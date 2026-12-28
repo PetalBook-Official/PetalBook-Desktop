@@ -30,6 +30,8 @@ async function show() {
   $('signin').hidden = signedIn
   if (signedIn) $('text').value = await (await fetch('/api/page')).text()
   $('text').hidden = !signedIn
+  // As the web app: only a page that has settings listens.
+  if (signedIn) petalbookShell.on('menu.command', (command) => (document.title = command.id))
 }
 $('signin').addEventListener('submit', async (event) => {
   event.preventDefault()
@@ -995,6 +997,31 @@ test('the local pages never close a window with pages of the account, and who is
   await run.page.locator('#text').waitFor()
   assert.equal(await isAlone(run, (url) => url === `${origin}/`), true)
   await quit(run)
+})
+
+test('Settings is off on the sign-in page, and works in the pages', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const run = await launch(own.dir, folder, started)
+  const isOn = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled)
+  await run.page.locator('#user').waitFor()
+  assert.equal(await isOn(), false)
+  await signIn(run.page)
+  await until(isOn, 'the item on')
+  await run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.click())
+  await until(async () => (await run.page.title()) === 'preferences', 'the command')
+  await run.page.reload()
+  await run.page.locator('#text').waitFor()
+  await until(isOn, 'the item on again')
+  // A start of the app, whose screen lies over the page as the page begins to listen.
+  await quit(run)
+  const next = await launch(own.dir, folder, started)
+  await until(() => next.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled), 'the item on after a start')
+  await next.page.evaluate(() => fetch('/api/logout', { method: 'POST' }))
+  await next.page.goto(`${origin}/login`)
+  await next.page.locator('#user').waitFor()
+  await until(async () => !(await next.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled)), 'the item off')
+  await quit(next)
 })
 
 test('a sign-in page that holds text stays, and so does one whose place cannot be opened', { skip: process.platform === 'win32' }, async (t) => {
