@@ -67,10 +67,14 @@ test('a development build keeps its data apart', () => {
   assert.equal(dataRoot({ ...where, platform: 'linux' }), join('/h', '.local', 'share', 'petalbook-dev'))
 })
 
-test('the bridge: the calling window’s place, and no frame of the API', async () => {
-  const host = { origin: () => 'http://x.example', placeKind: () => 'account', placeName: () => 'Your Account' } as unknown as BridgeHost
+test('the bridge: both places, and no frame of the API', async () => {
+  const both = [
+    { id: 'local', kind: 'local', name: '', used: false },
+    { id: 'account', kind: 'account', name: '', used: true },
+  ]
+  const host = { origin: () => 'http://x.example', places: async () => both } as unknown as BridgeHost
   const sender = { ownWindow: true, topFrame: true, origin: 'http://x.example', calls: ['places.list' as const] }
-  assert.deepEqual(await handleCall(host, sender, 'places.list', undefined), { ok: true, value: [{ id: 'account', kind: 'account', name: 'Your Account' }] })
+  assert.deepEqual(await handleCall(host, sender, 'places.list', undefined), { ok: true, value: both })
   const refused = await handleCall(host, { ...sender, underApi: true }, 'places.list', undefined)
   assert.equal(refused.ok, false)
 })

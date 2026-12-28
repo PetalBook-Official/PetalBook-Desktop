@@ -1,7 +1,7 @@
 // The app's windows: how they are made, where they may go and how they close.
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
-import { accountArgument, copiesArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
+import { accountArgument, copiesArgument, eventChannel, integratedArgument, twoPlacesArgument } from '../shared/bridge.ts'
 import { closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
 import { classify, enginePath, fileName } from './navigation.ts'
@@ -55,7 +55,8 @@ export interface WindowsHost {
   titleBarMoved(window: BrowserWindow): void
   // Where the windows were, the one last used first.
   savedPlaces(): SavedWindow[]
-  savePlaces(places: SavedWindow[]): void
+  // last: whose window was used last.
+  savePlaces(places: SavedWindow[], last: Place['id']): void
   // The last window is being closed: the whole app quits.
   quit(): void
   // A window is about to be asked to close.
@@ -207,6 +208,30 @@ export class Windows {
     window.focus()
   }
 
+  // Whether a window shows this path of the interface, whatever follows it.
+  isAt(window: BrowserWindow, path: string): boolean {
+    const url = URL.parse(window.webContents.getURL())
+    return url !== null && url.origin === this.places.get(window)?.origin() && url.pathname === new URL(path, url).pathname
+  }
+
+  isUnsent(window: BrowserWindow): boolean {
+    return this.unsent.has(window.webContents)
+  }
+
+  // Shows a window made over another (open()), which then closes: like any other, so
+  // one that holds text stays until the person has said what becomes of it.
+  replace(over: BrowserWindow, window: BrowserWindow): void {
+    if (over.isFullScreen()) window.setFullScreen(true)
+    this.recent = [window, ...this.recent.filter((w) => w !== window)]
+    this.reveal(window)
+    void this.closeOne(over)
+  }
+
+  // Closes a window whose place another one that is open has taken.
+  leave(window: BrowserWindow): void {
+    if (!this.closing.has(window)) void this.closeOne(window)
+  }
+
   setUnsent(contents: WebContents, unsent: boolean): void {
     if (unsent && this.owns(contents)) this.unsent.add(contents)
     else this.unsent.delete(contents)
@@ -283,12 +308,15 @@ export class Windows {
   // covered: the start screen lies over it and shows it (startView.ts).
   // from: the window it comes from. saved: where an earlier run had it, which
   // leaves the keyboard where it is.
-  open(url = '', place = this.host.place, covered = false, from = this.current(), saved?: SavedWindow): BrowserWindow {
+  // over: the window whose place on the screen it takes; it stays out of sight until
+  // it does (replace()).
+  open(url = '', place = this.host.place, covered = false, from = this.current(), saved?: SavedWindow, over?: BrowserWindow): BrowserWindow {
     // The first of a place takes where an earlier run had one, whatever else is
     // open: it would otherwise be brought back beside it.
-    const before = saved ?? (this.lastUsed(place.id) ? undefined : this.takeEarlier(place))
+    const earlier = saved ?? (this.lastUsed(place.id) ? undefined : this.takeEarlier(place))
+    const before = over ? undefined : earlier
     const source = !before && from && !from.isDestroyed() ? from : undefined
-    const { maximized, ...bounds } = source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
+    const { maximized, ...bounds } = over ? { ...over.getNormalBounds(), maximized: over.isMaximized() } : source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
     const integrated = this.host.integrated && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
@@ -302,21 +330,21 @@ export class Windows {
       webPreferences: {
         ...webPreferences('app.cjs'),
         session: place.session,
-        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : []), ...(place.keepsSpaces ? [copiesArgument] : [])],
+        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : []), ...(place.keepsSpaces ? [copiesArgument] : []), ...(place.id === 'local' && this.host.account ? [twoPlacesArgument] : [])],
       },
     })
     this.all.add(window)
     this.places.set(window, place)
-    if (saved) this.recent.push(window)
+    if (saved || over) this.recent.push(window)
     else this.recent.unshift(window)
     if (integrated) this.strips.set(window, usualHeight)
     if (before?.path !== undefined) this.paths.set(window, before.path)
     // Maximizing shows a window: one that may yet go without a page waits, and so
     // does one whose start screen is not there yet.
-    if (maximized && covered) this.toMaximize.add(window)
+    if (maximized && (covered || over)) this.toMaximize.add(window)
     else if (maximized && source) window.once('ready-to-show', () => window.maximize())
     else if (maximized) window.maximize()
-    if (!covered)
+    if (!covered && !over)
       window.once('ready-to-show', () => {
         if (!saved) return window.show()
         window.showInactive()
@@ -462,7 +490,7 @@ export class Windows {
       ...(this.places.get(w)?.id === 'account' ? { account: true } : {}),
       ...this.pathOf(w),
     }))
-    if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows))
+    if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows), this.places.get(open[0]!)?.id ?? 'local')
   }
 
   private pathOf(window: BrowserWindow): { path?: string } {

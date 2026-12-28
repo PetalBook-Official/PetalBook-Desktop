@@ -52,11 +52,19 @@ const frameLimit = 100
 // How long until a view whose process died again is made anew.
 const againAfter = 1_000
 
+// Loads a page; one that itself went elsewhere meanwhile is no failure.
+export async function loaded(window: BrowserWindow, url: string): Promise<void> {
+  await window.loadURL(url).catch((error: unknown) => {
+    // Another load took its place.
+    if ((error as { code?: string }).code !== 'ERR_ABORTED') throw error
+  })
+}
+
 // Settles when the page has drawn its heading, or later what partly names: a page
 // that waits for a server draws what it can until then. It is asked from here, as the
 // timers of a page that nobody can see are slowed down, and such a page draws no
 // frames, so the wait for two of them ends by itself.
-function drawn(window: BrowserWindow, partly?: string): Promise<unknown> {
+export function drawn(window: BrowserWindow, partly?: string): Promise<unknown> {
   const contents = window.webContents
   const began = Date.now()
   const limit = began + drawLimit
@@ -151,10 +159,7 @@ export class StartView {
         // Only then: sent elsewhere while it still loads, the window's process
         // now and then crashes.
         await blank
-        await window.loadURL(url).catch((error: unknown) => {
-          // Another load took its place.
-          if ((error as { code?: string }).code !== 'ERR_ABORTED') throw error
-        })
+        await loaded(window, url)
         await drawn(window, partly)
         return true
       } catch (error) {

@@ -513,6 +513,26 @@ test('the windows hear who is there after a sign-out, and when the app itself co
   assert.equal(events.length, 4)
 })
 
+test('whether somebody is signed in: not while a sign-in is unfinished, nor once the server ended it', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, full, enter } = run()
+  assert.deepEqual([await signIn.isSignedIn(), signIn.isKnown], [false, false])
+  await signIn.begin(false)
+  enter('u1')
+  assert.equal(await signIn.isSignedIn(), false)
+  await full('u1')
+  assert.deepEqual([await signIn.isSignedIn(), signIn.isKnown], [true, true])
+  // At the next start too, whether or not the server can be reached.
+  s.away = true
+  state.cookie = null
+  assert.deepEqual([await run().signIn.isSignedIn(), run().signIn.isKnown], [true, true])
+  s.away = false
+  s.devices.values().next().value!.ended = { petalbook_reason: 'device_signed_out' }
+  const last = run().signIn
+  assert.equal(await last.renew(), 'ended')
+  assert.deepEqual([await last.isSignedIn(), last.isKnown], [false, false])
+})
+
 test('somebody else signs in: what the shell has of the one before goes, and that sign-in is ended', async (t) => {
   const { s, state, told, events, run } = device(t)
   const { signIn, credential, full, enter } = run()

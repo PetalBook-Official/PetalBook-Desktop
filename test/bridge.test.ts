@@ -18,7 +18,8 @@ function host() {
     openWindow: (url) => void done.push(['window', url]),
     setTitle: (title) => void done.push(['title', title]),
     setTheme: (mode) => void done.push(['theme', mode]),
-    placeName: () => 'This computer',
+    places: async () => [{ id: 'local', kind: 'local', name: '', used: true }],
+    openPlace: async (id, path) => void done.push(['place', id, path]),
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
     pageSize: () => ({ width: 960, height: 640 }),
     mayPopupMenu: () => true,
@@ -131,7 +132,7 @@ test('the calls of this shell', async () => {
   const { h, done } = host()
   const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)
   assert.deepEqual(await call('shell.info'), { ok: true, value: h.info() })
-  assert.deepEqual(await call('places.list', {}), { ok: true, value: [{ id: 'local', kind: 'local', name: 'This computer' }] })
+  assert.deepEqual(await call('places.list', {}), { ok: true, value: [{ id: 'local', kind: 'local', name: '', used: true }] })
   await call('link.openExternal', { url: 'https://example.org/a' })
   await call('window.open', { path: '/spaces/a' })
   await call('nav.changed', { path: '/spaces/a', title: 'A' })
@@ -208,6 +209,25 @@ test('wrong payloads are denied', async () => {
     ['places.list', { id: 'x' }],
   ] as const)
     assert.equal(await code(name, payload), 'denied', `${name} ${JSON.stringify(payload)}`)
+})
+
+test('the other place is opened by its name, at an address of the interface alone', async () => {
+  const both = { ...good, calls: callsOf('linux', true, 'local', true) }
+  const { h, done } = host()
+  const call = (payload: unknown) => handleCall(h, both, 'places.open', payload)
+  assert.deepEqual(await call({ id: 'local' }), { ok: true, value: undefined })
+  await call({ id: 'account', path: '/login' })
+  await call({ id: 'account', path: '/s/a?x=1#y' })
+  assert.deepEqual(done, [['place', 'local', undefined], ['place', 'account', '/login'], ['place', 'account', '/s/a?x=1#y']])
+  for (const wrong of [
+    undefined, null, {}, [], 'local', { id: 'other' }, { id: 1 }, { id: 'constructor' }, { path: '/' }, { id: 'local', x: 1 }, { id: 'local', path: '/', x: 1 },
+    ...['', 'a', '//evil.example', 'https://evil.example/', '/a\\b', '/a\n', `/${'a'.repeat(2048)}`, '/api/session', '/s/../api/session', '/device/api/x', 1, null, undefined].map((path) => ({ id: 'local', path })),
+  ])
+    assert.equal(await code('places.open', wrong, both), 'denied', JSON.stringify(wrong))
+  // The page learns that it failed, and not why.
+  const failing = { ...h, openPlace: async () => Promise.reject(new Error('/home/somebody/file')) }
+  assert.deepEqual(await handleCall(failing, both, 'places.open', { id: 'local' }), { ok: false, code: 'failed', message: 'The call failed.' })
+  assert.equal(await code('places.open', { id: 'account' }), 'unsupported')
 })
 
 test('the title bar takes a whole height within its limits and two plain colors', async () => {

@@ -29,6 +29,10 @@ export interface Account {
   signIn(again: boolean): Promise<Begun>
   finishSignIn(): Promise<Finished>
   renewSession(): Promise<Renewed>
+  isSignedIn(): Promise<boolean>
+  // The same without asking the page's session: also a person whose sign-in ends
+  // with the app.
+  isKnown(): boolean
   // keep: what the pages stored stays, but for the sign-in. changes: what
   // becomes of what the kept spaces have and the server does not. Rejects when the
   // person is still signed in, with a Refusal when the kept spaces are why.
@@ -144,6 +148,7 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
     device: { name: deviceName, os },
     changed(user) {
       changed(user)
+      look()
       engine?.follow()
     },
     async another() {
@@ -176,9 +181,14 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
   let soon: NodeJS.Timeout | undefined
   ses.cookies.on('changed', (_event, { name: changed, value }, _cause, removed) => {
     if (!removed && changed === name) endings.signedIn(value)
+    if (changed === name) look()
     clearTimeout(soon)
     soon = setTimeout(() => void flush().catch(() => {}), 1_000)
   })
+
+  // As it was looked at last, for who cannot wait.
+  let isIn = false
+  const look = () => void signIn.isSignedIn().then((is) => (isIn = is), () => {})
 
   let asked: Promise<void> | undefined
   const ask = () => {
@@ -201,6 +211,7 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
       if (unfinished) await signIn.leave(() => signOut(leaving, unfinished.keep)).catch((error: unknown) => log('could not end a sign-out', error))
       engine?.left()
       await signIn.clearFormer()
+      look()
       endings.start()
       const check = async (isBack: boolean) => {
         const wasShut = signIn.isShut
@@ -214,6 +225,8 @@ export function accountPlace({ server, webRoot, downloads, credential: signInFil
       setInterval(() => void check(false), often).unref()
       powerMonitor.on('resume', () => void check(true))
     },
+    isSignedIn: () => signIn.isSignedIn(),
+    isKnown: () => signIn.isKnown || isIn,
     signIn: (again) => signIn.begin(again),
     async finishSignIn() {
       const finished = await signIn.finish()

@@ -308,6 +308,20 @@ export class AppSignIn {
     return this.shut
   }
 
+  // Somebody is signed in, as far as this device knows: not a person in a sign-in
+  // that is not finished.
+  async isSignedIn(): Promise<boolean> {
+    const here = await this.host.jar.session()
+    return (this.host.credential.held.refresh !== null && !this.anew) || (here !== null && here.value !== this.entered)
+  }
+
+  // Whose sign-in this is has been told, and it was not ended. Also where it ends with
+  // the app, and the person signs in at each start.
+  get isKnown(): boolean {
+    const { user, ended } = this.host.credential.held
+    return user !== null && ended === null
+  }
+
   signInAnew(): void {
     this.anew = true
     this.shut = false

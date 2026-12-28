@@ -770,7 +770,7 @@ test('what the carrier lets through and what not', async (t) => {
 
   await t.test('the bridge is for the window’s own page, and names its place', async () => {
     const places = await page.evaluate(() => (window as any).petalbookShell.call('places.list') as Promise<{ kind: string }[]>)
-    assert.deepEqual(places.map((p) => p.kind), ['account'])
+    assert.deepEqual(places.map((p) => p.kind), ['local', 'account'])
     assert.equal(await page.evaluate(() => (window as any).petalbookShell.place), 'account')
     const inFrame = await page.evaluate(async () => {
       const frame = document.body.appendChild(document.createElement('iframe'))
@@ -915,6 +915,118 @@ test('a window of each place, quit and start again: one of each, not more', asyn
     assert.equal(await locals(run), 1, `run ${turn + 1}`)
     await quit(run)
   }
+})
+
+// Every window that is on the screen: its page's address, its place and size.
+const inSight = (run: Run) =>
+  run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.isVisible()).map((w) => ({ url: w.webContents.getURL(), bounds: w.getBounds() })))
+const openPlace = (page: Page, payload: object) =>
+  page.evaluate((payload) => (window as any).petalbookShell.call('places.open', payload).then(() => 'ok', (e: { code: string }) => e.code) as Promise<string>, payload)
+const listPlaces = (page: Page) => page.evaluate(() => (window as any).petalbookShell.call('places.list') as Promise<{ id: string; used: boolean }[]>)
+const isLocal = (url: string) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(url)
+const localPage = async (run: Run): Promise<Page> => {
+  await until(() => run.electron.windows().some((w) => isLocal(w.url())), 'this computer’s page', 60_000)
+  return run.electron.windows().find((w) => isLocal(w.url()))!
+}
+const isAlone = async (run: Run, what: (url: string) => boolean) => {
+  const all = await inSight(run)
+  return all.length === 1 && what(all[0]!.url)
+}
+
+test('without an account: the local pages take the window of the sign-in page, are there at the next start, and lead back', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  mkdirSync(own.data)
+  const bounds = { x: 120, y: 60, width: 1000, height: 700 }
+  writeFileSync(join(own.data, 'app.json'), JSON.stringify({ v: 1, port: 41_998, windows: [{ ...bounds, maximized: false, account: true }] }))
+  let run = await launch(own.dir, folder, started)
+  await run.page.goto(`${origin}/login`)
+  assert.deepEqual((await listPlaces(run.page)).map((p) => [p.id, p.used]), [['local', false], ['account', false]])
+  // What was on the screen, whenever a window came or went.
+  await run.electron.evaluate(({ app, BrowserWindow }) => {
+    const seen: { count: number; empty: boolean }[] = []
+    Object.assign(globalThis, { seen })
+    const look = async (window: Electron.BrowserWindow) => {
+      const count = BrowserWindow.getAllWindows().length
+      seen.push({ count, empty: !(await window.webContents.executeJavaScript("document.querySelector('h1') !== null")) })
+    }
+    app.on('browser-window-created', (_event, window) => window.on('show', () => void look(window)))
+  })
+  assert.equal(await openPlace(run.page, { id: 'account' }), 'ok')
+  assert.equal(await isAlone(run, (url) => url === `${origin}/login`), true)
+  void openPlace(run.page, { id: 'local' }).catch(() => {})
+  await localPage(run)
+  await until(() => isAlone(run, isLocal), 'one window, of this computer')
+  assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
+  assert.deepEqual(await run.electron.evaluate(() => (globalThis as unknown as { seen: unknown }).seen), [{ count: 2, empty: false }])
+  await quit(run)
+
+  // No sign-in page, and no window of the server at all.
+  run = await launch(own.dir, folder, started)
+  let page = await localPage(run)
+  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  assert.equal(await isAlone(run, isLocal), true)
+  assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
+  assert.deepEqual((await listPlaces(page)).map((p) => [p.id, p.used]), [['local', true], ['account', false]])
+  void openPlace(page, { id: 'account', path: '/login' }).catch(() => {})
+  await until(() => isAlone(run, (url) => url === `${origin}/login`), 'the sign-in page alone')
+  assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
+  // And there once more, now that the engine runs already.
+  page = run.electron.windows().find((w) => w.url() === `${origin}/login`)!
+  void openPlace(page, { id: 'local' }).catch(() => {})
+  await until(() => isAlone(run, isLocal), 'this computer again')
+  await quit(run)
+})
+
+test('the local pages never close a window with pages of the account, and who is signed in starts there', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  let run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  assert.deepEqual((await listPlaces(run.page)).map((p) => [p.id, p.used]), [['local', false], ['account', true]])
+  assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
+  await localPage(run)
+  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  assert.equal((await inSight(run)).length, 2)
+  assert.equal(await run.page.locator('#text').isVisible(), true)
+  await quit(run)
+
+  run = await launch(own.dir, folder, started)
+  await run.page.locator('#text').waitFor()
+  assert.equal(await isAlone(run, (url) => url === `${origin}/`), true)
+  await quit(run)
+})
+
+test('a sign-in page that holds text stays, and so does one whose place cannot be opened', { skip: process.platform === 'win32' }, async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  // An engine that cannot run until it is mended.
+  const target = `${process.platform === 'darwin' ? 'mac' : 'linux'}-${process.arch}`
+  const app = await devApp(own.dir, origin)
+  const real = join(appRoot, 'vendor-bin', target)
+  const mended = join(own.dir, 'mended')
+  rmSync(join(app, 'vendor-bin', target))
+  mkdirSync(join(app, 'vendor-bin', target, 'engine'), { recursive: true })
+  if (existsSync(join(real, 'git'))) symlinkSync(join(real, 'git'), join(app, 'vendor-bin', target, 'git'))
+  writeFileSync(join(app, 'vendor-bin', target, 'engine', 'petalbook-engine'), `#!/bin/sh\n[ -e "${mended}" ] || exit 1\nexec "${join(real, 'engine', 'petalbook-engine')}" "$@"\n`, { mode: 0o755 })
+  const run = await launch(own.dir, app, started)
+  await run.page.goto(`${origin}/login`)
+  assert.equal(await openPlace(run.page, { id: 'local' }), 'failed')
+  assert.equal(await isAlone(run, (url) => url === `${origin}/login`), true)
+  writeFileSync(mended, '')
+
+  await run.page.evaluate(() => {
+    Object.assign(window, { holds: true })
+    addEventListener('beforeunload', (event) => (window as any).holds && event.preventDefault())
+    document.body.click()
+  })
+  await run.page.waitForTimeout(300)
+  assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
+  await localPage(run)
+  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  assert.equal((await inSight(run)).length, 2)
+  await run.page.evaluate(() => Object.assign(window, { holds: false }))
+  await quit(run)
 })
 
 test('unsent text of the server’s window is put on disk, also as the session ends', async (t) => {

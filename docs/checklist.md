@@ -159,6 +159,14 @@ Built as the README says, against a test server.
 - Leave the app off for more than a day and start it: signed in, with no page to
   sign in on. The same with the network off: what the device has is shown.
 - Change the password on another device: this one asks to sign in and says why.
+- Signed out, "Use on this computer without an account" and Continue: this computer's pages
+  take the window's place, with the same size and position, no white in between and never
+  two windows (with Wayland the system chooses the position). Also maximized and in full
+  screen. Quit and start: the local pages again, with no sign-in page. Sign In at the foot
+  of the sidebar leads back in the same way.
+- The same with the network off: the sign-in page has the link under Try Again.
+- Signed in, with pages of the account open: the local pages open in a window of their
+  own, and the account's stays. Quit and start: the account.
 - File > Pages on This Computer opens the local pages; File > Your Account comes
   back. Quitting with both open ends the app and the engine.
 - With the server unreachable, the app starts and quits normally.

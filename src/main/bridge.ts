@@ -29,6 +29,15 @@ export interface ShellInfo {
   channel: string
 }
 
+// One place, as the page is told of it. used: this computer's was opened before; in
+// a server's somebody is signed in.
+export interface PlaceEntry {
+  id: 'local' | 'account'
+  kind: 'local' | 'account'
+  name: string
+  used: boolean
+}
+
 export interface BridgeHost {
   // The engine's origin, or null while there is none.
   origin(): string | null
@@ -37,15 +46,16 @@ export interface BridgeHost {
   openWindow(url: string): void
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
-  placeName(): string
+  places(): Promise<PlaceEntry[]>
+  // Shows the other place, at a path of the interface or its start page. Rejects when
+  // that cannot be, with every window as it was.
+  openPlace(id: PlaceEntry['id'], path?: string): Promise<void>
   // The icon of the downloads; who asks is taken to draw it.
   downloadsState(): Icon
   // Whether the window is in front.
   mayShowDownloads(): boolean
   // Opens or closes the list, below the icon when it is said where that is.
   showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
-  // Of the calling window; this computer's when not said.
-  placeKind?(): 'local' | 'account'
   // Of a server's window: how the sign-in goes on, which the page draws, and
   // never a credential.
   signIn?(again: boolean): Promise<Begun>
@@ -127,6 +137,12 @@ function path(value: string, origin: string): string {
   return url
 }
 
+// An address of the interface in any place: no other site, and no answer of an API.
+function isPage(path: string): boolean {
+  const url = enginePath(path, 'http://place.invalid')
+  return url !== null && !/^\/(device\/)?api(\/|$)/.test(new URL(url).pathname)
+}
+
 const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: string) => unknown> = {
   'shell.info': (host, payload) => {
     nothing(payload)
@@ -134,8 +150,14 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
   },
   'places.list': (host, payload) => {
     nothing(payload)
-    const kind = host.placeKind?.() ?? 'local'
-    return [{ id: kind, kind, name: host.placeName() }]
+    return host.places()
+  },
+  'places.open': async (host, payload) => {
+    const says = typeof payload === 'object' && payload !== null && 'path' in payload
+    const { id, path } = says ? exactly(payload, ['id', 'path']) : { ...exactly(payload, ['id']), path: undefined }
+    if (id !== 'local' && id !== 'account') throw new Denied('id must be the id of a place.')
+    if (says && !(typeof path === 'string' && isPage(path))) throw new Denied('path must be an address of the interface.')
+    await host.openPlace(id, path as string | undefined)
   },
   'account.signIn': (host, payload) => {
     const again = payload !== undefined && payload !== null && Object.keys(payload).length > 0 && exactly(payload, ['again']).again

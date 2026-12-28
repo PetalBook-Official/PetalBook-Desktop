@@ -29,6 +29,9 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
+  // The way to the other place is there only where there is one.
+  assert.deepEqual(callsOf('linux', false, 'local', true), [...common, 'places.open'])
+  for (const kind of ['account', 'copies'] as const) assert.ok(callsOf('linux', false, kind).includes('places.open'), kind)
   const events = ['app.focus', 'downloads.changed', 'menu.command', 'update.changed']
   assert.deepEqual(eventsOf('local'), events)
   assert.deepEqual(eventsOf('account'), [...events, 'account.changed'])

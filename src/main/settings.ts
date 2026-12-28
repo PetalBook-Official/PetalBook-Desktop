@@ -26,6 +26,10 @@ export interface Settings {
   windows?: SavedWindow[]
   // The app's theme as its pages last told it, for what the shell shows first.
   theme?: 'light' | 'dark' | 'system'
+  // The pages of this computer were opened.
+  local?: true
+  // Where the app starts, in a build that has a server's place.
+  lastPlace?: 'local' | 'account'
 }
 
 // More than these are not brought back.
@@ -94,6 +98,9 @@ export function loadSettings(file: string): Settings | null {
   if (Array.isArray(windows)) settings.windows = windows.map(readWindow).filter((w) => w !== undefined).slice(0, maxWindows)
   const theme = value['theme']
   if (theme === 'light' || theme === 'dark' || theme === 'system') settings.theme = theme
+  if (value['local'] === true) settings.local = true
+  const last = value['lastPlace']
+  if (last === 'local' || last === 'account') settings.lastPlace = last
   return settings
 }
 
