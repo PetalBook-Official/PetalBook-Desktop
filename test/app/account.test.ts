@@ -931,6 +931,12 @@ const localPage = async (run: Run): Promise<Page> => {
   await until(() => run.electron.windows().some((w) => isLocal(w.url())), 'this computer’s page', 60_000)
   return run.electron.windows().find((w) => isLocal(w.url()))!
 }
+// (Its window may be there a moment before Playwright knows it by its address.)
+const pageAt = async (run: Run, url: string): Promise<Page> => {
+  const find = () => run.electron.windows().find((w) => w.url() === url)
+  await until(() => find() !== undefined, `the page at ${url}`)
+  return find()!
+}
 const isAlone = async (run: Run, what: (url: string) => boolean) => {
   const all = await inSight(run)
   return all.length === 1 && what(all[0]!.url)
@@ -951,7 +957,7 @@ test('without an account: the local pages take the window of the sign-in page, a
     Object.assign(globalThis, { seen })
     const look = async (window: Electron.BrowserWindow) => {
       const count = BrowserWindow.getAllWindows().length
-      seen.push({ count, empty: !(await window.webContents.executeJavaScript("document.querySelector('h1') !== null")) })
+      seen.push({ count, empty: !(await window.webContents.executeJavaScript("document.querySelector('#root > *') !== null")) })
     }
     app.on('browser-window-created', (_event, window) => window.on('show', () => void look(window)))
   })
@@ -961,7 +967,10 @@ test('without an account: the local pages take the window of the sign-in page, a
   await localPage(run)
   await until(() => isAlone(run, isLocal), 'one window, of this computer')
   assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
-  assert.deepEqual(await run.electron.evaluate(() => (globalThis as unknown as { seen: unknown }).seen), [{ count: 2, empty: false }])
+  const seen = () => run.electron.evaluate(() => (globalThis as unknown as { seen: { count: number; empty: boolean }[] }).seen)
+  // (What was on it is asked of the page itself, which may answer after the other window has gone.)
+  await until(async () => (await seen()).length > 0, 'what was on the screen')
+  assert.deepEqual(await seen(), [{ count: 2, empty: false }])
   await quit(run)
 
   // No sign-in page, and no window of the server at all.
@@ -975,7 +984,7 @@ test('without an account: the local pages take the window of the sign-in page, a
   await until(() => isAlone(run, (url) => url === `${origin}/login`), 'the sign-in page alone')
   assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
   // And there once more, now that the engine runs already.
-  page = run.electron.windows().find((w) => w.url() === `${origin}/login`)!
+  page = await pageAt(run, `${origin}/login`)
   void openPlace(page, { id: 'local' }).catch(() => {})
   await until(() => isAlone(run, isLocal), 'this computer again')
   await quit(run)
