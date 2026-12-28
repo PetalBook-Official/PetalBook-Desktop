@@ -387,8 +387,14 @@ export class AppSignIn {
     if (!ofDevice(way) && this.attempt === attempt && (evenEntered || attempt.session === null)) this.attempt = null
   }
 
-  // What the browser came back with. isOver: nobody waits for it any more.
-  redeem(asked: AskedFor, code: string, verifier: string, isOver: () => boolean): Promise<External> {
+  // What the browser was opened for is over at the server too: a code that is none ends it
+  // there. A server that does not hear it forgets it by itself.
+  async ends({ attempt }: AskedFor): Promise<void> {
+    await this.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code: '' } }).catch(() => {})
+  }
+
+  // What the browser came back with. redirect: the address it came to. isOver: nobody waits for it any more.
+  redeem(asked: AskedFor, code: string, verifier: string, redirect: string, isOver: () => boolean): Promise<External> {
     return this.inTurn(async () => {
       const { way, attempt } = asked
       if (isOver()) return canceled
@@ -397,7 +403,7 @@ export class AppSignIn {
         // Signed in otherwise meanwhile.
         if (attempt.session !== asked.session) return canceled
       }
-      const answer = await this.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code, verifier } }).catch(() => null)
+      const answer = await this.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code, verifier, redirect_uri: redirect } }).catch(() => null)
       if (isOver() || this.stop.signal.aborted) return canceled
       if (answer?.status !== 204) {
         const why = answer && (word(answer, 'error') === 'signin_failed' ? word(answer, 'code') : codeOf(answer))

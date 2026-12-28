@@ -4,6 +4,7 @@ import { test, type TestContext } from 'node:test'
 import type { AskedFor, External, Way } from '../src/main/appSignIn.ts'
 import { type AskingPage, givenAgain, givenExternal, providerTimes, ProviderSignIn } from '../src/main/providerSignIn.ts'
 import { ManualClock } from './clock.ts'
+import { visit } from './visit.ts'
 
 const origin = 'https://server.example'
 const until = async (what: () => boolean, message: string) => {
@@ -25,8 +26,11 @@ function trial(t: TestContext, more: { origin?: string; development?: boolean } 
     hold: null as null | Promise<void>,
     result: { result: 'signedIn' } as External,
   }
+  // What the browser was asked to open, and where it went from there.
+  const started: string[] = []
   const opened: URL[] = []
-  const redeemed: { asked: AskedFor; code: string; verifier: string; isOver: boolean }[] = []
+  const redeemed: { asked: AskedFor; code: string; verifier: string; redirect: string; isOver: boolean }[] = []
+  const ended: AskedFor[] = []
   const gaveUp: [AskedFor, boolean][] = []
   const ways: Way[] = []
   const said: string[] = []
@@ -41,11 +45,12 @@ function trial(t: TestContext, more: { origin?: string; development?: boolean } 
         ways.push(way)
         return state.refuses ?? { way, session: null, attempt: { name: `attempt-${++count}`, secret: `pbs_${count}` } as AskedFor['attempt'] }
       },
-      async redeem(asked, code, verifier, isOver) {
+      async redeem(asked, code, verifier, redirect, isOver) {
         if (state.hold) await state.hold
-        redeemed.push({ asked, code, verifier, isOver: isOver() })
+        redeemed.push({ asked, code, verifier, redirect, isOver: isOver() })
         return isOver() ? { result: 'canceled' } : state.result
       },
+      ends: async (asked) => void ended.push(asked),
       givesUp: (asked, evenEntered = false) => void gaveUp.push([asked, evenEntered]),
     },
     async ask(method, path) {
@@ -54,8 +59,11 @@ function trial(t: TestContext, more: { origin?: string; development?: boolean } 
       return { ...state.client, cookies: [] }
     },
     async open(url) {
-      opened.push(new URL(url))
+      started.push(url)
       await state.browser?.()
+      const { status, location } = await visit(url)
+      assert.equal(status, 302)
+      opened.push(new URL(location!))
     },
     log: (what, error) => said.push(`${what}: ${String(error)}`),
   })
@@ -83,11 +91,11 @@ function trial(t: TestContext, more: { origin?: string; development?: boolean } 
     await until(() => opened.length > n, 'the browser')
     return { answer, n, ...p, p }
   }
-  return { provider, state, clock, opened, redeemed, gaveUp, ways, said, page, back, begun }
+  return { provider, state, clock, started, opened, redeemed, ended, gaveUp, ways, said, page, back, begun }
 }
 
 test('the browser opens at the server’s own address, and its answer signs in and brings the app to the front', async (t) => {
-  const { opened, redeemed, back, begun, said, clock } = trial(t)
+  const { started, opened, redeemed, ended, back, begun, said, clock } = trial(t)
   const { answer, p } = await begun({ provider: 'acme-sso', address: 'ada+x@acme.example', invite: 'tok&attempt=other' })
   const url = opened[0]!
   assert.equal(url.origin + url.pathname, `${origin}/oauth/authorize`)
@@ -99,6 +107,11 @@ test('the browser opens at the server’s own address, and its answer signs in a
   assert.match(redirect!, /^http:\/\/127\.0\.0\.1:\d+\/callback$/)
   assert.match(state!, /^[\w-]{43}$/)
   assert.equal(/pbs_/.test(url.href), false, 'the secret is in the address')
+  // Other users of the computer can read what a program is started with.
+  assert.equal(started.length, 1)
+  assert.match(started[0]!, /^http:\/\/127\.0\.0\.1:\d+\/start\/[\w-]{43}$/)
+  assert.equal(new URL(started[0]!).port, new URL(redirect!).port)
+  assert.equal([...url.searchParams.values()].some((value) => started[0]!.includes(value)), false)
   const shown = await back(0)
   assert.equal(shown.status, 200)
   assert.equal(new URL(shown.url).search, '')
@@ -110,6 +123,8 @@ test('the browser opens at the server’s own address, and its answer signs in a
   assert.equal(redeemed[0]!.code, 'the-code')
   assert.equal(createHash('sha256').update(redeemed[0]!.verifier).digest('base64url'), challenge)
   assert.equal(url.href.includes(redeemed[0]!.verifier), false)
+  assert.equal(redeemed[0]!.redirect, redirect)
+  assert.deepEqual(ended, [])
   assert.deepEqual(clock.pending(), [])
   assert.deepEqual(said, [])
   await assert.rejects(back(0), 'it still listens')
@@ -152,11 +167,30 @@ test('an answer that comes twice counts once', async (t) => {
   let go = () => {}
   state.hold = new Promise((resolve) => (go = resolve))
   const { answer, p } = await begun()
-  await Promise.all([back(0), back(0, { code: 'another' }).catch(() => {})])
+  // The one that is later may find nobody any more.
+  await Promise.allSettled([back(0), back(0, { code: 'another' })])
   go()
   assert.deepEqual(await answer, { result: 'signedIn' })
   assert.equal(redeemed.length, 1)
   assert.equal(p.fronts, 1)
+})
+
+test('the address is opened twice: whoever was first cannot finish, here and at the server, and the next try is another', async (t) => {
+  const { started, redeemed, ended, gaveUp, back, begun, said, clock } = trial(t)
+  const { answer, p } = await begun({ provider: 'acme', link: 'ticket' })
+  const second = await visit(started[0]!)
+  assert.equal(second.status, 400)
+  assert.deepEqual(await answer, { result: 'failed', code: 'expired' })
+  assert.equal(p.fronts, 1)
+  assert.deepEqual(ended.map((one) => one.attempt.name), ['attempt-1'])
+  assert.deepEqual(gaveUp.map(([asked, even]) => [asked.attempt.name, even]), [['attempt-1', true]])
+  await assert.rejects(back(0, { code: 'another person’s' }))
+  assert.deepEqual([redeemed, clock.pending()], [[], []])
+  assert.equal(/state=|https?:|attempt-|start\//.test(said.join()), false)
+  const next = await begun()
+  await back(next.n)
+  assert.deepEqual(await next.answer, { result: 'signedIn' })
+  assert.equal(redeemed[0]!.asked.attempt.name, 'attempt-2')
 })
 
 test('the browser is closed or left: it waits ten minutes, says so, and an answer after that finds nobody', async (t) => {
@@ -195,15 +229,14 @@ test('the window that asked is closed or shows another page, or the app is quit 
 })
 
 test('no browser: said at once, and nothing of the address in the log', async (t) => {
-  const { state, said, opened, back, begun } = trial(t)
+  const { provider, state, said, started, page } = trial(t)
   state.browser = async () => {
-    throw new Error(`Failed to open: ${opened[0]!.href}`)
+    throw new Error(`Failed to open: ${started[0]!}`)
   }
-  const { answer } = await begun()
-  assert.deepEqual(await answer, { result: 'failed' })
-  await assert.rejects(back(0))
+  assert.deepEqual(await provider.begin({ provider: 'acme' }, page().page), { result: 'failed' })
+  await assert.rejects(visit(started[0]!))
   assert.equal(said.length, 1)
-  assert.equal(/state=|https?:|attempt/.test(said[0]!), false)
+  assert.equal(/state=|https?:|attempt|start\//.test(said[0]!), false)
 })
 
 test('no network, a server without this for desktops, one that says something else, one that does not answer: no browser', async (t) => {

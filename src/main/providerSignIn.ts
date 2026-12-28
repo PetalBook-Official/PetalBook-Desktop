@@ -1,6 +1,7 @@
 // A sign-in through a provider or an organization, in the system's own browser
 // (RFC 8252; Core's native-sign-in.md §4.3 and §12, apps.md §7.2). The browser is
-// opened at the server's address for it, made here, and comes back to loopback.ts.
+// opened at the server's address for it, made here, and comes back to loopback.ts,
+// which also is what it is told to open.
 // There is one at a time, for all windows.
 import { createHash, randomBytes } from 'node:crypto'
 import type { BrowserWindow } from 'electron'
@@ -26,7 +27,7 @@ export interface ProviderHost {
   // A development build, whose server may be without https.
   development: boolean
   lang: Lang
-  signIn: Pick<AppSignIn, 'asks' | 'redeem' | 'givesUp'>
+  signIn: Pick<AppSignIn, 'asks' | 'redeem' | 'ends' | 'givesUp'>
   ask: Server['ask']
   // The system's browser. Rejects when there is none.
   open(url: string): Promise<void>
@@ -94,7 +95,7 @@ export class ProviderSignIn {
     if ('result' in asked) return this.end(trip, asked)
 
     const [state, verifier] = [random(), random()]
-    const loopback = await listenOnce({ state, issuer: origin, lang, back: (back) => void this.back(trip, asked, verifier, back) })
+    const loopback = await listenOnce({ state, issuer: origin, lang, back: (back) => void this.back(trip, asked, verifier, loopback.redirect, back), twice: () => this.twice(trip, asked) })
     if (trip.isOver) return loopback.close()
     trip.loopback = loopback
     trip.asked = asked
@@ -115,7 +116,7 @@ export class ProviderSignIn {
     this.clock.clearTimeout(trip.limit)
     trip.limit = this.clock.setTimeout(() => this.givesUp(trip, failed('expired')), providerTimes.back)
     try {
-      await open(`${origin}/oauth/authorize?${query}`)
+      await open(loopback.start(`${origin}/oauth/authorize?${query}`))
     } catch {
       // The system's words may hold the address.
       if (trip.isOver || trip.isBack) return
@@ -134,7 +135,7 @@ export class ProviderSignIn {
     return answer?.status === 200 && answer.json?.['client_id'] === `${origin}${path}` ? null : failed()
   }
 
-  private async back(trip: Trip, asked: AskedFor, verifier: string, back: Back): Promise<void> {
+  private async back(trip: Trip, asked: AskedFor, verifier: string, redirect: string, back: Back): Promise<void> {
     if (trip.isOver) return
     const { signIn, log } = this.host
     trip.isBack = true
@@ -146,11 +147,25 @@ export class ProviderSignIn {
       return this.end(trip, back.error === 'access_denied' ? canceled : failed(back.error))
     }
     try {
-      this.end(trip, await signIn.redeem(asked, back.code, verifier, () => trip.isOver))
+      this.end(trip, await signIn.redeem(asked, back.code, verifier, redirect, () => trip.isOver))
     } catch (error) {
       log('could not end a sign-in in the browser', error)
       this.end(trip, failed())
     }
+  }
+
+  // Nobody can tell who was first, so what was begun there is over for both, also at the
+  // server, and the next way in begins another.
+  private twice(trip: Trip, asked: AskedFor): void {
+    if (trip.isOver) return
+    const { signIn, log } = this.host
+    log('a sign-in in the browser was ended', 'its address was opened twice')
+    void signIn.ends(asked)
+    signIn.givesUp(asked, true)
+    trip.page.front()
+    // Its listener has a page to show, and then ends by itself.
+    trip.isBack = true
+    this.end(trip, failed('expired'))
   }
 
   private givesUp(trip: Trip, answer: External): void {

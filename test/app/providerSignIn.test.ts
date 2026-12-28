@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { after, before, test, type TestContext } from 'node:test'
 import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
+import { visit } from '../visit.ts'
 import { appRoot, args, listening, startScreen, trial, until } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
@@ -31,7 +32,7 @@ show()
 
 function standIn() {
   let count = 0
-  const state = { origin: '', desktop: true, sessions: new Map<string, string>(), attempts: new Map<string, { name: string; link: string | undefined }>(), access: '', refresh: '', codes: new Map<string, string>(), paths: [] as string[] }
+  const state = { origin: '', desktop: true, sessions: new Map<string, string>(), attempts: new Map<string, { name: string; link: string | undefined }>(), access: '', refresh: '', codes: new Map<string, string>(), paths: [] as string[], ended: 0 }
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url!, state.origin)
     state.paths.push(url.pathname)
@@ -57,9 +58,10 @@ function standIn() {
           return void json(200, { secret: made, attempt: `a${count}`, expires: '' })
         }
         case '/api/app/signin/code': {
-          const { code, verifier } = JSON.parse(text) as { code: string; verifier: string }
-          const good = state.codes.get(code) === secret && verifier.length === 43
+          const { code, verifier, redirect_uri: redirect } = JSON.parse(text) as { code: string; verifier?: string; redirect_uri?: string }
+          const good = state.codes.get(code) === secret && verifier?.length === 43 && /^http:\/\/127\.0\.0\.1:\d+\/callback$/.test(redirect ?? '')
           state.codes.delete(code)
+          if (code === '') state.ended++
           if (!good) return void json(409, { error: 'signin_expired' })
           return void res.writeHead(204, state.attempts.get(secret)!.link ? {} : { 'set-cookie': session('ada') }).end()
         }
@@ -136,10 +138,16 @@ async function launch(t: TestContext, env: Record<string, string> = {}): Promise
 
 type Way = Record<string, string>
 const go = (page: Page, way: Way, call?: string) => page.evaluate(([way, call]) => (window as unknown as { go(way: unknown, call?: string): Promise<{ result: string }> }).go(way, call), [way, call] as const)
-const addresses = () => (existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').map((line) => new URL(line)) : [])
+// What xdg-open was started with, which every user of the computer can read.
+const starts = () => (existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n') : [])
+// Where the browser goes from there.
 const nth = async (n: number) => {
-  await until(() => addresses().length >= n, 'the browser')
-  return addresses()[n - 1]!
+  await until(() => starts().length >= n, 'the browser')
+  const start = starts()[n - 1]!
+  assert.match(start, /^http:\/\/127\.0\.0\.1:\d+\/start\/[\w-]{43}$/)
+  const { status, location } = await visit(start)
+  assert.equal(status, 302)
+  return new URL(location!)
 }
 // The server and the provider have done their part, and the browser goes on.
 function answers(at: URL): Promise<Response> {
@@ -216,11 +224,27 @@ test('a second window’s attempt ends the first’s; the window that asks is cl
   assert.equal(state.sessions.size, 0)
 })
 
+test('the browser’s address is opened twice: it is over here and at the server, and the next try is good', { skip }, async (t) => {
+  const { page, said } = await launch(t)
+  const answer = go(page, { provider: 'acme' })
+  const at = await nth(1)
+  const second = await visit(starts()[0]!)
+  assert.equal(second.status, 400)
+  assert.match(second.text, /opened twice/)
+  assert.deepEqual(await answer, { result: 'failed', code: 'expired' })
+  await until(() => state.ended === 1, 'the server hears it')
+  await assert.rejects(answers(at))
+  const next = go(page, { provider: 'acme' })
+  await answers(await nth(2))
+  assert.deepEqual(await next, { result: 'signedIn', finished: { result: 'done' } })
+  assert.equal(/start\/|state=|oauth\/authorize/.test(said()), false, 'the log')
+})
+
 test('no browser, and a server without this for desktops: the page hears it, and nothing is opened', { skip }, async (t) => {
   const { page } = await launch(t, { NO_BROWSER: '1', BROWSER: '' })
   assert.deepEqual(await go(page, { provider: 'acme' }), { result: 'failed' })
   state.desktop = false
   t.after(() => void (state.desktop = true))
   assert.deepEqual(await go(page, { provider: 'acme' }), { result: 'failed', code: 'provider_unavailable' })
-  assert.deepEqual(addresses(), [])
+  assert.deepEqual(starts(), [])
 })

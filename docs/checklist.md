@@ -188,6 +188,7 @@ on Linux `npm test` and `test/app/providerSignIn.test.ts` cover what a stand-in 
 | After the sign-in the tab says to return to PetalBook, its address has no `code`, and nothing blocks `http://127.0.0.1` (HTTPS-only modes included) | | |
 | PetalBook is in front and signed in without another click; also when minimized, on another desktop or behind a full-screen browser. Windows may only flash the taskbar button: note it | | |
 | The system's firewall asks nothing | | |
+| The first address of the tab (`http://127.0.0.1:…/start/…`) leads on at once, in each browser, and is not said to have been opened twice; Reload and Back during the sign-in and after it do no harm | | |
 | Cancel in the app, then the same button again: a new tab, which signs in; the old tab does not | | |
 | The tab closed and nothing else done: after 10 minutes the page says that it expired | | |
 | The window that asked is closed, or the app quit, before the browser is done: nobody is signed in at the next start | | |

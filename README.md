@@ -174,13 +174,19 @@ buttons may not work.
 用 Google、Apple、GitHub、Microsoft 或组织的单点登录时，应用打开系统浏览器，登录后回到应用，不用再点一次。
 浏览器把结果带到 `http://127.0.0.1:<端口>/callback`：端口由系统分配，只在等待期间监听（最长 10 分钟）。
 服务器需要允许桌面应用这样登录（`GET /oauth/clients/desktop` 有回答）；不允许时页面会说明这种方式不可用，
-也不会打开浏览器。
+也不会打开浏览器。浏览器先打开应用自己的一次性地址 `http://127.0.0.1:<端口>/start/…`，再转到服务器：
+在 Linux 上，电脑的其他用户能读到程序的启动参数。该地址被打开两次时，这次登录立即终止；在 Linux 上，
+其他用户的连接会被拒绝。
 Signing in with Google, Apple, GitHub, Microsoft or an organization's single sign-on
 opens the system's browser and comes back to the app without another click. The
 browser brings the answer to `http://127.0.0.1:<port>/callback`, on a port the system
 gives, which listens only while the app waits (10 minutes at most). The server has to
 let desktops sign in this way (`GET /oauth/clients/desktop` answers); with one that does
-not, the page says that this way is not available and no browser opens.
+not, the page says that this way is not available and no browser opens. The browser is
+opened at an address of the app's own that is good once, `http://127.0.0.1:<port>/start/…`,
+and goes on to the server from there: on Linux the other users of a computer can read what
+a program is started with. Opened twice, it ends the sign-in at once, and on Linux
+connections of other users are refused.
 
 登录后，服务器把这台电脑当作一台设备，应用自己更新会话。设备的凭据用系统的密钥库（macOS 钥匙串、
 Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account.json` 中。

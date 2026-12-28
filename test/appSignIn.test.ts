@@ -26,7 +26,7 @@ function appServer() {
     count: 0,
     attempts: new Map<string, { device: string | null; user: string | null; session: string | null; given?: object; proves?: boolean; same?: string }>(),
     // The codes of the browser, each good once and for one attempt.
-    codes: new Map<string, { secret: string; user: string; verifier: string; why?: string }>(),
+    codes: new Map<string, { secret: string; user: string; verifier: string; redirect: string; why?: string }>(),
     // Each device's refresh tokens, the newest last.
     devices: new Map<string, { user: string; tokens: string[]; access: string; ended?: Record<string, unknown> }>(),
     sessions: new Set<string>(),
@@ -56,7 +56,7 @@ function appServer() {
       const [secret, code] = [headers[secretHeader] ?? '', s.codes.get(body['code'] as string)]
       const attempt = s.attempts.get(secret)
       s.codes.delete(body['code'] as string)
-      if (!attempt || code?.secret !== secret || code.verifier !== body['verifier']) return answer(409, { error: 'signin_expired' })
+      if (!attempt || code?.secret !== secret || code.verifier !== body['verifier'] || code.redirect !== body['redirect_uri']) return answer(409, { error: 'signin_expired' })
       if (code.why) return answer(409, { error: 'signin_failed', code: code.why })
       if (attempt.same && attempt.same !== code.user) return answer(409, { error: 'signin_failed', code: 'different_account' })
       if (attempt.proves) return answer(204)
@@ -658,10 +658,10 @@ test('a file that is none is as nothing', async (t) => {
 const never = () => false
 const sent = (body: unknown) => body as Record<string, unknown>
 // The provider answers for user, and the server gives the browser a code.
-function coded(s: ReturnType<typeof appServer>['s'], asked: AskedFor, user: string, why?: string): [code: string, verifier: string] {
+function coded(s: ReturnType<typeof appServer>['s'], asked: AskedFor, user: string, why?: string): [code: string, verifier: string, redirect: string] {
   const code = `code_${++s.count}`
-  s.codes.set(code, { secret: [...s.attempts].find(([, one]) => one === s.attempts.get(asked.attempt.secret))![0], user, verifier: 'v', ...(why ? { why } : {}) })
-  return [code, 'v']
+  s.codes.set(code, { secret: [...s.attempts].find(([, one]) => one === s.attempts.get(asked.attempt.secret))![0], user, verifier: 'v', redirect: 'http://127.0.0.1:1/callback', ...(why ? { why } : {}) })
+  return [code, 'v', 'http://127.0.0.1:1/callback']
 }
 async function asksFor(signIn: AppSignIn, way: Parameters<AppSignIn['asks']>[0]): Promise<AskedFor> {
   const asked = await signIn.asks(way)
@@ -696,11 +696,23 @@ test('a provider refuses: the server’s word, and the same attempt goes on; one
   const once = await asksFor(signIn, { provider: 'acme' })
   assert.equal(once.attempt, asked.attempt)
   // Of nothing that is known, and twice.
-  const [code, verifier] = coded(s, once, 'u1')
-  assert.deepEqual(await signIn.redeem(once, code, 'another', never), { result: 'failed', code: 'expired' })
-  assert.deepEqual(await signIn.redeem(once, code, verifier, never), { result: 'failed', code: 'expired' })
+  const [code, verifier, redirect] = coded(s, once, 'u1')
+  assert.deepEqual(await signIn.redeem(once, code, 'another', redirect, never), { result: 'failed', code: 'expired' })
+  assert.deepEqual(await signIn.redeem(once, code, verifier, redirect, never), { result: 'failed', code: 'expired' })
   const next = await asksFor(signIn, { provider: 'acme' })
   assert.notEqual(next.attempt, asked.attempt)
+  assert.equal(state.cookie, null)
+})
+
+test('the server is told that the browser’s attempt has ended; that it does not hear it changes nothing', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn } = run()
+  const asked = await asksFor(signIn, { provider: 'acme' })
+  await signIn.ends(asked)
+  assert.equal(s.asked.at(-1), '/api/app/signin/code')
+  assert.deepEqual(s.bodies.at(-1), { code: '' })
+  s.away = true
+  await signIn.ends(asked)
   assert.equal(state.cookie, null)
 })
 
