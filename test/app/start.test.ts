@@ -159,12 +159,18 @@ test('a first start that fails after the engine is ready: Restart opens the page
   t.after(app.clean)
   const code = first(
     app.dir,
+    // It fails after a moment, as a connection does. At once, the start screen is loaded
+    // again while Playwright still attaches to it, which then now and then never ends.
     `const http = require('node:http')
+     const { EventEmitter } = require('node:events')
      const { request } = http
      let left = 1
      http.request = (url, ...rest) => {
-       if (left > 0 && String(url).endsWith('/app/ticket')) { left--; throw new Error('no ticket') }
-       return request(url, ...rest)
+       if (left === 0 || !String(url).endsWith('/app/ticket')) return request(url, ...rest)
+       left--
+       const asked = new EventEmitter()
+       asked.end = () => setTimeout(() => asked.emit('error', new Error('no ticket')), 1_000)
+       return asked
      }`,
   )
   const electron = await startWaiting(t, app.data, code)
