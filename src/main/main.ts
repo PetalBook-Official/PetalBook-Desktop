@@ -24,6 +24,7 @@ import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, updateItems } from './menu.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeTest } from './root.ts'
+import { pageIn } from './providerSignIn.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { StartView } from './startView.ts'
@@ -239,6 +240,7 @@ async function run(): Promise<void> {
   const account = __DEV_SERVER__
     ? accountPlace({
         server: __DEV_SERVER__,
+        lang,
         webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
         downloads,
         credential: join(root, 'account.json'),
@@ -660,6 +662,11 @@ async function run(): Promise<void> {
     mayRestartToUpdate: () => false,
     restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
+  // From another program, which macOS leaves in front unless told otherwise.
+  const comeBack = (window: BrowserWindow) => {
+    if (process.platform === 'darwin') app.focus({ steal: true })
+    windows.focus(window)
+  }
   const chooseFor = (window: BrowserWindow) => (isFull: boolean) => exportFolder(window, s, root, isFull)
   const ofPlace = (window: BrowserWindow, place = windows.placeOf(window.webContents)): Partial<BridgeHost> =>
     account && place?.id === 'account'
@@ -669,6 +676,7 @@ async function run(): Promise<void> {
           placeName: () => s.yourAccount,
           signIn: (again) => account.signIn(again),
           finishSignIn: () => account.finishSignIn(),
+          external: (way) => account.external(way, pageIn(window, () => comeBack(window))),
           renewSession: () => account.renewSession(),
           signOut: (keep, changes) => account.signOut(keep, changes, chooseFor(window)),
           ...(account.copies ? { copies: { ...account.copies, export: (space) => account.copies!.export(space, chooseFor(window)) } } : {}),

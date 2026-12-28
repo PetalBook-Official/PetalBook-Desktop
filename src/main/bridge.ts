@@ -2,10 +2,11 @@
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
 import { type Changes, type Copy, Refusal } from './accountEngine.ts'
-import type { Begun, Finished, Renewed } from './appSignIn.ts'
+import type { Begun, External, Finished, Renewed, Way } from './appSignIn.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
+import { givenAgain, givenExternal } from './providerSignIn.ts'
 import type { TitleBar } from './titleBar.ts'
 
 export interface Sender {
@@ -50,6 +51,8 @@ export interface BridgeHost {
   // never a credential.
   signIn?(again: boolean): Promise<Begun>
   finishSignIn?(): Promise<Finished>
+  // Through a provider, in the system's browser.
+  external?(way: Way): Promise<External>
   renewSession?(): Promise<Renewed>
   // Resolves when nobody is signed in there any more.
   signOut?(keep: boolean, changes?: Changes): Promise<void>
@@ -118,6 +121,11 @@ function nothing(payload: unknown): void {
   fields(payload, {})
 }
 
+function external(host: BridgeHost, way: Way | null): Promise<External> {
+  if (!way || !host.external) throw new Denied('provider must be the name of a provider, and the rest as it is described.')
+  return host.external(way)
+}
+
 const isColor = (v: unknown): v is string => typeof v === 'string' && v.length === 7 && /^#[0-9a-f]{6}$/i.test(v)
 const within = (v: unknown, max: number): v is number => typeof v === 'number' && v >= 0 && v <= max
 
@@ -146,6 +154,8 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     nothing(payload)
     return host.finishSignIn!()
   },
+  'signin.external': (host, payload) => external(host, givenExternal(payload)),
+  'account.reauthenticate': (host, payload) => external(host, givenAgain(payload)),
   'account.renew': async (host, payload) => {
     nothing(payload)
     return { result: await host.renewSession!() }

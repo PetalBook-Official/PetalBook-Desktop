@@ -87,6 +87,23 @@ test('the sign-in is of the server’s windows alone, and is told no more than w
   assert.deepEqual(await call('account.renew'), { result: 'offline' })
 })
 
+test('a provider is asked for by its name, from the server’s windows alone', async () => {
+  const ways: unknown[] = []
+  const own: BridgeHost = { ...host().h, external: async (way) => (ways.push(way), { result: 'failed', code: 'idp_error' }) }
+  const call = async (name: string, payload?: unknown, account = true) => {
+    const answer = await handleCall(own, { ...good, calls: callsOf('linux', true, account ? 'account' : 'local') }, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  for (const name of ['signin.external', 'account.reauthenticate']) {
+    assert.equal(await call(name, { provider: 'acme' }, false), 'unsupported')
+    for (const payload of [undefined, 'acme', { url: 'https://evil.example' }, { provider: 'https://evil.example' }]) assert.equal(await call(name, payload), 'denied', JSON.stringify(payload))
+  }
+  assert.deepEqual(ways, [])
+  assert.deepEqual(await call('signin.external', { provider: 'acme', link: 't', url: 'https://evil.example' }), { result: 'failed', code: 'idp_error' })
+  await call('account.reauthenticate', { provider: 'acme', tenant: 'globex' })
+  assert.deepEqual(ways, [{ provider: 'acme', link: 't' }, { provider: 'acme', tenant: 'globex', again: true }])
+})
+
 test('the kept spaces are of the server’s windows of a build that has them, with no more than a word of why not', async () => {
   const done: unknown[] = []
   const own: BridgeHost = {

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { type Answer, AppSignIn, type Jar, type PageSession, secretHeader, type Server, signInTimes } from '../src/main/appSignIn.ts'
+import { type Answer, AppSignIn, type AskedFor, type Jar, type PageSession, secretHeader, type Server, signInTimes } from '../src/main/appSignIn.ts'
 import { Credential } from '../src/main/credential.ts'
 import { type Ended, Endings, Shut } from '../src/main/signOut.ts'
 import { ManualClock } from './clock.ts'
@@ -24,7 +24,9 @@ function appServer() {
     asked: [] as string[],
     bodies: [] as unknown[],
     count: 0,
-    attempts: new Map<string, { device: string | null; user: string | null; session: string | null; given?: object }>(),
+    attempts: new Map<string, { device: string | null; user: string | null; session: string | null; given?: object; proves?: boolean; same?: string }>(),
+    // The codes of the browser, each good once and for one attempt.
+    codes: new Map<string, { secret: string; user: string; verifier: string; why?: string }>(),
     // Each device's refresh tokens, the newest last.
     devices: new Map<string, { user: string; tokens: string[]; access: string; ended?: Record<string, unknown> }>(),
     sessions: new Set<string>(),
@@ -44,9 +46,22 @@ function appServer() {
     if (path === '/api/app/signin') {
       if (s.plain) return answer(404, { error: 'not_found' })
       if (s.refuse) return answer(...s.refuse)
+      if (headers['authorization'] && !by) return answer(401, { error: 'token_expired' })
+      if (body['tenant'] === 'elsewhere') return answer(404, { error: 'not_found' })
       const secret = `pbs_${++s.count}`
-      s.attempts.set(secret, { device: (body['device'] as string | undefined) ?? null, user: null, session: null })
-      return answer(200, { secret, attempt: 'a', expires: 'x' })
+      s.attempts.set(secret, { device: (body['device'] as string | undefined) ?? null, user: null, session: null, proves: Boolean(body['tenant'] ?? body['link']), ...(by ? { same: by.user } : {}) })
+      return answer(200, { secret, attempt: `a_${s.count}`, expires: 'x' })
+    }
+    if (path === '/api/app/signin/code') {
+      const [secret, code] = [headers[secretHeader] ?? '', s.codes.get(body['code'] as string)]
+      const attempt = s.attempts.get(secret)
+      s.codes.delete(body['code'] as string)
+      if (!attempt || code?.secret !== secret || code.verifier !== body['verifier']) return answer(409, { error: 'signin_expired' })
+      if (code.why) return answer(409, { error: 'signin_failed', code: code.why })
+      if (attempt.same && attempt.same !== code.user) return answer(409, { error: 'signin_failed', code: 'different_account' })
+      if (attempt.proves) return answer(204)
+      attempt.user = code.user
+      return answer(204, null, cookie((attempt.session = `half_${++s.count}`)))
     }
     if (path === '/api/app/signin/finish') {
       const attempt = s.attempts.get(headers[secretHeader] ?? '')
@@ -636,4 +651,160 @@ test('a file that is none is as nothing', async (t) => {
     writeFileSync(file, text)
     assert.deepEqual(run().credential.held, { device: null, user: null, refresh: null, ended: null, former: null, replaced: [], copies: [], givenUp: [], leaving: null }, text)
   }
+})
+
+// ---- A provider, in the system's browser
+
+const never = () => false
+const sent = (body: unknown) => body as Record<string, unknown>
+// The provider answers for user, and the server gives the browser a code.
+function coded(s: ReturnType<typeof appServer>['s'], asked: AskedFor, user: string, why?: string): [code: string, verifier: string] {
+  const code = `code_${++s.count}`
+  s.codes.set(code, { secret: [...s.attempts].find(([, one]) => one === s.attempts.get(asked.attempt.secret))![0], user, verifier: 'v', ...(why ? { why } : {}) })
+  return [code, 'v']
+}
+async function asksFor(signIn: AppSignIn, way: Parameters<AppSignIn['asks']>[0]): Promise<AskedFor> {
+  const asked = await signIn.asks(way)
+  if ('result' in asked) assert.fail(JSON.stringify(asked))
+  return asked
+}
+
+test('a provider: the code becomes the session of the sign-in, which ends as every other does', async (t) => {
+  const { s, state, events, said, run, kept } = device(t)
+  const { signIn, credential } = run()
+  const asked = await asksFor(signIn, { provider: 'acme' })
+  assert.match(asked.attempt.name, /^a_/)
+  assert.equal(signIn.secret(), asked.attempt.secret, 'another attempt than the page’s')
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1'), never), { result: 'signedIn' })
+  assert.match(state.cookie!.value, /^half_/)
+  assert.equal(state.cookie!.until, null)
+  assert.deepEqual(events, [])
+  // The page is somebody's who has not finished.
+  assert.equal(await signIn.renew(), 'ended')
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  assert.match(state.cookie!.value, /^own_/)
+  assert.equal(credential.held.user, 'u1')
+  assert.deepEqual(events, ['u1'])
+  assert.equal(/pb[ras]_|code_/.test(kept() + said.join()), false)
+})
+
+test('a provider refuses: the server’s word, and the same attempt goes on; one that is over is begun anew', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn } = run()
+  const asked = await asksFor(signIn, { provider: 'acme' })
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1', 'not_allowed'), never), { result: 'failed', code: 'not_allowed' })
+  const once = await asksFor(signIn, { provider: 'acme' })
+  assert.equal(once.attempt, asked.attempt)
+  // Of nothing that is known, and twice.
+  const [code, verifier] = coded(s, once, 'u1')
+  assert.deepEqual(await signIn.redeem(once, code, 'another', never), { result: 'failed', code: 'expired' })
+  assert.deepEqual(await signIn.redeem(once, code, verifier, never), { result: 'failed', code: 'expired' })
+  const next = await asksFor(signIn, { provider: 'acme' })
+  assert.notEqual(next.attempt, asked.attempt)
+  assert.equal(state.cookie, null)
+})
+
+test('a provider’s answer that is not waited for any more changes nothing', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, enter } = run()
+  // Given up before the code goes, and while it is on its way.
+  const asked = await asksFor(signIn, { provider: 'acme' })
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1'), () => true), { result: 'canceled' })
+  let over = false
+  s.hold = Promise.resolve().then(() => void (over = true))
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1'), () => over), { result: 'canceled' })
+  s.hold = null
+  assert.equal(state.cookie, null)
+  // The person has signed in otherwise meanwhile, first half and then whole.
+  const late = await asksFor(signIn, { provider: 'acme' })
+  const half = enter('u2')
+  assert.deepEqual(await signIn.redeem(late, ...coded(s, late, 'u1'), never), { result: 'canceled' })
+  assert.equal(state.cookie!.value, half)
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+  const own = state.cookie!.value
+  assert.deepEqual(await signIn.redeem(late, ...coded(s, late, 'u1'), never), { result: 'failed', code: 'expired' })
+  assert.equal(state.cookie!.value, own)
+  // Or signed out.
+  const last = await asksFor(signIn, { provider: 'acme' })
+  await signIn.leave(async () => void (state.cookie = null))
+  assert.deepEqual(await signIn.redeem(last, ...coded(s, last, 'u1'), never), { result: 'failed', code: 'expired' })
+  assert.equal(state.cookie, null)
+})
+
+test('an attempt the browser was opened for and nobody came back to is not used again, unless somebody is in it', async (t) => {
+  const { run } = device(t)
+  const { signIn, enter } = run()
+  const first = await asksFor(signIn, { provider: 'acme' })
+  signIn.givesUp(first)
+  assert.equal(signIn.secret(), null)
+  const second = await asksFor(signIn, { provider: 'acme' })
+  assert.notEqual(second.attempt, first.attempt)
+  // What ends an older one leaves the newer.
+  signIn.givesUp(first)
+  assert.equal(signIn.secret(), second.attempt.secret)
+  enter('u1')
+  signIn.givesUp(second)
+  assert.deepEqual(await signIn.finish(), { result: 'done' })
+})
+
+test('no network, a server that lets no app in, one without a sign-in for apps: nothing to open', async (t) => {
+  const { s, run } = device(t)
+  const { signIn } = run()
+  s.away = true
+  assert.deepEqual(await signIn.asks({ provider: 'acme' }), { result: 'failed' })
+  assert.deepEqual(await signIn.asks({ provider: 'acme', link: 't' }), { result: 'failed', code: 'unauthenticated' })
+  s.away = false
+  s.refuse = [403, { error: 'app_refused' }]
+  assert.deepEqual(await signIn.asks({ provider: 'acme' }), { result: 'failed', code: 'app_refused' })
+  s.plain = true
+  assert.deepEqual(await signIn.asks({ provider: 'acme' }), { result: 'failed', code: 'provider_unavailable' })
+  // The answer to the code is lost.
+  s.plain = false
+  s.refuse = null
+  const asked = await asksFor(signIn, { provider: 'acme' })
+  s.lose.push('/api/app/signin/code')
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1'), never), { result: 'failed' })
+  assert.equal(signIn.secret(), null)
+})
+
+test('it is you again: the same device with new tokens, and the page keeps its session until there is the new one', async (t) => {
+  const { s, state, events, run } = device(t)
+  const { signIn, credential, full } = run()
+  await full('u1')
+  const [id, before, page] = [credential.held.device, credential.refresh(), state.cookie!.value]
+  events.length = 0
+  s.asked.length = s.bodies.length = 0
+  const asked = await asksFor(signIn, { provider: 'acme', again: true })
+  assert.equal(signIn.secret(), null, 'the page’s requests would be of that attempt')
+  assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u2'), never), { result: 'failed', code: 'different_account' })
+  assert.equal(state.cookie!.value, page)
+  assert.equal(credential.refresh(), before)
+  const again = await asksFor(signIn, { provider: 'acme', again: true })
+  assert.deepEqual(await signIn.redeem(again, ...coded(s, again, 'u1'), never), { result: 'signedIn' })
+  assert.match(state.cookie!.value, /^own_/)
+  assert.notEqual(state.cookie!.value, page)
+  assert.notEqual(credential.refresh(), before)
+  assert.equal(credential.held.device, id)
+  assert.deepEqual(credential.held.replaced, [])
+  assert.deepEqual(events, [], 'nobody else is there')
+  assert.equal(await signIn.renew(), 'ok')
+})
+
+test('an organization’s sign-in and a link: begun as the device, and nothing here changes', async (t) => {
+  const { s, state, run } = device(t)
+  const { signIn, full } = run()
+  assert.deepEqual(await signIn.asks({ provider: 'acme', again: true, tenant: 'acme' }), { result: 'failed', code: 'unauthenticated' })
+  await full('u1')
+  const page = state.cookie!.value
+  for (const [way, member] of [[{ provider: 'acme', again: true, tenant: 'acme' }, { tenant: 'acme' }], [{ provider: 'acme', link: 'ticket' }, { link: 'ticket' }]] as const) {
+    s.bodies.length = 0
+    const asked = await asksFor(signIn, way)
+    assert.deepEqual(Object.entries(member)[0]![1], sent(s.bodies.at(-1))[Object.keys(member)[0]!])
+    assert.deepEqual(await signIn.redeem(asked, ...coded(s, asked, 'u1'), never), { result: 'signedIn' })
+    assert.equal(state.cookie!.value, page)
+  }
+  assert.deepEqual(await signIn.asks({ provider: 'acme', again: true, tenant: 'elsewhere' }), { result: 'failed', code: 'not_found' })
+  // An access token that is not good any more is renewed once.
+  s.devices.values().next().value!.access = 'pba_other'
+  await asksFor(signIn, { provider: 'acme', link: 'ticket' })
 })

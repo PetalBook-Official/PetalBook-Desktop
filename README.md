@@ -131,11 +131,11 @@ then run the checks above.
 ## 开发版（连接服务器） / The development app (with a server)
 
 “PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
-数据来自服务器），用密码或邮件验证码登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
+数据来自服务器），用密码、邮件验证码或其他账号登录；本机页面仍从“文件”菜单打开。普通构建没有这部分。
 PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
 server (the interface from this computer, the data from the server), signed in
-with a password or a mailed code; this computer's pages stay in the File menu. The
-ordinary build has none of this.
+with a password, a mailed code or another account; this computer's pages stay in the
+File menu. The ordinary build has none of this.
 
 在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器，目录换成你构建的界面（在 Core `main` 的
 `web` 目录中运行 `npm ci` 和 `npm run build`，结果在 `web/dist`）：
@@ -163,15 +163,24 @@ does not have the command yet.
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
 同样写上这两个变量，结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
 该文件不提交）。地址会编进构建里，不要把这样的包发给别人。只有开发版允许 http；这样连接时
-通行密钥不可用，复制按钮也可能无效。目前可以用密码或邮件验证码登录，还不能用其他账号（例如
-Google）登录。
+通行密钥不可用，复制按钮也可能无效。
 For a package with its own name and icon, `npm run package:dev -- --mac --arm64`
 (`--x64` on Intel), with the same two variables, writes to `out/dev/`. The address may also be written to
 `build/dev-server.json` (as `build/dev-server.example.json` shows; it is never
 committed). It is compiled into the build, so do not pass such a package on.
 Only a development build may use http; over it passkeys are missing and copy
-buttons may not work. A password and a mailed code are the ways to sign in yet;
-signing in with another account (Google, for example) is not there.
+buttons may not work.
+
+用 Google、Apple、GitHub、Microsoft 或组织的单点登录时，应用打开系统浏览器，登录后回到应用，不用再点一次。
+浏览器把结果带到 `http://127.0.0.1:<端口>/callback`：端口由系统分配，只在等待期间监听（最长 10 分钟）。
+服务器需要允许桌面应用这样登录（`GET /oauth/clients/desktop` 有回答）；不允许时页面会说明这种方式不可用，
+也不会打开浏览器。
+Signing in with Google, Apple, GitHub, Microsoft or an organization's single sign-on
+opens the system's browser and comes back to the app without another click. The
+browser brings the answer to `http://127.0.0.1:<port>/callback`, on a port the system
+gives, which listens only while the app waits (10 minutes at most). The server has to
+let desktops sign in this way (`GET /oauth/clients/desktop` answers); with one that does
+not, the page says that this way is not available and no browser opens.
 
 登录后，服务器把这台电脑当作一台设备，应用自己更新会话。设备的凭据用系统的密钥库（macOS 钥匙串、
 Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account.json` 中。
