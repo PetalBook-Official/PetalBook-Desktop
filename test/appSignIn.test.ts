@@ -714,6 +714,27 @@ test('the server is told that the browser’s attempt has ended; that it does no
   s.away = true
   await signIn.ends(asked)
   assert.equal(state.cookie, null)
+  s.away = false
+  // Where the attempt is used again, the server hears of it before the next is asked:
+  // later it would end that one. One that is over is waited for by nobody.
+  let go = () => {}
+  s.hold = new Promise((resolve) => (go = resolve))
+  const over = signIn.ends(asked)
+  let isAsked = false
+  const next = signIn.asks({ provider: 'acme' }).finally(() => (isAsked = true))
+  await settled()
+  assert.equal(isAsked, false)
+  go()
+  await Promise.all([over, next])
+  s.hold = new Promise((resolve) => (go = resolve))
+  signIn.givesUp(asked)
+  const last = signIn.ends(asked)
+  let inTurn = false
+  void signIn.clearFormer().then(() => (inTurn = true))
+  await settled()
+  assert.equal(inTurn, true)
+  go()
+  await last
 })
 
 test('a provider’s answer that is not waited for any more changes nothing', async (t) => {

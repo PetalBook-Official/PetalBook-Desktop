@@ -111,6 +111,7 @@ async function launch(t: TestContext, env: Record<string, string> = {}): Promise
   rmSync(opened, { force: true })
   state.sessions.clear()
   state.paths.length = 0
+  state.ended = 0
   const home = join(own.dir, 'home')
   const electron = await _electron.launch({
     executablePath: electronPath,
@@ -209,6 +210,7 @@ test('a second window’s attempt ends the first’s; the window that asks is cl
   await assert.rejects(answers(one))
   await second.close()
   await until(async () => !(await listening(portOf(two))), 'the listener is closed')
+  await until(() => state.ended === 2, 'the server hears of both')
 
   void go(page, { provider: 'three' }).catch(() => {})
   const three = await nth(3)

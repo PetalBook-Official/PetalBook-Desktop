@@ -94,7 +94,8 @@ export interface AskedFor {
 // the end of a sign-in can be asked for again. early: a session is renewed so
 // long before it ends, as pictures and streams of events do not ask for it.
 // arrives: how long a session the server gave may take to be among the cookies.
-export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000, arrives: 5_000 }
+// tells: how long the server is waited for when it is only told something.
+export const signInTimes = { attempt: 25 * 60_000, known: 29 * 60_000, repeat: 55_000, early: 4 * 3_600_000, spare: 30_000, arrives: 5_000, tells: 3_000 }
 
 interface Attempt {
   secret: string
@@ -388,9 +389,14 @@ export class AppSignIn {
   }
 
   // What the browser was opened for is over at the server too: a code that is none ends it
-  // there. A server that does not hear it forgets it by itself.
+  // there. A server that does not hear it forgets it by itself. In an attempt that goes on
+  // it has to arrive before the next address, which it would end otherwise.
   async ends({ attempt }: AskedFor): Promise<void> {
-    await this.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code: '' } }).catch(() => {})
+    const tell = async () => {
+      const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(signInTimes.tells)])
+      await this.host.server.ask('POST', '/api/app/signin/code', { headers: { [secretHeader]: attempt.secret }, json: { code: '' }, signal }).catch(() => {})
+    }
+    await (this.attempt === attempt ? this.inTurn(tell) : tell())
   }
 
   // What the browser came back with. redirect: the address it came to. isOver: nobody waits for it any more.

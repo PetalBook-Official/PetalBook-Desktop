@@ -194,18 +194,19 @@ test('the address is opened twice: whoever was first cannot finish, here and at 
 })
 
 test('the browser is closed or left: it waits ten minutes, says so, and an answer after that finds nobody', async (t) => {
-  const { clock, gaveUp, back, begun } = trial(t)
+  const { clock, gaveUp, ended, back, begun } = trial(t)
   const { answer } = await begun()
   assert.deepEqual(clock.pending(), [providerTimes.back])
   assert.equal(providerTimes.back, 600_000)
   clock.advance(providerTimes.back)
   assert.deepEqual(await answer, { result: 'failed', code: 'expired' })
   assert.equal(gaveUp.length, 1)
+  assert.deepEqual(ended.map((one) => one.attempt.name), ['attempt-1'], 'the server is not told')
   await assert.rejects(back(0))
 })
 
 test('the window that asked is closed or shows another page, or the app is quit or signed out: nobody waits any more', async (t) => {
-  const { provider, state, redeemed, gaveUp, back, begun } = trial(t)
+  const { provider, state, redeemed, gaveUp, ended, back, begun } = trial(t)
   const one = await begun()
   one.p.gone()
   assert.deepEqual(await one.answer, { result: 'canceled' })
@@ -216,6 +217,7 @@ test('the window that asked is closed or shows another page, or the app is quit 
   assert.deepEqual(await two.answer, { result: 'canceled' })
   await assert.rejects(back(1))
   assert.equal(gaveUp.length, 2)
+  assert.deepEqual(ended.map((one) => one.attempt.name), ['attempt-1', 'attempt-2'])
   // While the code is on its way.
   let go = () => {}
   state.hold = new Promise((resolve) => (go = resolve))

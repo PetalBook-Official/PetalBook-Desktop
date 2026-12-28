@@ -160,8 +160,8 @@ export class ProviderSignIn {
     if (trip.isOver) return
     const { signIn, log } = this.host
     log('a sign-in in the browser was ended', 'its address was opened twice')
-    void signIn.ends(asked)
     signIn.givesUp(asked, true)
+    void signIn.ends(asked)
     trip.page.front()
     // Its listener has a page to show, and then ends by itself.
     trip.isBack = true
@@ -170,7 +170,11 @@ export class ProviderSignIn {
 
   private givesUp(trip: Trip, answer: External): void {
     if (trip.isOver) return
-    if (trip.asked) this.host.signIn.givesUp(trip.asked)
+    const { signIn } = this.host
+    if (trip.asked) {
+      signIn.givesUp(trip.asked)
+      void signIn.ends(trip.asked)
+    }
     this.end(trip, answer)
   }
 
