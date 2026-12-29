@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,8 +17,9 @@ import { ManualClock } from './clock.ts'
 // The engine as docs/api.md has it, as far as the shell can see: what is on the disk
 // outlives the process.
 class Disk {
-  // Of each person how much is unsent; what cannot be deleted now has `held`.
-  people = new Map<string, { unsent: number; held?: boolean }>()
+  // Of each person how much is unsent; what cannot be deleted now has `held`. other: it
+  // is not what the person was shown. damaged: it never opens again.
+  people = new Map<string, { unsent: number; held?: boolean; other?: boolean; damaged?: boolean }>()
   calls: [name: string, body: Record<string, unknown>][] = []
   // Words by which calls are refused, by their names.
   refuses: Record<string, string[]> = {}
@@ -90,13 +91,15 @@ class Fake extends EventEmitter implements EngineProcess {
     const { people } = this.disk
     const leave = (one: string): string | object => {
       const has = people.get(one)
-      if (has?.unsent && how !== 'discard' && how !== 'export' && how !== 'send') return 'unsent'
+      if (has?.damaged && how !== 'everything') return 'unsent'
+      if (has?.unsent && !has.damaged && (how === 'discard' || how === 'everything' ? has.other : how !== 'export' && how !== 'send')) return 'unsent'
       if (!has?.held) people.delete(one)
       if (this.opened === one) this.opened = null
       return has?.held ? 'left' : {}
     }
     if (name === 'open') {
       if (this.opened) return 'open'
+      if (people.get(person as string)?.damaged) return 'failed'
       this.opened = person as string
       if (!people.has(this.opened)) people.set(this.opened, { unsent: 0 })
     }
@@ -152,7 +155,7 @@ function device(t: TestContext) {
     const page = async (path = '/device/api/spaces') => engine.forPage({ method: 'GET', path, headers: new Headers({ accept: 'a/b', cookie: 'c=1', authorization: 'x', 'x-other': '1' }), body: null })
     return { engine, credential, clock, processes, signedIn, page }
   }
-  return { disk, news, said, state, run }
+  return { disk, news, said, state, run, file: () => readFileSync(join(dir, 'account.json'), 'utf8') }
 }
 const json = async (answer: PageAnswer | string) => (await new Response((answer as PageAnswer).body).json()) as { url: string; headers: string[]; of: string }
 const refused = (code: string) => (error: unknown) => error instanceof Refusal && error.code === code
@@ -475,6 +478,108 @@ test('a broken engine: signing out fails, but not for who gives everything up, a
   assert.deepEqual([disk.people.get('u1'), next.credential.held.givenUp], [{ unsent: 0 }, []])
 })
 
+test('what the person was not shown is not deleted: they stay signed in, nothing is given up, and they can be asked again', async (t) => {
+  for (const how of ['discard', 'everything'] as const) {
+    const { disk, run } = device(t)
+    const { engine, credential, processes, signedIn, page } = run()
+    signedIn('u1')
+    engine.follow()
+    await page()
+    Object.assign(disk.people.get('u1')!, { unsent: 2, other: true })
+    await assert.rejects(engine.leave(false, how, nowhere), refused('unsent'))
+    assert.equal(engine.state, 'open')
+    assert.equal((await json(await page())).of, 'u1')
+    // The engine was asked once, and stayed as it was.
+    assert.deepEqual([disk.names(), processes.length], [['open u1', `signOut ${how}`], 1])
+    assert.deepEqual([credential.held.user, credential.held.givenUp, credential.held.leaving], ['u1', [], null])
+    assert.equal(disk.people.get('u1')!.unsent, 2)
+    // They were shown it now.
+    disk.people.get('u1')!.other = false
+    await engine.leave(false, how, nowhere)
+    assert.deepEqual([[...disk.people.keys()], credential.held.copies, credential.held.givenUp], [[], [], []])
+  }
+})
+
+test('the engine fails at first and then says that it is not what the person was shown: they stay too', async (t) => {
+  const { disk, run } = device(t)
+  const { engine, credential, signedIn, page } = run()
+  signedIn('u1')
+  engine.follow()
+  await page()
+  Object.assign(disk.people.get('u1')!, { unsent: 2, other: true })
+  disk.refuses['signOut'] = ['failed']
+  await assert.rejects(engine.leave(false, 'discard', nowhere), refused('unsent'))
+  assert.deepEqual([credential.held.user, credential.held.givenUp, credential.held.leaving], ['u1', [], null])
+  assert.equal((await json(await page())).of, 'u1')
+  assert.equal(disk.people.get('u1')!.unsent, 2)
+})
+
+test('ended by the person before the second try of a deletion: nothing is deleted, and they stay', async (t) => {
+  const { disk, run } = device(t)
+  const { engine, credential, signedIn, page } = run()
+  signedIn('u1')
+  engine.follow()
+  await page()
+  disk.people.get('u1')!.unsent = 2
+  disk.refuses['signOut'] = ['failed']
+  let go = () => {}
+  disk.holds['close'] = new Promise<void>((resolve) => (go = resolve))
+  const stop = new AbortController()
+  const leaving = engine.leave(false, 'discard', nowhere, { stop: stop.signal })
+  await until(() => disk.names().includes('close'))
+  stop.abort()
+  go()
+  await assert.rejects(leaving, refused('canceled'))
+  assert.equal((await json(await page())).of, 'u1')
+  assert.deepEqual([disk.people.get('u1'), credential.held.givenUp], [{ unsent: 2 }, []])
+})
+
+test('a damaged account goes only with everything, which is never on the disk', async (t) => {
+  const { disk, run, file } = device(t)
+  disk.people.set('u1', { unsent: 1, damaged: true })
+  const { engine, credential, signedIn } = run()
+  signedIn('u1')
+  await assert.rejects(engine.leave(false, 'discard', nowhere), refused('unsent'))
+  assert.deepEqual([disk.people.has('u1'), credential.held.user, credential.held.givenUp, credential.held.leaving], [true, 'u1', [], null])
+  let go = () => {}
+  disk.holds['forget'] = new Promise<void>((resolve) => (go = resolve))
+  const leaving = engine.leave(true, 'everything', nowhere)
+  await until(() => disk.names().includes('forget everything u1'))
+  assert.deepEqual((JSON.parse(file()) as { leaving: unknown }).leaving, { keep: true, discard: true })
+  assert.doesNotMatch(file(), /everything/)
+  go()
+  await leaving
+  assert.deepEqual([[...disk.people.keys()], credential.held.copies], [[], []])
+})
+
+test('everything holds for its one call: what is left is only discarded later, and not what the person was not shown', async (t) => {
+  const { disk, run, file } = device(t)
+  const one = run()
+  one.signedIn('u1')
+  one.engine.follow()
+  await one.page()
+  Object.assign(disk.people.get('u1')!, { unsent: 1, other: true })
+  // Both calls of the sign-out come to nothing.
+  disk.refuses = { signOut: ['failed'], forget: ['failed'] }
+  await one.engine.leave(false, 'everything', nowhere)
+  assert.deepEqual(disk.names().slice(1), ['signOut everything', 'close', 'forget everything u1'])
+  assert.deepEqual(one.credential.held.givenUp, ['u1'])
+  assert.doesNotMatch(file(), /everything/)
+  one.credential.drop()
+  one.engine.left()
+  await until(() => disk.names().includes('forget discard u1'))
+  await one.engine.stop()
+
+  // The same person is here again, and has it.
+  const next = run()
+  next.signedIn('u1')
+  disk.calls.length = 0
+  next.engine.follow()
+  assert.equal((await json(await next.page())).of, 'u1')
+  assert.deepEqual(disk.names(), ['forget discard u1', 'open u1'])
+  assert.deepEqual([disk.people.get('u1')!.unsent, next.credential.held.givenUp], [1, []])
+})
+
 test('files that cannot be deleted now do not hold up a sign-out, and go later', async (t) => {
   const { disk, run } = device(t)
   const { engine, credential, signedIn, page } = run()
@@ -494,8 +599,8 @@ test('files that cannot be deleted now do not hold up a sign-out, and go later',
 
 test('the app ends in the middle of a sign-out: the next start ends it, but never over unsent text', async (t) => {
   const { disk, run } = device(t)
-  for (const [unsent, discard, ends] of [[0, false, true], [2, false, false], [2, true, true]] as const) {
-    disk.people = new Map([['u1', { unsent }]])
+  for (const [unsent, discard, ends, other] of [[0, false, true], [2, false, false], [2, true, true], [2, true, false, true]] as const) {
+    disk.people = new Map([['u1', { unsent, other: other ?? false }]])
     const { engine, credential, signedIn, page } = run()
     signedIn('u1')
     credential.change({ copies: ['u1'], leaving: { keep: true, discard } })
@@ -504,7 +609,12 @@ test('the app ends in the middle of a sign-out: the next start ends it, but neve
     engine.left()
     assert.equal(credential.held.leaving, null)
     assert.equal(disk.people.has('u1'), !ends)
-    if (!ends) assert.equal((await json(await page())).of, 'u1')
+    if (!ends) {
+      assert.equal((await json(await page())).of, 'u1')
+      assert.deepEqual([credential.held.user, credential.held.givenUp], ['u1', []])
+      // And the page can ask again.
+      await assert.rejects(engine.leave(false, undefined, nowhere), refused('unsent'))
+    }
     await engine.stop()
     credential.change({ user: null, refresh: null, copies: [], givenUp: [] })
   }

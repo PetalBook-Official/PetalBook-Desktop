@@ -225,6 +225,12 @@ With an engine that keeps spaces (`PETALBOOK_DEV_ENGINE`), and a space kept on t
 - Sign out with changes that are not sent: send them, save them as files (the system's
   dialog for a folder), delete them. Afterwards `account/` has nothing of the person. Sign in
   as somebody else: nothing of the person before is shown.
+- With the network off and two windows: in one, sign out and leave the question open; write
+  in the other, then answer Delete. The question comes again with the new text, and the
+  person is still signed in until that is answered too.
+- Quit, damage the account's `local.db` below `account/`, start and sign out: the app asks
+  whether to delete the data on this device and sign out. Staying keeps the folder; only
+  deleting removes it.
 - Keep a space with no room left for its copy (the data folder on a small, full disk):
   the page says to free up space, not only that it failed.
 - Sleep for ten minutes with the lid closed, and wake on another network: what was written is

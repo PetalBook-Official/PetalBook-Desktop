@@ -11,8 +11,9 @@ const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.chang
 // Of the server's windows. The last is only listed: the one before takes `keep`.
 const ofAccount = ['account.signIn', 'signin.finish', 'signin.external', 'account.reauthenticate', 'account.renew', 'account.signOut', 'account.signOut.keep'] as const
 // Of those too, in a build whose engine keeps spaces of the server on this device.
-// `account.signOut.export` is only listed: `account.signOut` takes `changes` then.
-const ofCopies = ['copies.list', 'copies.set', 'copies.export', 'account.signOut.export', 'account.signOut.cancel', 'engine.restart'] as const
+// `account.signOut.export` and `account.signOut.everything` are only listed:
+// `account.signOut` takes `changes`, and `everything` beside `discard`, then.
+const ofCopies = ['copies.list', 'copies.set', 'copies.export', 'account.signOut.export', 'account.signOut.cancel', 'account.signOut.everything', 'engine.restart'] as const
 export type CallName = (typeof everywhere)[number] | (typeof ofAccount)[number] | (typeof ofCopies)[number] | 'places.open' | 'titlebar.set' | 'menu.popup'
 
 // Whose pages a window shows; `copies`: a server's, with spaces kept here.
@@ -41,8 +42,9 @@ export const eventChannel = 'petalbook:event'
 // Whether the page listens to the menu's commands (menu.command).
 export const commandsChannel = 'petalbook:commands'
 
-// The last three: something of the kept spaces is not on the server; the person closed
-// the window that asks for a folder; this computer has no room for a copy.
+// The last three: something of the kept spaces is not on the server, or is not what the
+// person was shown; the person closed the window that asks for a folder; this computer
+// has no room for a copy.
 export type ErrorCode = 'unsupported' | 'denied' | 'failed' | 'unsent' | 'canceled' | 'disk_full'
 // Electron's invoke drops the fields of an error, so it crosses as a value.
 export type Answer = { ok: true; value: unknown } | { ok: false; code: ErrorCode; message: string }

@@ -1297,6 +1297,22 @@ test('the kept spaces: their engine answers the page alone, comes back by itself
   assert.equal((await ask('/device/api/copies'))[0], 200)
   rmSync(join(kept, 'engine', 'waits'))
 
+  // Not what the person was shown: the page hears of it, and nothing of theirs is gone.
+  writeFileSync(join(kept, 'engine', 'other'), '')
+  const cookies = () => run.electron.evaluate(({ session }) => session.fromPartition('persist:account').cookies.get({}).then((all) => all.map(({ name, value }) => `${name}=${value}`).sort()))
+  const file = () => readFileSync(join(own.data, 'account.json'), 'utf8')
+  const untouched = [await cookies(), file()]
+  const said = (more: object) => page.evaluate((more) => {
+    const { petalbookShell: shell } = globalThis as unknown as { petalbookShell: { calls: string[]; call(name: string, payload?: unknown): Promise<unknown> } }
+    localStorage.setItem('unsent', 'text')
+    return shell.call('account.signOut', { keep: false, changes: 'discard', ...more }).then(() => 'signed out', (e: { code: string }) => [e.code, localStorage.getItem('unsent'), shell.calls.includes('account.signOut.everything')])
+  }, more)
+  for (const more of [{}, { everything: true }]) assert.deepEqual(await said(more), ['unsent', 'text', true])
+  assert.deepEqual([await cookies(), file()], untouched)
+  assert.equal((await ask('/device/api/copies'))[0], 200)
+  assert.deepEqual(log().filter((line) => /^(signOut|forget)/.test(line)).slice(-2), ['signOut discard', 'signOut everything'])
+  rmSync(join(kept, 'engine', 'other'))
+
   // Signing out: the engine first, and then the sign-in.
   await page.evaluate(() => (globalThis as unknown as { petalbookShell: { call(name: string, payload: unknown): Promise<unknown> } }).petalbookShell.call('account.signOut', { keep: false, changes: 'send' }))
   assert.ok(log().includes('signOut send'))

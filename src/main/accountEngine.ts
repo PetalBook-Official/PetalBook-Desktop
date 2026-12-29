@@ -21,7 +21,9 @@ export class Refusal extends Error {
   }
 }
 
-export type Changes = 'send' | 'export' | 'discard'
+// everything: `discard` of somebody who was told that nothing can be shown; it alone
+// deletes a damaged account. For one call, and never on the disk.
+export type Changes = 'send' | 'export' | 'discard' | 'everything'
 export interface Copy {
   space: string
   state: string
@@ -171,9 +173,10 @@ export class AccountEngine {
     this.gone()
   }
 
-  private async forgetOther(person: string, limit?: AbortSignal): Promise<void> {
+  // Never `everything`, however it was given up: that held for its one call.
+  private async forgetOther(person: string): Promise<void> {
     const how = this.host.credential.held.givenUp.includes(person) ? 'discard' : ''
-    if ((await this.tried('the spaces of somebody else', 'forget', { origin: this.host.origin, person, how }, limit)) === null) this.forgotten(person)
+    if ((await this.tried('the spaces of somebody else', 'forget', { origin: this.host.origin, person, how })) === null) this.forgotten(person)
   }
 
   // Nothing of theirs is here any more.
@@ -476,9 +479,9 @@ export class AccountEngine {
   // ---- Signing out
 
   // The first step of a sign-out: deletes what is kept of the person, and waits
-  // until that is done. Rejects with a Refusal, and all is then as it was; but not
-  // for `discard`, which always lets the person out. From here to left() nothing
-  // is opened.
+  // until that is done. Rejects with a Refusal, and all is then as it was. After
+  // `discard` that is only for what the person was not shown, or when they stop it:
+  // nothing else keeps them in. From here to left() nothing is opened.
   async leave(keep: boolean, changes: Changes | undefined, choose: Choose, ends: Ends = {}): Promise<void> {
     if (this.isLeaving) throw new Refusal('failed')
     this.isLeaving = true
@@ -489,9 +492,9 @@ export class AccountEngine {
       const { credential } = this.host
       const { user } = credential.held
       // Without a word of whose it is here nobody knows whether something is unsent.
-      if (!credential.isRead && changes !== 'discard') throw new Refusal('failed')
+      if (!credential.isRead && !isGivenUp(changes)) throw new Refusal('failed')
       if (user === null) return
-      this.note({ leaving: { keep, discard: changes === 'discard' } })
+      this.note({ leaving: { keep, discard: isGivenUp(changes) } })
       await this.leaves(user, changes, choose, ends)
     } catch (error) {
       this.left()
@@ -528,6 +531,19 @@ export class AccountEngine {
     // Where it cannot send now it does not say what is here, and that may be
     // nothing that is unsent.
     if (changes === 'send' && word !== null && !['left', 'unsent', 'canceled'].includes(word)) word = await ask('')
+    if (isGivenUp(changes) && isBroken(word) && !stop?.aborted) {
+      // Whatever is wrong with the engine must not hold a person who has given
+      // everything up. Once more, of an account that is closed.
+      if (this.opened === person) await this.tried('closing the account', 'close', {}, limit)
+      this.gone()
+      this.note({ copies: [...new Set([...this.host.credential.held.copies, person])] })
+      word = await ask(changes)
+      if (isBroken(word) && !stop?.aborted) {
+        // The rest goes later, as far as it is what they were shown.
+        this.note({ givenUp: [...new Set([...this.host.credential.held.givenUp, person])] })
+        return
+      }
+    }
     if (word === null || word === 'left') {
       if (this.opened === person) this.gone()
       // Else it is still remembered, and the rest goes later.
@@ -536,15 +552,6 @@ export class AccountEngine {
     }
     // Nothing was deleted, and the person wants to stay.
     if (stop?.aborted) throw new Refusal('canceled')
-    if (changes === 'discard') {
-      // Whatever is wrong with the engine must not hold a person who has given
-      // everything up.
-      if (this.opened === person) await this.tried('closing the account', 'close', {}, limit)
-      this.gone()
-      const { copies, givenUp } = this.host.credential.held
-      this.note({ copies: [...new Set([...copies, person])], givenUp: [...new Set([...givenUp, person])] })
-      return this.forgetOther(person, limit)
-    }
     if (word === 'canceled') throw new Refusal('canceled')
     const isUnsent = word === 'unsent' || (this.opened === person && (await this.list().catch(() => [])).some((copy) => copy.unsent > 0))
     throw new Refusal(isUnsent ? 'unsent' : 'failed')
@@ -587,8 +594,9 @@ export class AccountEngine {
   }
 
   // At a start: a sign-out that the app was ended in is brought to its end,
-  // unless something is unsent that nobody gave up. Returns whether the sign-in is
-  // to go now, and what stays; left() follows it.
+  // unless something is unsent that nobody gave up, or that they were not shown: the
+  // person is then signed in as before, and the page can ask again. Returns whether
+  // the sign-in is to go now, and what stays; left() follows it.
   async unfinished(): Promise<{ keep: boolean } | null> {
     const { leaving, user, refresh } = this.host.credential.held
     if (!leaving) return null
@@ -604,6 +612,10 @@ export class AccountEngine {
     }
   }
 }
+
+const isGivenUp = (changes: Changes | undefined): changes is 'discard' | 'everything' => changes === 'discard' || changes === 'everything'
+// The engine did not do it, and not because of what is there.
+const isBroken = (word: string | null) => word !== null && word !== 'left' && word !== 'unsent'
 
 // Without their names: these are for the page's own lists, which ask the engine.
 async function copiesOf(ready: Ready): Promise<Copy[]> {

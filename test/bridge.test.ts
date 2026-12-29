@@ -125,7 +125,7 @@ test('the kept spaces are of the server’s windows of a build that has them, wi
     return answer.ok ? answer.value : answer
   }
   const word = async (...given: Parameters<typeof call>) => ((await call(...given)) as { code: string }).code
-  for (const name of ['copies.list', 'copies.set', 'copies.export', 'account.signOut.cancel', 'engine.restart']) for (const window of ['local', 'account'] as const) assert.equal(await word(name, undefined, window), 'unsupported')
+  for (const name of ['copies.list', 'copies.set', 'copies.export', 'account.signOut.cancel', 'account.signOut.everything', 'engine.restart']) for (const window of ['local', 'account'] as const) assert.equal(await word(name, undefined, window), 'unsupported')
   assert.deepEqual(await call('copies.list'), [{ space: 's1', state: 'ready', unsent: 2 }])
   await call('copies.set', { space: 's1', keep: true })
   await call('copies.set', { space: 's1', keep: false, sure: true })
@@ -138,10 +138,18 @@ test('the kept spaces are of the server’s windows of a build that has them, wi
   assert.equal(await word('account.signOut', { keep: true, changes: 'x' }), 'denied')
   assert.equal(await word('account.signOut', { keep: true, changes: 'send' }, 'account'), 'denied')
   assert.deepEqual(done, [['s1', true, false], ['s1', false, true], 'cancel', [true, 'send'], [true, undefined]])
+  // Only listed, and only beside `discard`.
+  assert.equal(await word('account.signOut.everything'), 'denied')
+  done.length = 0
+  for (const bad of [{ everything: true }, { changes: 'send', everything: true }, { changes: 'send', everything: false }, { changes: 'discard', everything: 1 }, { changes: 'discard', everything: undefined }, { changes: 'everything' }, { changes: 'everything', everything: true }]) assert.equal(await word('account.signOut', { keep: true, ...bad }), 'denied', JSON.stringify(bad))
+  assert.equal(await word('account.signOut', { keep: true, changes: 'discard', everything: true }, 'account'), 'denied')
+  await call('account.signOut', { keep: true, changes: 'discard', everything: true })
+  await call('account.signOut', { keep: true, changes: 'discard', everything: false })
+  assert.deepEqual(done, [[true, 'everything'], [true, 'discard']])
   own.signOut = async () => {
     throw new Refusal('unsent')
   }
-  assert.equal(await word('account.signOut', { keep: true, changes: 'send' }), 'unsent')
+  for (const changes of ['send', 'discard']) assert.equal(await word('account.signOut', { keep: true, changes }), 'unsent')
   assert.deepEqual([eventsOf('copies').includes('copies.changed'), eventsOf('account').includes('copies.changed')], [true, false])
 })
 

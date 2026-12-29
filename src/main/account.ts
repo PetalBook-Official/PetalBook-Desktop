@@ -42,7 +42,8 @@ export interface Account {
   isKnown(): boolean
   // keep: what the pages stored stays, but for the sign-in. changes: what
   // becomes of what the kept spaces have and the server does not. Rejects when the
-  // person is still signed in, with a Refusal when the kept spaces are why.
+  // person is still signed in, with a Refusal when the kept spaces are why: nothing of
+  // theirs is gone then.
   signOut(keep: boolean, changes: Changes | undefined, choose: Choose): Promise<void>
   // The spaces kept on this device, in a build whose engine has them.
   copies: Copies | null

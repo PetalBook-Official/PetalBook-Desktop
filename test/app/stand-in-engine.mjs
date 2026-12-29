@@ -1,6 +1,7 @@
 // Stands in for "petalbook-engine account" (Core's docs/api.md, "The engine of an account"), as far as the app's own
 // part is concerned. Beside it, a file `broken` keeps it from starting, and with a
-// file `waits` a sign-out ends only by `cancel`.
+// file `waits` a sign-out ends only by `cancel`. With `other` there is something that the
+// person was not shown.
 import { appendFileSync, existsSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -29,6 +30,7 @@ const server = createServer((req, res) => {
     if (name === 'open') open = body.person
     if (name === 'cancel') waiting?.(409, { code: 'canceled', message: '', server: '' })
     if (name === 'signOut' && existsSync(join(here, 'waits'))) return void (waiting = say)
+    if (name === 'signOut' && existsSync(join(here, 'other'))) return say(409, { code: 'unsent', message: '', server: '' })
     if (name === 'signOut') open = null
     say(200, name === 'state' ? { copies: [{ space: 's1', state: 'ok', unsent: 0 }] } : {})
   })

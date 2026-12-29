@@ -183,17 +183,21 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     return { result: await host.renewSession!() }
   },
   'account.signOut': async (host, payload) => {
-    const says = host.copies !== undefined && typeof payload === 'object' && payload !== null && 'changes' in payload
-    const { keep, changes } = says ? exactly(payload, ['keep', 'changes']) : { ...exactly(payload, ['keep']), changes: undefined }
+    const says = (key: string) => host.copies !== undefined && typeof payload === 'object' && payload !== null && key in payload
+    const { keep, changes, everything } = exactly(payload, ['keep' as const, ...(['changes', 'everything'] as const).filter(says)])
     if (typeof keep !== 'boolean' || !host.signOut) throw new Denied('keep must be true or false.')
     if (changes !== undefined && changes !== 'send' && changes !== 'export' && changes !== 'discard') throw new Denied('changes must be send, export or discard.')
-    await host.signOut(keep, changes)
+    if (says('everything') && (typeof everything !== 'boolean' || changes !== 'discard')) throw new Denied('everything must be true or false, beside discard.')
+    await host.signOut(keep, everything === true ? 'everything' : changes)
   },
   'account.signOut.cancel': async (host, payload) => {
     nothing(payload)
     await host.copies!.cancelSignOut()
   },
   'account.signOut.export': () => {
+    throw new Denied('This is not called.')
+  },
+  'account.signOut.everything': () => {
     throw new Denied('This is not called.')
   },
   'copies.list': (host, payload) => {
