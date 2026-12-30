@@ -306,11 +306,11 @@ async function run(): Promise<void> {
     },
     quit: () => void quit({ ask: true }),
     closingOne: (window) => downloads.giveUp(window),
-    ask: async (window) => {
+    ask: async (window, silent) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning',
-        message: s.unsavedMessage,
-        detail: s.unsavedDetail,
+        message: silent ? s.silentMessage : s.unsavedMessage,
+        detail: silent ? s.silentDetail : s.unsavedDetail,
         buttons: [s.keepOpen, quitting ? s.quitAnyway : s.closeAnyway],
         defaultId: 0,
         cancelId: 0,

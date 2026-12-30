@@ -1098,6 +1098,31 @@ test('the local pages take the window of the account’s pages, and lead back in
   await quit(run)
 })
 
+test('the local pages take the window of the account’s pages while those are busy: the page still keeps its text first', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const run = await launch(own.dir, folder, started)
+  await signIn(run.page)
+  // As the web app: a copy is written when the page is asked. It is busy from the moment
+  // the other place is there, for longer than Chromium waits for one that closes.
+  await run.page.evaluate(() => {
+    addEventListener('beforeunload', () => localStorage.setItem('kept', (window as any).text ?? ''))
+  })
+  await run.electron.evaluate(({ app, BrowserWindow }) => {
+    const [from] = BrowserWindow.getAllWindows()
+    app.once('browser-window-created', (_event, window) => {
+      window.once('show', () => void from!.webContents.executeJavaScript("for (const end = Date.now() + 3000; Date.now() < end; ); window.text = 'the last words'").catch(() => {}))
+    })
+  })
+  void openPlace(run.page, { id: 'local' }).catch(() => {})
+  const page = await localPage(run)
+  await until(() => isAlone(run, isLocal), 'one window, of this computer')
+  void openPlace(page, { id: 'account' }).catch(() => {})
+  await until(() => isAlone(run, (url) => url === `${origin}/`), 'the account’s pages in it again')
+  assert.equal(await (await pageAt(run, `${origin}/`)).evaluate(() => localStorage.getItem('kept')), 'the last words')
+  await quit(run)
+})
+
 test('a window of the account with unsent text stays, and the local pages have their own', async (t) => {
   const own = trial()
   t.after(own.clean)

@@ -51,6 +51,8 @@ const drawLimit = 5_000
 // How long one that waits for a server is waited for in full.
 const wholeLimit = 1_000
 const frameLimit = 100
+// How long after a load that failed its process may still be told to have died.
+const deathLimit = 1_000
 // How long until a view whose process died again is made anew.
 const againAfter = 1_000
 
@@ -166,6 +168,9 @@ export class StartView {
         await drawn(window, partly)
         return true
       } catch (error) {
+        // A process that dies fails its load first. Told of that, pageLost() ends this
+        // one, and the page is loaded once more.
+        if ((error as { code?: string }).code === 'ERR_FAILED') await delay(deathLimit)
         if (window.isDestroyed()) return false
         throw error
       }

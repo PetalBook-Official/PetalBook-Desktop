@@ -589,6 +589,37 @@ test('an engine that stops while the start screen fades: after Restart, a page t
   await electron.close()
 })
 
+test('the process of a page dies while it still loads: it is loaded once more', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  // As the page is on its way, the first time only. The load fails before the death is told.
+  const code = first(
+    app.dir,
+    `let died = false
+     require('electron').app.on('web-contents-created', (_e, contents) => {
+       contents.on('did-start-navigation', ({ url, isMainFrame }) => {
+         if (died || !isMainFrame || !url.startsWith('http:')) return
+         died = true
+         contents.forcefullyCrashRenderer()
+       })
+     })`,
+  )
+  const electron = await startWaiting(t, app.data, code)
+  // Asked in the main process: Playwright's page does not outlive its first process.
+  await until(
+    () =>
+      electron.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents
+        if (!contents || contents.isCrashed() || contents.isLoading() || !contents.getURL().includes('/s/')) return false
+        return (await contents.executeJavaScript("document.querySelector('h1') !== null")) as boolean
+      }),
+    'the page, loaded once more',
+    60_000,
+  )
+  await until(() => startScreen(electron) === undefined, 'the start screen gone')
+  await electron.close()
+})
+
 test('the line of a slow start fits a low window, and higher ones are as they were', { skip: process.platform === 'win32' }, async (t) => {
   const app = trial()
   t.after(app.clean)

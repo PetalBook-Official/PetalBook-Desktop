@@ -5,21 +5,23 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
 import type { Page } from 'playwright-core'
-import { editorText, newPage, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
+import { editorText, enginePids, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
 
 const times = [0, 400, 1_500, 4_000]
 
 // Answers every question of the app's with one button, and counts them.
 async function answer(run: Run, response: 0 | 1): Promise<void> {
   await run.electron.evaluate(({ dialog }, response) => {
-    const seen = globalThis as { asked?: string[] }
+    const seen = globalThis as { asked?: string[]; message?: string }
     seen.asked ??= []
-    dialog.showMessageBox = (async (_window: unknown, options: { buttons: string[] }) => {
+    dialog.showMessageBox = (async (_window: unknown, options: { buttons: string[]; message: string }) => {
       seen.asked!.push(options.buttons.join('/'))
+      seen.message = options.message
       return { response, checkboxChecked: false }
     }) as never
   }, response)
 }
+const lastMessage = (run: Run) => run.electron.evaluate(() => (globalThis as { message?: string }).message)
 const asked = (run: Run) => run.electron.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
 
 async function another(run: Run, address: string): Promise<Page> {
@@ -185,6 +187,8 @@ test('a page that never answers: asked about once, however often it is closed, a
   await new Promise((resolve) => setTimeout(resolve, 1_500))
   assert.equal(page.isClosed(), false)
   assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
+  // It had told of its text.
+  assert.equal(await lastMessage(run), 'This page has changes that are not saved yet.')
   // Quitting asks for all, and once.
   await answer(run, 1)
   const thrown = await uncaught(run)
@@ -290,4 +294,124 @@ test('quitting while a window that was closed is asked about: one question, not 
   await run.electron.evaluate(({ app }) => app.quit())
   await run.electron.evaluate(() => (globalThis as { answer?: (response: number) => void }).answer!(1)).catch(() => {})
   await run.exited
+})
+
+test('a page that never answers and told of no text: the question says only that', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 1)
+  const page = await another(run, await newPage(run.page, 'Silent'))
+  await busy(page, 120_000)
+  await ways['its button'](run)
+  await until(() => page.isClosed(), 'the window gone')
+  assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
+  assert.equal(await lastMessage(run), 'This window is not responding.')
+  await quit(run)
+})
+
+const press = (run: Run, label: string) =>
+  run.electron.evaluate(({ Menu }, label) => {
+    const item = Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === label)!
+    ;(item.click as () => void)()
+  }, label)
+
+// Asked in the main process: Playwright's page does not outlive the process of its own.
+const inPage = (run: Run, expression: string) =>
+  run.electron.evaluate(async ({ BrowserWindow }, expression) => {
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents
+    if (contents.isCrashed() || contents.isLoading()) return null
+    return Promise.race([contents.executeJavaScript(expression), new Promise((resolve) => setTimeout(() => resolve(null), 1_000))])
+  }, expression)
+
+// Chromium waits without a limit for a page that is to make way for another, unlike one
+// whose window closes. That it does is all that keeps the text here.
+for (const label of ['Reload', 'Home'])
+  test(`${label} in the menu while the page is busy: the page stays, with the text`, async (t) => {
+    const app = trial()
+    t.after(app.clean)
+    const run = await app.launch()
+    await skipWelcome(run.page)
+    await answer(run, 0)
+    const address = await newPage(run.page, label)
+    await type(run.page, ' Typed just before leavin')
+    await busy(run.page, 4_000, 'G')
+    await press(run, label)
+    await until(async () => (await editorText(run.page)).includes('Typed just before leavinG'), 'the text on the page')
+    await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+    assert.equal(run.page.url(), address)
+    assert.deepEqual(await asked(run), [])
+    await quit(run)
+  })
+
+// Ends the engine; Restart is there.
+async function stopped(run: Run): Promise<{ pid: number; view: Page }> {
+  const [pid] = await enginePids(run.electron)
+  const crash = run.electron.waitForEvent('window')
+  process.kill(pid!, 'SIGKILL')
+  const view = await crash
+  await view.locator('#restart').waitFor()
+  return { pid: pid!, view }
+}
+
+test('the engine is started again while the page is busy: the text is not lost', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  const address = await newPage(run.page, 'Engine')
+  await type(run.page, ' Typed just before the restar')
+  const { view } = await stopped(run)
+  await busy(run.page, 6_000, 'T')
+  await view.locator('#restart').click().catch(() => {})
+  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved', 30_000)
+  assert.ok((await editorText(run.page)).includes('Typed just before the restarT'), await editorText(run.page))
+  assert.equal(run.page.url(), address)
+  assert.deepEqual(await asked(run), [])
+  await quit(run)
+})
+
+test('the engine comes back at another port while the page is busy: the text goes along', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  await newPage(run.page, 'Moved')
+  const old = port(app.data)
+  await type(run.page, ' Typed just before the por')
+  const { view } = await stopped(run)
+  await until(async () => !(await listening(old)), 'the port free')
+  const other = createServer((_request, response) => response.end()).listen(old, '127.0.0.1')
+  t.after(() => (other.closeAllConnections(), other.close()))
+  await busy(run.page, 7_000, 'T')
+  await view.locator('#restart').click().catch(() => {})
+  await until(() => port(app.data) !== old && run.page.url().includes(`:${port(app.data)}/`), 'the page at the new port', 40_000)
+  await run.page.locator('.ProseMirror').waitFor()
+  await until(async () => (await editorText(run.page)).includes('Typed just before the porT'), 'the text at the new port')
+  assert.deepEqual(await asked(run), [])
+  await quit(run)
+})
+
+test('the process of a page dies: the copy the page had kept is there after Reload', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  await newPage(run.page, 'Died')
+  // No engine takes it, so the page's own copy is the only one.
+  await run.page.evaluate(() => {
+    const real = window.fetch
+    window.fetch = (what, how) => ((how?.method ?? 'GET') === 'GET' ? real(what, how) : Promise.reject(new TypeError('Failed to fetch')))
+  })
+  await type(run.page, ' Kept by the page alone.')
+  await run.page.waitForTimeout(1_000)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.forcefullyCrashRenderer())
+  await until(async () => (await asked(run)).length === 1, 'the question')
+  assert.deepEqual(await asked(run), ['Reload/Close Window'])
+  await until(async () => String(await inPage(run, "document.querySelector('.ProseMirror')?.innerText")).includes('Kept by the page alone.'), 'the text')
+  await quit(run)
 })

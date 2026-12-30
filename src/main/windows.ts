@@ -73,7 +73,8 @@ export interface WindowsHost {
   quit(): void
   // A window is about to be asked to close.
   closingOne(window: BrowserWindow): void
-  ask(window: BrowserWindow): Promise<'keep' | 'quit'>
+  // silent: its page gave no answer, and had not told of text before.
+  ask(window: BrowserWindow, silent: boolean): Promise<'keep' | 'quit'>
   // The window's own process died. 'wait': something else loads it again.
   pageGone(window: BrowserWindow): Promise<'reload' | 'close' | 'wait'>
   // A key was pressed in a page.
@@ -92,6 +93,8 @@ export class Windows {
   private readonly going = new Set<BrowserWindow>()
   // The questions that are open, each on its window.
   private readonly questions = new Map<BrowserWindow, Promise<'keep' | 'quit'>>()
+  // The pages that have not answered yet whether their window may go.
+  private readonly silent = new Set<WebContents>()
   // All are being closed; true once they are.
   private closingAll: Promise<boolean> | undefined
   // The last window, asked to close: the app decides whether it goes.
@@ -429,6 +432,7 @@ export class Windows {
       this.strips.delete(window)
       this.paths.delete(window)
       this.unsent.delete(contents)
+      this.silent.delete(contents)
       this.recent = this.recent.filter((w) => w !== window)
       // Not at once: a taskbar or a dock closes all one after the other, and then
       // they are all to come back.
@@ -501,7 +505,7 @@ export class Windows {
   }
 
   private ask(window: BrowserWindow): Promise<'keep' | 'quit'> {
-    const answer = this.host.ask(window).finally(() => this.questions.delete(window))
+    const answer = this.host.ask(window, this.silent.has(window.webContents) && !this.isUnsent(window)).finally(() => this.questions.delete(window))
     this.questions.set(window, answer)
     return answer
   }
@@ -522,8 +526,10 @@ export class Windows {
   private mayGo(window: BrowserWindow): Promise<boolean> {
     const contents = window.webContents
     if (contents.isCrashed() || contents.getURL() === '' || this.file(window) !== null) return Promise.resolve(true)
+    this.silent.add(contents)
     return new Promise((resolve) => {
       const answer = (may: boolean) => {
+        this.silent.delete(contents)
         contents.off('render-process-gone', gone)
         contents.off('did-navigate', moved)
         resolve(may)
