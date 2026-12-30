@@ -31,6 +31,9 @@ repository takes Core's release artefacts and never its source.
   Pins the Core release and the SHA-256 of each artefact. The build downloads
   them and refuses any whose hash differs; raising Core is a pull request that
   changes this file.
+  正式发布要求其中的界面是用 `VITE_PETALBOOK_OFFICIAL=1` 构建的（官方服务器的默认内容），发布检查会查看。
+  For a release of the app its interface must have been built with
+  `VITE_PETALBOOK_OFFICIAL=1` (the official server's defaults); the release check looks.
   其中 `titleBar` 表示这个发布的网页端会不会画窗口的标题行：为 `false` 时，窗口保留系统边框。
   Its `titleBar` says whether that release's web app draws the window's title
   row; with `false`, windows keep the system's frame.

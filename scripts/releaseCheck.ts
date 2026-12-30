@@ -10,6 +10,9 @@ import { updateSource } from './updateSource.ts'
 
 export const official = 'https://web.petalbook.app'
 const carrierMark = 'petalbook-carrier'
+// What Core compiles into an interface built with VITE_PETALBOOK_OFFICIAL=1 alone
+// (its web/src/lib/officialDefaults.ts).
+export const officialMark = 'https://petalbook.app/docs/content-rules/'
 
 export function checkSources(root: string, env: Record<string, string | undefined>): void {
   if (env['PETALBOOK_DEV_SERVER'] !== undefined) throw new Error('PETALBOOK_DEV_SERVER is set: a release is never a development build')
@@ -43,6 +46,9 @@ export function checkPackaged(out: string): number {
     const main = asarFile(archive, 'dist/main.cjs')
     if (main.includes(developmentMark)) throw new Error(`${file}: a server is compiled in`)
     if (main.includes(carrierMark)) throw new Error(`${file}: it holds the development build's carrier`)
+    const engine = ['petalbook-engine', 'petalbook-engine.exe'].map((name) => join(dirname(file), 'engine', name)).find(existsSync)
+    if (!engine) throw new Error(`${file}: no engine beside it`)
+    if (!readFileSync(engine).includes(officialMark)) throw new Error(`${engine}: its interface was built without VITE_PETALBOOK_OFFICIAL=1`)
     if (existsSync(join(dirname(file), 'web'))) throw new Error(`${file}: the development build's interface is beside it`)
   }
   return archives.length

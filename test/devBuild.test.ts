@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { bundle, developmentMark } from '../scripts/bundle.ts'
-import { checkPackaged, checkSources } from '../scripts/releaseCheck.ts'
+import { checkPackaged, checkSources, officialMark } from '../scripts/releaseCheck.ts'
 import { checkOrigin, devServer } from '../scripts/server.ts'
 import { handleCall, type BridgeHost } from '../src/main/bridge.ts'
 import { menuTemplate, type MenuActions } from '../src/main/menu.ts'
@@ -131,6 +131,12 @@ test('a release refuses a development build, another address and plain http', ()
   mkdirSync(out)
   assert.throws(() => checkPackaged(out), /no packaged app/)
   packed('petalbook-desktop', 'PetalBook', 'the ordinary app')
+  assert.throws(() => checkPackaged(out), /no engine/)
+  const engine = join(out, 'linux-unpacked', 'resources', 'engine')
+  mkdirSync(engine)
+  writeFileSync(join(engine, 'petalbook-engine'), 'an engine for any server')
+  assert.throws(() => checkPackaged(out), /VITE_PETALBOOK_OFFICIAL/)
+  writeFileSync(join(engine, 'petalbook-engine'), `an engine ${officialMark} and more`)
   assert.equal(checkPackaged(out), 1)
   packed('petalbook-dev', 'PetalBook Dev', 'the ordinary app')
   assert.throws(() => checkPackaged(out), /not the app/)
