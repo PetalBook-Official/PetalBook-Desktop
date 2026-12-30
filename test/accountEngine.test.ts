@@ -284,7 +284,8 @@ test('somebody else signs in: what the server has of the first goes, what it lac
   // Before the engine has heard of it nobody gets the pages of the first.
   const [first] = await Promise.all([page(), engine.follow()])
   assert.notEqual(typeof first === 'string' ? first : (await json(first)).of, 'u1')
-  await until(() => engine.state === 'open' && !disk.people.has('u1'))
+  // u2 first: u1 is gone from the disk while the app still believes that it is open.
+  await until(() => disk.people.has('u2') && engine.state === 'open' && !disk.people.has('u1'))
   assert.deepEqual([...disk.people.keys()], ['u2'])
 
   disk.people.get('u2')!.unsent = 3

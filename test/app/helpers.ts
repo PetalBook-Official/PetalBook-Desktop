@@ -2,7 +2,7 @@
 // Every run has its own data root and home, never the account's.
 import assert from 'node:assert/strict'
 import { spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -45,41 +45,75 @@ export function trial(): Trial {
   const home = join(dir, 'home')
   mkdirSync(home)
   const children: { child: ChildProcess; pid?: number }[] = []
+  // null: the process of the first page crashed, by Playwright's doing. It turns on
+  // Emulation.setFocusEmulationEnabled in every page, and Chromium reads a frame that
+  // is gone when it takes that back while the first page replaces the empty one (about
+  // one start in 300 on GitHub's Intel Macs; blink::FrameSelection::FocusedOrActiveStateChanged
+  // under InspectorEmulationAgent::disable). Without Playwright nothing turns it on.
+  async function start(env: Record<string, string>, switches: string[], first?: string): Promise<Run | null> {
+    const electron = await _electron.launch({
+      executablePath: electronPath,
+      // Playwright turns Chromium's sandbox off unless told otherwise.
+      chromiumSandbox: true,
+      cwd: appRoot,
+      args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
+      env: {
+        ...(process.env as Record<string, string>),
+        ...(process.platform === 'linux'
+          ? { HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'share'), XDG_CACHE_HOME: join(home, 'cache') }
+          : {}),
+        ...env,
+      },
+    })
+    const child = electron.process()
+    const started: { child: ChildProcess; pid?: number } = { child }
+    children.push(started)
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+    let said = ''
+    let over = false
+    let crashed = () => {}
+    const crash = new Promise<null>((resolve) => (crashed = () => resolve(null)))
+    child.stderr?.on('data', (chunk) => {
+      said += String(chunk)
+      if (process.platform === 'darwin' && said.includes('the process of a page is gone: crashed (11)')) crashed()
+      said = said.slice(-2_000)
+    })
+    const pid = await electron.evaluate(() => process.pid)
+    started.pid = pid
+    const placed = placePage(electron, () => over).catch(async (error: Error) => {
+      if (over) throw error
+      // An app that ends or stops answering meanwhile must not hide what went wrong.
+      let timer: NodeJS.Timeout | undefined
+      const stands = await Promise.race([
+        situation({ electron, pid }).catch((why: Error) => `not known: ${why.message}`),
+        new Promise<string>((resolve) => (timer = setTimeout(() => resolve('not known: no answer'), 90_000))),
+      ])
+      clearTimeout(timer)
+      throw new Error(`${error.message}\n${stands}\nthe app said: ${said}`, { cause: error })
+    })
+    placed.catch(() => {})
+    const page = await Promise.race([placed, crash])
+    if (page) return { electron, page, exited, pid }
+    over = true
+    // To be counted: far more often than named above would be another fault.
+    console.log(`STARTED AGAIN: the first page crashed (11), presumably by Playwright's doing. The app said: ${said}`)
+    const engine = existsSync(join(data, 'app.json')) ? port(data) : 0
+    child.kill('SIGKILL')
+    await exited
+    if (engine) await until(async () => !(await listening(engine)), 'the engine of the first start gone')
+    return null
+  }
   return {
     dir,
     data,
     async launch(env = {}, switches = [], first) {
-      const electron = await _electron.launch({
-        executablePath: electronPath,
-        // Playwright turns Chromium's sandbox off unless told otherwise.
-        chromiumSandbox: true,
-        cwd: appRoot,
-        args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
-        env: {
-          ...(process.env as Record<string, string>),
-          ...(process.platform === 'linux'
-            ? { HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'share'), XDG_CACHE_HOME: join(home, 'cache') }
-            : {}),
-          ...env,
-        },
-      })
-      const child = electron.process()
-      const started: { child: ChildProcess; pid?: number } = { child }
-      children.push(started)
-      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
-      let said = ''
-      child.stderr?.on('data', (chunk) => (said = (said + String(chunk)).slice(-2_000)))
-      const pid = await electron.evaluate(() => process.pid)
-      started.pid = pid
-      const page = await placePage(electron).catch(async (error: Error) => {
-        // An app that ends or stops answering meanwhile must not hide what went wrong.
-        const stands = await Promise.race([
-          situation({ electron, pid }).catch((why: Error) => `not known: ${why.message}`),
-          new Promise<string>((resolve) => setTimeout(() => resolve('not known: no answer'), 90_000)),
-        ])
-        throw new Error(`${error.message}\n${stands}\nthe app said: ${said}`, { cause: error })
-      })
-      return { electron, page, exited, pid }
+      const fresh = !existsSync(data)
+      const run = await start(env, switches, first)
+      if (run) return run
+      if (fresh) rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+      const again = await start(env, switches, first)
+      assert.ok(again, 'the process of the first page crashed at two starts, one after the other')
+      return again
     },
     clean() {
       for (const { child, pid } of children) {
@@ -210,9 +244,10 @@ export const isStarted = (electron: ElectronApplication): Promise<boolean> =>
     .then((is) => is && startScreen(electron) === undefined)
 
 // The window on the place, once its start screen has gone.
-export async function placePage(electron: ElectronApplication): Promise<Page> {
+export async function placePage(electron: ElectronApplication, over = () => false): Promise<Page> {
   const find = () => electron.windows().find((w) => /^http:.*\/s\//.test(w.url()))
-  await until(async () => find() !== undefined && (await isStarted(electron)), 'the page of the place', 60_000)
+  await until(async () => over() || (find() !== undefined && (await isStarted(electron))), 'the page of the place', 60_000)
+  if (over()) throw new Error('the app was ended')
   const page = find()!
   await page.waitForSelector('h1:visible, .ProseMirror:visible')
   return page
