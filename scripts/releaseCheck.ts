@@ -8,7 +8,7 @@ import { developmentMark } from './bundle.ts'
 import { checkOrigin } from './server.ts'
 import { updateSource } from './updateSource.ts'
 
-export const official = 'https://app.petalbook.app'
+export const official = 'https://web.petalbook.app'
 const carrierMark = 'petalbook-carrier'
 
 export function checkSources(root: string, env: Record<string, string | undefined>): void {
