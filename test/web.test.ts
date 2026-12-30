@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { placeWeb } from '../scripts/web.ts'
 
-test('the interface of a development build: the pinned one, or the folder that is named, at each start', async (t) => {
+test('the interface of the server’s pages: the pinned one, or the folder that is named, at each start', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'pb-web-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const [to, from] = [join(dir, 'web'), join(dir, 'dist')]

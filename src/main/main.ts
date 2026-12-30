@@ -27,6 +27,7 @@ import { enginePath } from './navigation.ts'
 import { Notices } from './notices.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
+import { ofServer } from './ofServer.ts'
 import { pageIn } from './providerSignIn.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
@@ -58,7 +59,9 @@ const noFrame = (place: Place['id']): boolean =>
     off: app.commandLine.hasSwitch('system-title-bar'),
   })
 
-if (process.platform === 'win32') app.setAppUserModelId(__DEV_SERVER__ ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
+if (process.platform === 'win32') app.setAppUserModelId(__BUILD__ === 'development' ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
+// Where the server is, and whether it is the one, is not for whoever starts the app to say.
+if (__BUILD__ !== 'development') for (const name of ['host-resolver-rules', 'host-rules', 'ignore-certificate-errors', 'ignore-certificate-errors-spki-list', 'allow-insecure-localhost']) app.commandLine.removeSwitch(name)
 noDictionaryDownloads()
 
 const lang = pickLanguage(app.getPreferredSystemLanguages())
@@ -129,6 +132,12 @@ async function run(): Promise<void> {
 
   const settingsFile = join(root, 'app.json')
   const settings: Settings = loadSettings(settingsFile) ?? { v: 1, port: await choosePort() }
+  if (__SERVER__) {
+    // Pages of another server are not opened on this one.
+    const { id } = ofServer(root, __SERVER__)
+    if (settings.server !== id) for (const saved of settings.windows ?? []) if (saved.account) delete saved.path
+    settings.server = id
+  }
   // The port and the window's place. Not having them at the next start is a
   // nuisance; it must never keep a window from closing or the engine from
   // starting.
@@ -253,16 +262,13 @@ async function run(): Promise<void> {
     }
     if (process.platform === 'darwin') execFile('/usr/bin/tmutil', ['addexclusion', accountFolder], (error) => void (error && console.error('could not leave the kept spaces out of the backup')))
   }
-  // A development build alone has a server.
-  const account = __DEV_SERVER__
+  const account = __SERVER__
     ? accountPlace({
-        server: __DEV_SERVER__,
+        server: __SERVER__,
         lang,
         webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
         downloads,
-        credential: join(root, 'account.json'),
-        // With the profile, which has the cookies.
-        endings: join(root, 'chromium', 'signed-out.json'),
+        kept: ofServer(root, __SERVER__),
         spawn: __KEEPS_SPACES__ ? () => spawn(paths.engine, accountArgs(accountFolder), { stdio: 'pipe', windowsHide: true, cwd: root, env }) : null,
         version: app.getVersion(),
         copiesChanged: (news) => {
@@ -768,7 +774,7 @@ async function run(): Promise<void> {
       engine: engineVersion,
       bridge: bridgeVersion,
       os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
-      channel: app.isPackaged ? 'stable' : 'dev',
+      channel: app.isPackaged ? __BUILD__ : 'development',
     }),
     openExternal: (url) => shell.openExternal(url),
     openWindow: () => {},

@@ -19,7 +19,7 @@ try {
     home: app.getPath('home'),
     env: process.env,
     override: app.commandLine.getSwitchValue('data-root'),
-    ...(__DEV_SERVER__ ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
+    ...(__BUILD__ === 'development' ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
   })
   // Chromium's profile is kept apart from the person's pages; it also holds the
   // single-instance lock, so it is set before that is asked for.

@@ -15,7 +15,7 @@ const until = async (what: () => boolean, message: string) => {
   assert.fail(`never happened: ${message}`)
 }
 
-function trial(t: TestContext, more: { origin?: string; development?: boolean } = {}) {
+function trial(t: TestContext, more: { origin?: string; mayBePlain?: boolean } = {}) {
   const at = more.origin ?? origin
   const clock = new ManualClock()
   const state = {
@@ -37,7 +37,7 @@ function trial(t: TestContext, more: { origin?: string; development?: boolean } 
   let count = 0
   const provider = new ProviderSignIn({
     origin: at,
-    development: more.development ?? false,
+    mayBePlain: more.mayBePlain ?? false,
     lang: 'en',
     clock,
     signIn: {
@@ -294,12 +294,12 @@ test('the server’s refusal comes to the page by its name; one that the person 
   assert.deepEqual(await last.answer, { result: 'failed', code: 'not_allowed' })
 })
 
-test('plain http is for development alone', async (t) => {
+test('plain http is for development and trials alone', async (t) => {
   const http = 'http://127.0.0.1:8090'
   const strict = trial(t, { origin: http })
   assert.deepEqual(await strict.provider.begin({ provider: 'acme' }, strict.page().page), { result: 'failed' })
   assert.deepEqual(strict.opened, [])
-  const dev = trial(t, { origin: http, development: true })
+  const dev = trial(t, { origin: http, mayBePlain: true })
   await dev.begun()
   assert.equal(dev.opened[0]!.origin, http)
 })

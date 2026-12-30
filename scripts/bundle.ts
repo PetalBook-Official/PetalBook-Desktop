@@ -7,15 +7,18 @@ import { build, type BuildOptions } from 'esbuild'
 import type { UpdateSource } from './updateSource.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-// Written into a development build; the release check refuses it.
+// Written into every build that must not be given to others; the release check refuses it.
 export const developmentMark = 'petalbook-development-build'
+// development: an app of its own, "PetalBook Dev". test: a candidate. Both it and a
+// release are the app "PetalBook", with the same folder: one updates to the other.
+export type Build = 'development' | 'test' | 'release'
 
-// server is the address of a development build's server, null for the ordinary
-// build, which therefore holds neither an address nor the code that uses one.
+// server: the one address the app speaks to; null for a build with this computer's
+// pages alone, which holds neither an address nor the code that uses one.
 // keepsSpaces: its engine is one that keeps spaces of a server.
-// ownWeb, ownEngine: a development build whose interface, or engine, is not the pinned one.
+// ownWeb, ownEngine: the interface, or the engine, is not the pinned one.
 // updates: where new versions come from; null for a build that has no updater.
-export async function bundle({ server, out, keepsSpaces = false, ownWeb = false, ownEngine = false, updates = null }: { server: string | null; out: string; keepsSpaces?: boolean; ownWeb?: boolean; ownEngine?: boolean; updates?: UpdateSource | null }): Promise<void> {
+export async function bundle({ server, out, build: kind = 'development', keepsSpaces = false, ownWeb = false, ownEngine = false, updates = null }: { server: string | null; out: string; build?: Build; keepsSpaces?: boolean; ownWeb?: boolean; ownEngine?: boolean; updates?: UpdateSource | null }): Promise<void> {
   const common: BuildOptions = { absWorkingDir: root, bundle: true, external: ['electron'], logLevel: 'warning' }
   rmSync(out, { recursive: true, force: true })
   await build({
@@ -28,10 +31,10 @@ export async function bundle({ server, out, keepsSpaces = false, ownWeb = false,
     target: 'node24',
     // loopback.ts reads import.meta.dirname only when run from the sources, where there is no __dirname.
     logOverride: { 'empty-import-meta': 'silent' },
-    define: { __DEV_SERVER__: JSON.stringify(server), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
+    define: { __SERVER__: JSON.stringify(server), __BUILD__: JSON.stringify(kind), __TRIAL__: JSON.stringify(updates?.trial === true), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
     // So that nothing of the other build stays behind, not even a name.
     minifySyntax: true,
-    ...(server === null && !updates?.trial ? {} : { banner: { js: `// ${developmentMark}` } }),
+    ...(kind !== 'development' && server !== null && !updates?.trial ? {} : { banner: { js: `// ${developmentMark}` } }),
   })
   await build({
     ...common,

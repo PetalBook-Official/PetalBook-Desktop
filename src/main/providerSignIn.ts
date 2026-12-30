@@ -26,8 +26,8 @@ export interface AskingPage {
 
 export interface ProviderHost {
   origin: string
-  // A development build, whose server may be without https.
-  development: boolean
+  // The server may be without https: in a development build, and in a trial on this computer.
+  mayBePlain: boolean
   lang: Lang
   signIn: Pick<AppSignIn, 'asks' | 'redeem' | 'ends' | 'givesUp'>
   ask: Server['ask']
@@ -88,8 +88,8 @@ export class ProviderSignIn {
   }
 
   private async go(trip: Trip): Promise<void> {
-    const { origin, development, lang, signIn, open, log } = this.host
-    if (!origin.startsWith('https://') && !development) throw new Error('the server is without https')
+    const { origin, mayBePlain, lang, signIn, open, log } = this.host
+    if (!origin.startsWith('https://') && !mayBePlain) throw new Error('the server is without https')
     const why = await this.isMissing()
     if (trip.isOver) return
     if (why) return this.end(trip, why)

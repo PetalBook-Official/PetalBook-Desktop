@@ -9,6 +9,7 @@ import { Credential } from './credential.ts'
 import type { Downloads } from './downloads.ts'
 import type { EngineProcess } from './engine.ts'
 import { type AskingPage, ProviderSignIn } from './providerSignIn.ts'
+import type { OfServer } from './ofServer.ts'
 import { proxyOf } from './proxy.ts'
 import { configurePlace } from './session.ts'
 import { serverAt } from './server.ts'
@@ -71,10 +72,8 @@ export interface AccountHost {
   webRoot: string
   lang: Lang
   downloads: Downloads
-  // The files of the sign-in of this device, and of those that are still to be
-  // ended.
-  credential: string
-  endings: string
+  // Where what this device keeps of it is.
+  kept: OfServer
   // Its engine; null: this build has none.
   spawn: (() => EngineProcess) | null
   version: string
@@ -101,26 +100,28 @@ const keys: Keys = {
 // How often it is looked whether the page's session has to be made anew.
 const often = 5 * 60_000
 
-export function accountPlace({ server, webRoot, lang, downloads, credential: signInFile, endings: file, spawn, version, changed, copiesChanged, asks, forget }: AccountHost): Account {
-  const ses = session.fromPartition('persist:account')
+export function accountPlace({ server, webRoot, lang, downloads, kept, spawn, version, changed, copiesChanged, asks, forget }: AccountHost): Account {
+  const ses = session.fromPartition(kept.partition)
   const source = { place: 'account' as const, origin: () => server, running: () => true }
   configurePlace(ses, (url) => url !== undefined && URL.parse(url)?.origin === server, source, downloads)
   // Never what a request holds: it may be a session.
   const log = (what: string, error: unknown) => console.error(`${what}:`, error instanceof Error ? error.message : error)
 
   const os = process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
+  const at = serverAt(server, os)
   const tell = async ({ origin, cookie, value }: Ended, limit: number): Promise<number> => {
     // What was being saved gets there first.
     await carrier.idle(2_000)
+    // A changed file may name another server.
+    if (origin !== server) return 0
     const signal = AbortSignal.timeout(limit)
-    const at = serverAt(origin, os)
     const { status } = await (cookie === undefined
       ? at.ask('POST', '/oauth/revoke', { form: { token: value, token_type_hint: 'refresh_token', client_id: `${origin}/oauth/clients/desktop` }, signal })
       : at.ask('POST', '/api/logout', { headers: { origin, cookie: `${cookie}=${value}` }, json: {}, signal }))
     return status
   }
-  const endings = new Endings({ file, keys, tell, log })
-  const credential = new Credential({ file: signInFile, keys, log })
+  const endings = new Endings({ file: kept.endings, keys, tell, log })
+  const credential = new Credential({ file: kept.credential, keys, log })
   const name = sessionCookie(server)
   const jar: Jar = {
     name,
@@ -151,7 +152,6 @@ export function accountPlace({ server, webRoot, lang, downloads, credential: sig
         log,
       })
     : null
-  const at = serverAt(server, os)
   const signIn = new AppSignIn({
     server: at,
     jar,
@@ -174,7 +174,7 @@ export function accountPlace({ server, webRoot, lang, downloads, credential: sig
   })
   const provider = new ProviderSignIn({
     origin: server,
-    development: __DEV_SERVER__ !== null,
+    mayBePlain: __BUILD__ === 'development' || __TRIAL__,
     lang,
     signIn,
     ask: at.ask,

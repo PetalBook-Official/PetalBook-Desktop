@@ -12,7 +12,8 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
-import { bundle } from '../../scripts/bundle.ts'
+import { type Build, bundle } from '../../scripts/bundle.ts'
+import { ofServer } from '../../src/main/ofServer.ts'
 import { appRoot, args, enginePids, fitting, isStarted, quit, type Run, situation, startScreen, trial, uncaught, until, within } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
@@ -182,12 +183,17 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
   }
 }
 
+// The server of each app, and the session of its account in each run.
+const origins = new Map<string, string>()
+const partitions = new WeakMap<Run, string>()
+
 // A folder that runs as the app: the development build for this server, the
 // stand-in's interface and the fetched engine.
 // keeps: with an engine that keeps spaces, a stand-in in <app>/engine.
-async function devApp(dir: string, origin: string, keeps = false): Promise<string> {
+async function devApp(dir: string, origin: string, keeps = false, build: Build = 'development'): Promise<string> {
   const app = join(dir, 'app')
-  await bundle({ server: origin, keepsSpaces: keeps, out: join(app, 'dist') })
+  origins.set(app, origin)
+  await bundle({ server: origin, build, keepsSpaces: keeps, out: join(app, 'dist') })
   copyFileSync(join(appRoot, 'package.json'), join(app, 'package.json'))
   mkdirSync(join(app, 'vendor-bin', 'web', 'assets'), { recursive: true })
   writeFileSync(join(app, 'vendor-bin', 'web', 'index.html'), index)
@@ -230,15 +236,17 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
   const run = { electron, page, exited, pid: child.pid! }
   thrown.push(await within('the first answer of the main process', uncaught(run), () => situation(run)))
   // Downloads go to a folder of the trial, without a dialog, and are listed.
-  const standIns = electron.evaluate(({ dialog, session }, folder) => {
+  const partition = ofServer('', origins.get(app)!).partition
+  partitions.set(run, partition)
+  const standIns = electron.evaluate(({ dialog, session }, [folder, partition]) => {
     // A message box needs a display.
     dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox
     const saved: string[] = []
-    ;(globalThis as { saved?: string[] }).saved = saved
-    session.fromPartition('persist:account').prependListener('will-download', (_event, item) => void saved.push(new URL(item.getURL()).pathname))
+    Object.assign(globalThis, { saved, partition })
+    session.fromPartition(partition!).prependListener('will-download', (_event, item) => void saved.push(new URL(item.getURL()).pathname))
     let chosen = 0
     dialog.showSaveDialog = (async () => ({ canceled: false, filePath: `${folder}/download-${chosen++}` })) as never
-  }, dir)
+  }, [dir, partition])
   await within('the stand-ins for the dialogs', standIns, () => situation(run))
   return run
 }
@@ -262,6 +270,9 @@ async function signIn(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Sign in' }).click()
   await page.locator('#text').waitFor()
 }
+
+// What the app has of the account at `server`.
+const onServer = (data: string) => ofServer(data, origin)
 
 const server = standIn()
 const other = standIn()
@@ -393,7 +404,7 @@ test('the server’s window is shown with the start screen on it, until its page
 
 // What a run has on the device of the server's place.
 const onDevice = async (run: Run) => ({
-  cookies: await run.electron.evaluate(async ({ session }) => (await session.fromPartition('persist:account').cookies.get({})).map((c) => c.name)),
+  cookies: await run.electron.evaluate(async ({ session }, partition) => (await session.fromPartition(partition).cookies.get({})).map((c) => c.name), partitions.get(run)!),
   ...(await run.page.evaluate(async () => {
     const names = (await indexedDB.databases()).map((d) => d.name)
     return { text: localStorage.getItem('unsent'), names }
@@ -406,7 +417,7 @@ test('signing out with no network, then quit: nobody is signed in, and the serve
   for (const keep of [true, false]) {
     const own = trial()
     t.after(own.clean)
-    const notes = join(own.data, 'chromium', 'signed-out.json')
+    const notes = onServer(own.data).endings
     const session = `petalbook_session=${server.state.session}`
     server.state.ended.length = 0
     t.after(() => (server.state.away = false))
@@ -459,7 +470,7 @@ test('the app is ended in the middle of a sign-out that keeps the texts: the nex
     const own = trial()
     t.after(own.clean)
     t.after(() => (server.state.away = false))
-    const notes = join(own.data, 'chromium', 'signed-out.json')
+    const notes = onServer(own.data).endings
     let run = await launch(own.dir, folder, started)
     await signIn(run.page)
     // As the web app: open all the time, and the mark of who is signed in.
@@ -473,7 +484,7 @@ test('the app is ended in the middle of a sign-out that keeps the texts: the nex
       })
     })
     await run.electron.evaluate(async ({ session }) => {
-      const ses = session.fromPartition('persist:account')
+      const ses = session.fromPartition((globalThis as unknown as { partition: string }).partition)
       ses.flushStorageData()
       await ses.cookies.flushStore()
     })
@@ -534,7 +545,7 @@ test('the app’s own sign-in: the page never has a credential, and a run ended 
     for (const path of ['/api/app/session', '/api/%61pp/session', '/oauth/token']) assert.equal(await status(path), 403, path)
     assert.deepEqual(server.seen, [])
     assert.equal(await run.page.evaluate(() => document.cookie), '')
-    const kept = readFileSync(join(own.data, 'account.json'), 'utf8')
+    const kept = readFileSync(onServer(own.data).credential, 'utf8')
     assert.equal(kept.includes('pbr_'), false)
     assert.equal(kept.includes('person-a'), true)
     assert.equal(JSON.parse(kept).refresh !== null, store)
@@ -545,7 +556,7 @@ test('the app’s own sign-in: the page never has a credential, and a run ended 
     if (!store) {
       // Signed in for that run alone; who it was is known.
       assert.deepEqual((await onDevice(run)).cookies, [])
-      assert.equal(JSON.parse(readFileSync(join(own.data, 'account.json'), 'utf8')).user, 'person-a')
+      assert.equal(JSON.parse(readFileSync(onServer(own.data).credential, 'utf8')).user, 'person-a')
       await quit(run)
       continue
     }
@@ -560,7 +571,7 @@ test('the app’s own sign-in: the page never has a credential, and a run ended 
     assert.deepEqual(await renew(), { result: 'offline' })
     assert.equal(await leave(run.page, { keep: false }), 'out')
     await quit(run)
-    assert.equal(readFileSync(join(own.data, 'chromium', 'signed-out.json'), 'utf8').includes('pbr_'), false)
+    assert.equal(readFileSync(onServer(own.data).endings, 'utf8').includes('pbr_'), false)
     server.state.away = false
     run = await launch(own.dir, folder, started, first)
     await until(() => server.state.revoked.length > 0, 'the token ended')
@@ -605,7 +616,7 @@ test('somebody else signs in: nothing the first person’s pages kept is there, 
   await run.exited
 
   // Ended just before that was done: before the first page of the next start.
-  const file = join(own.data, 'account.json')
+  const file = onServer(own.data).credential
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), former: 'person-a' }))
   server.state.away = true
   run = await launch(own.dir, folder, started, first)
@@ -621,6 +632,53 @@ test('somebody else signs in: nothing the first person’s pages kept is there, 
   await quit(run)
 })
 
+// A candidate and the release after it are one app with one folder, and may be for two servers.
+test('a version for another server: that one gets nothing of the one before, and all of it is there when a version for the first comes back', { skip: process.platform !== 'linux' }, async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const first = keyStore(own.dir)
+  const [one, two] = [standIn(), standIn()]
+  t.after(() => (one.close(), two.close()))
+  two.state.person = 'person-b'
+  const at = [await one.listen(), await two.listen()] as const
+  for (const { state } of [one, two]) state.apps = true
+  const apps = [await devApp(join(own.dir, 'one'), at[0], true), await devApp(join(own.dir, 'two'), at[1], true)] as const
+  const renew = (run: Run) => run.page.evaluate(() => (window as any).petalbookShell.call('account.renew') as Promise<unknown>)
+  const heard = (server: typeof one) => JSON.stringify(server.seen)
+
+  let run = await launch(own.dir, apps[0], started, first)
+  await signIn(run.page)
+  await until(() => run.page.evaluate(() => fetch('/device/api/copies').then((r) => r.status === 200)), 'the engine')
+  await run.page.evaluate(() => (localStorage.setItem('unsent', 'text'), history.pushState({}, '', '/s/only-there')))
+  const { token, session } = one.state
+  await quit(run)
+
+  one.seen.length = 0
+  run = await launch(own.dir, apps[1], started, first)
+  // Not at a page of the other server's either.
+  assert.equal(run.page.url(), `${at[1]}/`)
+  assert.deepEqual(await renew(run), { result: 'ended' })
+  assert.deepEqual(await onDevice(run), { cookies: [], text: null, names: [] })
+  // Its sign-out takes all of its own.
+  await signIn(run.page)
+  await until(() => run.page.evaluate(() => fetch('/device/api/copies').then((r) => r.status === 200)), 'the engine')
+  assert.equal(await leave(run.page, { keep: false }), 'out')
+  await until(() => two.state.revoked.length > 0, 'the token ended')
+  await quit(run)
+  assert.equal(one.seen.length, 0, 'the server before was asked')
+  for (const secret of [token, session, 'person-a']) assert.equal(heard(two).includes(secret), false)
+  assert.equal(two.state.revoked.includes(token), false)
+  assert.doesNotMatch(readFileSync(join(apps[1], 'engine', 'engine.log'), 'utf8'), /^forget/m)
+
+  run = await launch(own.dir, apps[0], started, first)
+  assert.deepEqual(await renew(run), { result: 'ok' })
+  await run.page.reload()
+  await run.page.locator('#text').waitFor()
+  assert.equal((await onDevice(run)).text, 'text')
+  assert.deepEqual(one.state.revoked, [])
+  await quit(run)
+})
+
 test('a key store that does not open: the person is asked, and only then signs in anew', { skip: process.platform !== 'linux' }, async (t) => {
   const { session } = server.state
   t.after(() => Object.assign(server.state, { apps: false, session }))
@@ -630,7 +688,7 @@ test('a key store that does not open: the person is asked, and only then signs i
   let run = await launch(own.dir, folder, started, keyStore(own.dir))
   await signIn(run.page)
   await quit(run)
-  const file = join(own.data, 'account.json')
+  const file = onServer(own.data).credential
   const kept = readFileSync(file, 'utf8')
 
   // Without its first file there is no key store.
@@ -659,7 +717,7 @@ test('somebody signs in right after a sign-out: the sign-out is over', async (t)
   t.after(own.clean)
   const { session } = server.state
   t.after(() => (server.state.session = session))
-  const notes = join(own.data, 'chromium', 'signed-out.json')
+  const notes = onServer(own.data).endings
   const run = await launch(own.dir, folder, started)
   await signIn(run.page)
   assert.equal(await leave(run.page, { keep: false }), 'out')
@@ -883,7 +941,7 @@ test('both windows closed with a download under way: the question is on the serv
         // Keep Downloading, until the test quits.
         return { response: state.response, checkboxChecked: false }
       }) as typeof dialog.showMessageBox
-      session.fromPartition('persist:account').on('will-download', (_event, item) => {
+      session.fromPartition((globalThis as unknown as { partition: string }).partition).on('will-download', (_event, item) => {
         const entry = { path: new URL(item.getURL()).pathname, state: item.getState() as string, received: 0 }
         state.items.push(entry)
         const look = () => Object.assign(entry, { state: item.getState(), received: item.getReceivedBytes() })
@@ -1278,7 +1336,7 @@ test('unsent text of the server’s window is put on disk, also as the session e
   // The new cookie is written by itself a second later.
   await run.page.waitForTimeout(2_000)
   await run.electron.evaluate(({ session }) => {
-    const place = session.fromPartition('persist:account')
+    const place = session.fromPartition((globalThis as unknown as { partition: string }).partition)
     const flush = place.flushStorageData.bind(place)
     place.flushStorageData = () => {
       ;(globalThis as { flushes?: number }).flushes = ((globalThis as { flushes?: number }).flushes ?? 0) + 1
@@ -1328,6 +1386,25 @@ test('a certificate the system does not trust is not passed over', async (t) => 
   const run = await launch(dir.dir, await devApp(dir.dir, await secure.listen()), started)
   assert.equal(await run.page.evaluate(() => fetch('/api/session').then(() => 'answered', () => 'failed')), 'failed')
   assert.deepEqual(secure.seen, [])
+  await quit(run)
+
+  // Nor because whoever starts the app asks for it, in one that people have.
+  const asked = trial()
+  t.after(asked.clean)
+  const packaged = await launch(asked.dir, await devApp(asked.dir, origins.get(join(dir.dir, 'app'))!, false, 'release'), started, undefined, ['--ignore-certificate-errors'])
+  assert.equal(await packaged.page.evaluate(() => fetch('/api/session').then(() => 'answered', () => 'failed')), 'failed')
+  assert.deepEqual(secure.seen, [])
+  await quit(packaged)
+})
+
+test('no switch leads the app of a release to another server', async (t) => {
+  const own = trial()
+  const elsewhere = standIn()
+  t.after(() => (elsewhere.close(), own.clean()))
+  const { port } = new URL(await elsewhere.listen())
+  const run = await launch(own.dir, await devApp(own.dir, `http://petalbook.test:${port}`, false, 'release'), started, undefined, ['--host-resolver-rules=MAP petalbook.test 127.0.0.1'])
+  assert.equal(await run.page.evaluate(() => fetch('/api/session').then(() => 'answered', () => 'failed')), 'failed')
+  assert.deepEqual(elsewhere.seen, [])
   await quit(run)
 })
 
@@ -1410,8 +1487,8 @@ test('the kept spaces: their engine answers the page alone, comes back by itself
 
   // Not what the person was shown: the page hears of it, and nothing of theirs is gone.
   writeFileSync(join(kept, 'engine', 'other'), '')
-  const cookies = () => run.electron.evaluate(({ session }) => session.fromPartition('persist:account').cookies.get({}).then((all) => all.map(({ name, value }) => `${name}=${value}`).sort()))
-  const file = () => readFileSync(join(own.data, 'account.json'), 'utf8')
+  const cookies = () => run.electron.evaluate(({ session }, partition) => session.fromPartition(partition).cookies.get({}).then((all) => all.map(({ name, value }) => `${name}=${value}`).sort()), partitions.get(run)!)
+  const file = () => readFileSync(onServer(own.data).credential, 'utf8')
   const untouched = [await cookies(), file()]
   const said = (more: object) => page.evaluate((more) => {
     const { petalbookShell: shell } = globalThis as unknown as { petalbookShell: { calls: string[]; call(name: string, payload?: unknown): Promise<unknown> } }

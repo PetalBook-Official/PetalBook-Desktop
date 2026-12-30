@@ -30,6 +30,8 @@ export interface Settings {
   local?: true
   // Where the app starts, in a build that has a server's place.
   lastPlace?: 'local' | 'account'
+  // Whose pages the windows of the account were on (ofServer.ts).
+  server?: string
 }
 
 // More than these are not brought back.
@@ -101,6 +103,7 @@ export function loadSettings(file: string): Settings | null {
   if (value['local'] === true) settings.local = true
   const last = value['lastPlace']
   if (last === 'local' || last === 'account') settings.lastPlace = last
+  if (typeof value['server'] === 'string') settings.server = value['server']
   return settings
 }
 

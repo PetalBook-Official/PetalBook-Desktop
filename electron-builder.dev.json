@@ -4,7 +4,6 @@
   "productName": "PetalBook Dev",
   "extraMetadata": { "name": "petalbook-dev", "productName": "PetalBook Dev", "desktopName": "PetalBook Dev.desktop" },
   "directories": { "output": "out/dev", "buildResources": "build/dev" },
-  "extraResources": [{ "from": "vendor-bin/web", "to": "web" }],
   "artifactName": "PetalBook-Dev-${version}-${os}-${arch}.${ext}",
   "mac": { "icon": "build/dev/icon-mac.png" },
   "win": { "icon": "build/dev/icon.png" },

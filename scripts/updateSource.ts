@@ -6,7 +6,7 @@ import { channelOf, publicKey } from '../src/main/updates/list.ts'
 export interface UpdateSource {
   address: string
   keys: string[]
-  // Of this computer: the build is a development build.
+  // Of this computer: the build is a trial, which no release may be.
   trial: boolean
 }
 
