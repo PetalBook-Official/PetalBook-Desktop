@@ -507,7 +507,8 @@ test('cancel leaves nothing anywhere, and a file to be replaced stays', async (t
   assert.equal(parts().length, 1)
   await press(page, 'slow.bin', 'Cancel')
   await until(async () => (await page.locator('li:not([inert])').count()) === 0, 'the row gone')
-  assert.deepEqual(parts(), [])
+  // Chromium deletes it, a moment after the row.
+  await until(() => parts().length === 0, 'the unfinished file gone')
   await until(() => slow.file.closed === 1, 'the request ended')
   assert.equal(existsSync(join(app.dir, 'slow.bin')), false)
 

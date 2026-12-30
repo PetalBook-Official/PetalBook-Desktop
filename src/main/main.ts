@@ -25,7 +25,7 @@ import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
 import { enginePath } from './navigation.ts'
 import { buildReport } from './report.ts'
-import { root, rootProblem, smokeTest } from './root.ts'
+import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { pageIn } from './providerSignIn.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
@@ -1004,11 +1004,11 @@ async function run(): Promise<void> {
       find: await finder.check(window),
       downloads: await downloads.check(window),
     }
-    report({ ok: true, engine: engineVersion, ms, views, ...page })
+    report({ ok: true, engine: engineVersion, arch: process.arch, ms, views, ...page })
     await quit({ ask: false })
   }
 
-  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), 60_000).unref()
+  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), smokeSeconds * 1_000).unref()
   updates?.start()
   // The server's window never waits for the engine.
   if (account && !smokeTest) {

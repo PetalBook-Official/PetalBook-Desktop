@@ -15,7 +15,7 @@ import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
-import { type Channel, choose, compareVersions, isVersion, type List, maxSerial, type Package, readList, Refused } from '../src/main/updates/list.ts'
+import { archHere, type Channel, choose, compareVersions, isVersion, type List, maxSerial, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
@@ -1078,6 +1078,12 @@ test('where updates come from: https, or this computer for a development build',
   assert.ok(readFileSync(join(dir, 'trial', 'main.cjs'), 'utf8').includes(developmentMark))
   await bundle({ server: null, out: join(dir, 'none') })
   assert.ok(!readFileSync(join(dir, 'none', 'main.cjs'), 'utf8').includes('localhost:8000'))
+})
+
+test('a Mac gets the package for its chip, also when the app runs translated', () => {
+  assert.deepEqual([archHere('mac', 'arm64', false), archHere('mac', 'x64', false), archHere('mac', 'x64', true)], ['arm64', 'x64', 'arm64'])
+  // Windows on ARM: the only package is the one for x64.
+  assert.equal(archHere('win', 'x64', true), 'x64')
 })
 
 test('the list as the script makes it', (t) => {

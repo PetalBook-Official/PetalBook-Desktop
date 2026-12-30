@@ -20,10 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS arm64, runner: macos-26, os: mac, arch: arm64, files: "out/*.dmg\nout/*.zip" }
-          - { name: macOS x64, runner: macos-26-intel, os: mac, arch: x64, files: "out/*.dmg\nout/*.zip" }
-          - { name: Windows x64, runner: windows-2025, os: win, arch: x64, files: 'out/*.exe' }
-          - { name: Linux x64, runner: ubuntu-24.04, os: linux, arch: x64, files: "out/*.AppImage\nout/*.deb" }
+          - { name: macOS arm64, runner: macos-26, os: mac, arch: arm64, make: "--mac zip:arm64 dmg:universal", files: "out/*.dmg\nout/*.zip" }
+          - { name: macOS x64, runner: macos-26-intel, os: mac, arch: x64, make: "--mac zip:x64", files: out/*.zip }
+          - { name: Windows x64, runner: windows-2025, os: win, arch: x64, make: --win --x64, files: 'out/*.exe' }
+          - { name: Linux x64, runner: ubuntu-24.04, os: linux, arch: x64, make: --linux --x64, files: "out/*.AppImage\nout/*.deb" }
     # Its certificates are for version tags only.
     environment: ${{ github.ref_type == 'tag' && 'signing' || '' }}
     steps:
@@ -46,6 +46,11 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run fetch -- --os ${{ matrix.os }} --arch ${{ matrix.arch }}
+      # The disk image is for both chips, the zips that the app updates itself with
+      # are for one each.
+      - name: Fetch what the other chip needs
+        if: matrix.os == 'mac' && matrix.arch == 'arm64'
+        run: npm run fetch -- --os mac --arch x64
       # A release is never a development build, and names no other server.
       - name: Check what the release is made from
         if: github.ref_type == 'tag'
@@ -82,7 +87,7 @@ jobs:
             trap 'rm -f "$APPLE_API_KEY"' EXIT
             (umask 077 && printf '%s\n' "$NOTARY_KEY" > "$APPLE_API_KEY")
           fi
-          npm run package:signed -- --${{ matrix.os }} --${{ matrix.arch }}
+          npm run package:signed -- ${{ matrix.make }}
       - name: Check Apple's approval
         if: steps.signing.outputs.signed == 'true' && matrix.os == 'mac'
         run: |
@@ -93,7 +98,7 @@ jobs:
           done
       - name: Package
         if: steps.signing.outputs.signed != 'true'
-        run: npm run package -- --${{ matrix.os }} --${{ matrix.arch }}
+        run: npm run package -- ${{ matrix.make }}
       - name: Check what was packaged
         if: github.ref_type == 'tag'
         run: node scripts/releaseCheck.ts after
@@ -108,6 +113,9 @@ jobs:
       - name: Check the packaged app
         if: matrix.os != 'linux'
         run: npm run smoke -- --arch ${{ matrix.arch }}
+      - name: Check the app for both chips
+        if: matrix.os == 'mac' && matrix.arch == 'arm64'
+        run: npm run smoke -- --arch universal
       # Ubuntu 24.04 lets only programs with an AppArmor profile make user
       # namespaces; the .deb brings ours, so the installed app is checked.
       - name: Check the installed .deb
