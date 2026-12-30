@@ -386,7 +386,8 @@ export class Windows {
     contents.on('before-input-event', (_event, input) => {
       if (input.type === 'keyDown') this.host.typed()
     })
-    contents.on('render-process-gone', (_event, { reason }) => {
+    contents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      if (reason !== 'clean-exit') console.error(`the process of a page is gone: ${reason} (${exitCode})`)
       this.unsent.delete(contents)
       if (reason !== 'clean-exit' && !this.closing.has(window)) void this.pageGone(window)
     })

@@ -1329,6 +1329,11 @@ async function holdPage(run: Run): Promise<void> {
   })
   // The page needs a gesture before its refusal counts.
   await run.page.locator('h1').first().click({ force: true })
+  // Chromium closes a page that does not refuse within about half a second, so one
+  // that is still busy with its start would go unasked.
+  await run.page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) await new Promise<void>((resolve) => requestIdleCallback(() => setTimeout(resolve, 100), { timeout: 5_000 }))
+  })
 }
 
 for (const end of ['kept', 'gone', 'the system ends the session']) {

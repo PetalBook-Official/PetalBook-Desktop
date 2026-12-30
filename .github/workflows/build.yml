@@ -71,15 +71,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ./out/*.deb
           npm run smoke -- --exe /opt/PetalBook/petalbook
-      # The first progress shown in the Dock asks the system for the app's icon, and
-      # waits. On a computer that has just started, the service that answers can take
-      # longer than a test waits; here it has its own time.
-      - name: Wake the system's icon service
-        if: matrix.os == 'mac'
-        timeout-minutes: 5
-        # Without it the tests still run, and say what waited.
-        continue-on-error: true
-        run: time osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSWorkspace.sharedWorkspace.iconForFile("/System/Applications/Calculator.app").size.width'
       - name: Test the running app
         if: matrix.os != 'linux'
         # All of them take some 25 minutes on the slowest runner, the Intel Mac.

@@ -867,9 +867,14 @@ test('both windows closed with a download under way: the question is on the serv
   await step('the sign-in', signIn(run.page))
   await step(
     'the stand-ins',
-    run.electron.evaluate(({ dialog, session }) => {
+    run.electron.evaluate(({ app, BrowserWindow, dialog, session }) => {
       const state: State = { boxes: [], response: 0, items: [] }
       Object.assign(globalThis, { state })
+      // The first progress in the Dock asks the system for the app's icon and waits
+      // for it: some 50 ms on a Mac in use, over a minute on GitHub's Intel ones.
+      const still = (window: Electron.BrowserWindow) => (window.setProgressBar = () => {})
+      BrowserWindow.getAllWindows().forEach(still)
+      app.on('browser-window-created', (_event, window) => still(window))
       dialog.showMessageBox = (async (window: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
         state.boxes.push({ message: options.message, url: window.webContents.getURL() })
         // Keep Downloading, until the test quits.
