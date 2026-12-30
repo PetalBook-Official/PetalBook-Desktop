@@ -24,9 +24,16 @@ const listName = 'updates.json'
 // Every file of a release. The list names those that the app installs by itself;
 // the others are for the first download.
 export const expectedFiles = (version: string): string[] =>
-  ['mac-arm64.dmg', 'mac-arm64.zip', 'mac-x64.dmg', 'mac-x64.zip', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-amd64.deb'].map((rest) => `PetalBook-${version}-${rest}`)
+  ['mac-universal.dmg', 'mac-arm64.zip', 'mac-x64.zip', 'win-x64.exe', 'linux-x86_64.AppImage', 'linux-amd64.deb'].map((rest) => `PetalBook-${version}-${rest}`)
 
-const versionOf = (name: string): string | undefined => /^PetalBook-(\d+\.\d+\.\d+(?:-rc\.\d+)?)-(?:mac|win|linux)-/.exec(name)?.[1]
+// What the website links to, at <address>/download/<name>: the server redirects to
+// the file of the version in use (deploy/updates/nginx-http.conf has the same names).
+export const downloads = { mac: 'mac-universal.dmg', windows: 'win-x64.exe', 'linux-appimage': 'linux-x86_64.AppImage', 'linux-deb': 'linux-amd64.deb' }
+// A link to the file about that version. Replacing it changes all addresses at once.
+const inUseName = 'desktop.json'
+export const infoFile = (version: string): string => `PetalBook-${version}-desktop.json`
+
+const versionOf = (name: string): string | undefined => /^PetalBook-(\d+\.\d+\.\d+(?:-rc\.\d+)?)-(?:(?:mac|win|linux)-|desktop\.json)/.exec(name)?.[1]
 
 async function hash(file: string, kind: 'sha256' | 'sha512'): Promise<string> {
   const sum = createHash(kind)
@@ -98,7 +105,20 @@ export async function publish(o: PublishOptions): Promise<string> {
       await target.get(listName, scratch)
       return believed(readFileSync(scratch, 'utf8'))
     }
+    const linked = async () => {
+      const there = await target.list()
+      if (!there.has(inUseName)) return null
+      try {
+        await target.get(inUseName, scratch)
+      } catch (error) {
+        // Its file is gone; with one there it is another trouble.
+        if ([...there.keys()].some((name) => name.endsWith('-desktop.json') && versionOf(name))) throw error
+        return null
+      }
+      return readFileSync(scratch, 'utf8')
+    }
     const used = await inPlace()
+    const linkedBefore = await linked()
     let base = used
     for (const text of o.earlier ?? []) {
       try {
@@ -125,7 +145,7 @@ export async function publish(o: PublishOptions): Promise<string> {
       const named = releases.flatMap((r) => r.packages.map((p) => p.name))
       const kept = [...versions, ...releases.map((r) => r.version)]
       const old = [...(await target.list()).keys()].filter((name) => {
-        if (name === `${listName}.part`) return true
+        if (name === `${listName}.part` || name === `${inUseName}.part`) return true
         const of = versionOf(name)
         return of !== undefined && !named.includes(name) && (name.endsWith('.part') || !kept.includes(of))
       })
@@ -133,7 +153,9 @@ export async function publish(o: PublishOptions): Promise<string> {
       await target.remove(old)
       say(`removed: ${old.join(', ')}`)
     }
-    await tidy([used?.list, base?.list], version)
+    // With what the fixed addresses lead to, which a broken run can leave behind the list.
+    const linkedVersion = linkedBefore === null ? [] : [String((JSON.parse(linkedBefore) as { version?: unknown }).version)]
+    await tidy([used?.list, base?.list], version, ...linkedVersion)
     const already = await target.list()
 
     const own: Package[] = []
@@ -202,6 +224,27 @@ export async function publish(o: PublishOptions): Promise<string> {
     })
     const now = await inPlace()
     if (now?.text !== text) throw new Error('the list on the server was replaced meanwhile')
+
+    const sizes = Object.entries(downloads).map(([what, rest]) => [what, { size: statSync(join(o.files, `PetalBook-${version}-${rest}`)).size }])
+    const info = `${JSON.stringify({ version, files: Object.fromEntries(sizes) })}\n`
+    if (linkedBefore === info) say('download addresses: there already')
+    else {
+      const file = join(work, 'info')
+      writeFileSync(file, info)
+      await target.put(file, infoFile(version))
+      await target.link(infoFile(version), inUseName)
+      say(`download addresses: ${version}`)
+    }
+    await readBack('download/desktop.json', async () => {
+      if ((await fetchList(request, `${address}/download/${inUseName}`, never)) !== info) throw new Error('it is another one')
+    })
+    for (const [what, rest] of Object.entries(downloads))
+      await readBack(`download/${what}`, async () => {
+        const response = await request(`${address}/download/${what}`, { method: 'HEAD', headers: {}, signal: AbortSignal.timeout(30_000), redirect: 'manual', credentials: 'omit', cache: 'no-store' } as unknown as Parameters<Fetch>[1])
+        const to = URL.parse(response.headers.get('location') ?? '', `${address}/download/${what}`)?.href
+        if (response.status !== 302 || to !== `${address}/PetalBook-${version}-${rest}`) throw new Error(`HTTP ${response.status}, or it leads elsewhere`)
+      })
+
     await tidy([now.list])
     for (const p of now.list.releases.flatMap((r) => r.packages))
       await readBack(p.name, async () => {

@@ -1,16 +1,18 @@
 // Where a release is published to: one folder, here or on a server.
 import { spawn } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 export interface Target {
-  // The files with their sizes.
+  // The files and links with their sizes.
   list(): Promise<Map<string, number>>
   get(name: string, file: string): Promise<void>
   // Under another name first: what has the name is whole.
   put(file: string, name: string): Promise<void>
   remove(names: string[]): Promise<void>
+  // `name` becomes a link to the file `to` beside it, in one step.
+  link(to: string, name: string): Promise<void>
 }
 
 export class Folder implements Target {
@@ -22,8 +24,8 @@ export class Folder implements Target {
     this.at = (name) => join(folder, name)
   }
   async list() {
-    const files = readdirSync(this.folder, { withFileTypes: true }).filter((entry) => entry.isFile())
-    return new Map(files.map(({ name }) => [name, statSync(this.at(name)).size]))
+    const files = readdirSync(this.folder, { withFileTypes: true }).filter((entry) => entry.isFile() || entry.isSymbolicLink())
+    return new Map(files.map(({ name }) => [name, lstatSync(this.at(name)).size]))
   }
   async get(name: string, file: string) {
     copyFileSync(this.at(name), file)
@@ -34,6 +36,11 @@ export class Folder implements Target {
   }
   async remove(names: string[]) {
     for (const name of names) rmSync(this.at(name))
+  }
+  async link(to: string, name: string) {
+    rmSync(this.at(`${name}.part`), { force: true })
+    symlinkSync(to, this.at(`${name}.part`))
+    renameSync(this.at(`${name}.part`), this.at(name))
   }
 }
 
@@ -110,7 +117,7 @@ export class Sftp implements Target {
   async list() {
     const files = new Map<string, number>()
     for (const line of (await this.run([`ls -lna ${quoted(this.folder)}`])).split('\n')) {
-      const parts = /^-\S+\s+\S+\s+\d+\s+\d+\s+(\d+)\s.*[\s/](\S+)$/.exec(line.trimEnd())
+      const parts = /^[-l]\S+\s+\S+\s+\d+\s+\d+\s+(\d+)\s.*[\s/](\S+)$/.exec(line.trimEnd())
       if (parts) files.set(parts[2]!, Number(parts[1]))
     }
     return files
@@ -126,6 +133,10 @@ export class Sftp implements Target {
   }
   async remove(names: string[]) {
     await this.run(names.map((name) => `rm ${this.at(name)}`))
+  }
+  async link(to: string, name: string) {
+    // -: one may be left of a broken run, or not.
+    await this.run([`-rm ${this.at(`${name}.part`)}`, `ln -s ${quoted(to)} ${this.at(`${name}.part`)}`, `rename ${this.at(`${name}.part`)} ${this.at(name)}`])
   }
   close(): void {
     rmSync(this.own, { recursive: true, force: true })

@@ -215,7 +215,8 @@ interface UpdateState {
      签名密钥是应用认识的；
    - 上传安装包，并用应用自己的代码通过公开地址读回；
    - 签好列表，以一次改名放到位。从这时起应用能看到新版本；
-   - 读回列表，只保留这个版本和上一个版本，其余删除，并把列表附到 GitHub 的发布上。
+   - 然后一步把固定下载地址（见下文）全部指向这个版本；
+   - 读回列表和这些地址，只保留这个版本和上一个版本，其余删除，并把列表附到 GitHub 的发布上。
 
 **失败时**，列表被替换之前仍使用上一个版本，替换之后新版本已经可用。重新运行即可：
 Actions > Publish > Run workflow，在 “Use workflow from” 中选择该**标签**。已经正确的部分不会改动。
@@ -224,6 +225,15 @@ Actions > Publish > Run workflow，在 “Use workflow from” 中选择该**标
 
 如果服务器丢失了列表，序号会从附在各次发布上的列表接着增大。因此要保留这些附件，并且不要在仓库设置中开启
 “immutable releases”，因为列表是在发布之后附上的。
+
+**固定下载地址**，供网站使用：`<地址>/download/mac`、`windows`、`linux-appimage` 和 `linux-deb` 以重定向
+（302，从不缓存）指向该渠道最新的文件，文件保留带版本号的完整名称。`<地址>/download/desktop.json` 说明是哪个版本：
+`{"version":"1.2.0","files":{"mac":{"size":…},"windows":{…},"linux-appimage":{…},"linux-deb":{…}}}`。
+切换之前失败的发布不会改变它们，它们指向的文件也从不删除。Android 的发布有自己的地址，在 `android/` 下。
+正式发布成功后，工作流会启动网站的工作流，因为网站显示版本和大小。启动失败不影响发布本身，运行的摘要会说明。
+
+macOS 用户下载同一个 `mac-universal.dmg`。应用自行更新时使用对应处理器的 zip；在苹果芯片上以转译方式运行的
+Intel 版应用会换成苹果芯片版。
 
 不经过 GitHub，用本机地址发布到一个文件夹：
 `node scripts/publish.ts --tag v1.2.0 --prerelease false --files <文件夹> --to <文件夹>`，
@@ -239,7 +249,8 @@ Actions > Publish > Run workflow，在 “Use workflow from” 中选择该**标
 3. **私有网络**（Tailscale）：给运行器的一个标签（tag）；一条访问规则，让该标签只能访问服务器的 ssh 端口；
    一个用于 GitHub Actions 的联合身份（federated identity），权限为 `auth_keys` 和该标签，主体（subject）为本仓库的
    环境 `release`。它代替长期有效的密钥。
-4. **GitHub**：环境 `release` 和 `signing`，都选择 “Selected branches and tags”，只添加标签规则 `v*`。
+4. **网站**（可省略）：组织的一个 GitHub App，只有 “Actions: Read and write” 权限，只安装在网站的仓库上。
+5. **GitHub**：环境 `release` 和 `signing`，都选择 “Selected branches and tags”，只添加标签规则 `v*`。
    要在推送第一个标签之前建好：缺少的环境会由 GitHub 自动创建，而且没有这条规则。仓库还应有一条针对
    `v*` 标签的规则，限定谁能创建、移动和删除它们。
 
@@ -253,6 +264,7 @@ Actions > Publish > Run workflow，在 “Use workflow from” 中选择该**标
 | `UPLOAD_HOST_KEY` | 是 | 服务器 `ssh_host_ed25519_key.pub` 中的那一行 |
 | `TAILSCALE_CLIENT_ID`、`TAILSCALE_AUDIENCE` | 是 | 来自联合身份 |
 | `TAILSCALE_TAG` | 是 | `tag:…` |
+| `SITE_APP_CLIENT_ID`、`SITE_APP_KEY` | 是 | 用于网站的 GitHub App 的 client ID 和私钥（整个 PEM 文件）；没有它们，网站不会更新 |
 | `UPDATES_OLD_KEY` | 变量 | 仅在更换密钥期间：旧密钥的公钥 |
 
 名称也存为密钥，因为公开仓库的日志人人可读。工作流一开始就会说明缺少哪些。

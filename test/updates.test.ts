@@ -1053,10 +1053,10 @@ test('where updates come from: https, or this computer for a development build',
 
 test('the list as the script makes it', (t) => {
   const dir = folderFor(t)
-  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-arm64.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
+  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-x64.zip', 'PetalBook-1.1.0-mac-universal.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
     writeFileSync(join(dir, name), name)
   const packages = packagesIn(dir, '1.1.0', '13.0')
-  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['win', 'x64', undefined]])
+  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['mac', 'x64', '13.0'], ['win', 'x64', undefined]])
   const one = withRelease(null, { version: '1.1.0', date: '2027-01-01', packages })
   const two = withRelease(one, { version: '1.2.0', date: '2027-01-02', packages })
   assert.deepEqual([two.serial, two.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])

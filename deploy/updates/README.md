@@ -45,7 +45,8 @@ Its rename replaces the list in one step. rsync would save sending parts of file
 which does not matter for packages that are new each time.
 
 What a stolen upload key can do: remove files or put wrong ones there. No app takes
-them, as the list is signed with another key.
+them, as the list is signed with another key; but someone who downloads from the website
+would get them. macOS and Windows then show no signature of ours, where there is one.
 
 ## nginx
 
@@ -54,8 +55,16 @@ them, as the list is signed with another key.
   is kept for a year; an error is not kept.
 - The log has the path without the query string and no network address. nginx's error
   log always holds the whole request, so ordinary mistakes are not written there.
+- `/desktop/stable/download/mac` and the like redirect to the newest file. Which one it
+  is says a link, `desktop.json`, in the channel's folder, which a release replaces in
+  one step; nginx reads where it points (`$realpath_root`), so nothing is reloaded.
+  Links are followed there only, and only to files of the upload account. The Android
+  release has its own link, `android/stable/android.json`; its line in
+  `nginx-http.conf` is prepared.
+- Both files are needed together: the first uses names that the second sets.
 - A cache in front (a CDN) has to follow `Cache-Control`. Some keep only files with
   certain endings by themselves: `.AppImage` and `.deb` may need a rule.
 
 Try it: `curl -I <address>/desktop/stable/updates.json` says `no-store`, a `POST` gets
-403, and `<address>/desktop/stable/` gets 404.
+403, and `<address>/desktop/stable/` gets 404. After the first release
+`curl -I <address>/desktop/stable/download/mac` says 302, `no-store` and the file.

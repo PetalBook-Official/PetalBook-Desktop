@@ -101,6 +101,48 @@ jobs:
           path: ${{ runner.temp }}/updates.json
           if-no-files-found: error
 
+  # The website shows version and sizes. Whatever happens here, the release is out.
+  site:
+    name: Renew the website
+    if: ${{ !contains(github.ref_name, '-rc.') }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    env:
+      COMPLETE: ${{ secrets.SITE_APP_CLIENT_ID != '' && secrets.SITE_APP_KEY != '' }}
+    steps:
+      # For this one repository and right, and for an hour at most.
+      - name: Get access to the website's workflow
+        id: access
+        if: env.COMPLETE == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.SITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SITE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: PetalBook-Site
+          permission-actions: write
+      - name: Start it
+        id: start
+        if: steps.access.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.access.outputs.token }}
+          SITE: ${{ github.repository_owner }}/PetalBook-Site
+        run: gh workflow run publish.yml --repo "$SITE" --field mode=release
+      - name: Say what happened
+        env:
+          STARTED: ${{ steps.start.outcome }}
+        run: |
+          if [ "$STARTED" = success ]; then echo "The website is being renewed." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          why="its start failed (see the steps above)"
+          [ "$COMPLETE" = true ] || why="SITE_APP_CLIENT_ID or SITE_APP_KEY is missing in the environment \"release\""
+          echo "::warning::The release is out, but the website was not renewed: $why"
+          printf '**The release is out, but the website was not renewed:** %s. Start "Publish" of PetalBook-Site by hand, mode "release".\n' "$why" >> "$GITHUB_STEP_SUMMARY"
+
   # Apart, so that the job with the keys cannot write to the repository.
   attach:
     name: Keep the list with the release

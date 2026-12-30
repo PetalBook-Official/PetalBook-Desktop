@@ -281,7 +281,8 @@ Only this menu item, chosen by a person, answers with a message box.
    - uploads the packages and reads them back through the public address with the
      app's own code;
    - signs the list and puts it in place with one rename. From here the apps see it;
-   - reads the list back, removes all but this version and the one before, and attaches
+   - then turns the fixed download addresses (below) to this version, all in one step;
+   - reads the list and these addresses back, removes all but this version and the one before, and attaches
      the list to the release on GitHub.
 
 **When it fails**, the version before stays in use until the list is replaced, and all is
@@ -294,6 +295,20 @@ signed and uploaded by hand.)
 If the server has lost its list, the numbers go on from the lists attached to the
 releases. So keep these, and leave "immutable releases" off in the repository's
 settings, as the list is attached after publishing.
+
+**Fixed download addresses**, for the website: `<address>/download/mac`, `windows`,
+`linux-appimage` and `linux-deb` answer with a redirect (302, never cached) to the
+newest file of the channel under its full name. `<address>/download/desktop.json` says
+which it is:
+`{"version":"1.2.0","files":{"mac":{"size":…},"windows":{…},"linux-appimage":{…},"linux-deb":{…}}}`.
+A release that fails before the switch leaves them as they were, and the files they
+lead to are never removed. The Android release has its own, below `android/`.
+After a stable release the workflow starts that of the website, which shows version and
+size. If this fails the release is out all the same; the summary of the run says so.
+
+On macOS people download one `mac-universal.dmg`. The app updates itself with the zip
+of its processor; one for Intel that runs translated on Apple silicon takes that for
+Apple silicon.
 
 The same without GitHub, into a folder, with an address of this computer:
 `node scripts/publish.ts --tag v1.2.0 --prerelease false --files <folder> --to <folder>`
@@ -311,7 +326,9 @@ with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script).
    this tag reach the server's ssh port and nothing else; a federated identity for
    GitHub Actions with the scope `auth_keys` and this tag, for the subject of this
    repository's environment `release`. It takes the place of a lasting secret.
-4. **GitHub**: the environments `release` and `signing`, both with "Selected branches and
+4. **The website** (can be left out): a GitHub App of the organization with the one
+   permission "Actions: Read and write", installed on the website's repository only.
+5. **GitHub**: the environments `release` and `signing`, both with "Selected branches and
    tags" and only the tag rule `v*`. Make them before the first tag: GitHub makes one
    that is missing by itself, without the rule. A rule for tags `v*` in the repository
    should say who may make, move and delete them.
@@ -326,6 +343,7 @@ with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script).
 | `UPLOAD_HOST_KEY` | yes | the line of the server's `ssh_host_ed25519_key.pub` |
 | `TAILSCALE_CLIENT_ID`, `TAILSCALE_AUDIENCE` | yes | of the federated identity |
 | `TAILSCALE_TAG` | yes | `tag:…` |
+| `SITE_APP_CLIENT_ID`, `SITE_APP_KEY` | yes | the client ID and a private key (the whole PEM file) of the GitHub App for the website; without them the website is not renewed |
 | `UPDATES_OLD_KEY` | variable | only while a key is replaced: the public half of the old one |
 
 Names are secrets too because the logs of a public repository can be read by everyone.

@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { type AddressInfo, connect } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { expectedFiles, publish, type PublishOptions, settings } from '../scripts/publish.ts'
+import { downloads, expectedFiles, infoFile, publish, type PublishOptions, settings } from '../scripts/publish.ts'
 import { Folder, Sftp, type Target } from '../scripts/publishTarget.ts'
 import { signingFor } from '../scripts/signing.ts'
 import { publicHalf } from '../scripts/updateList.ts'
@@ -43,12 +43,23 @@ function release(dir: string, version: string, content = version): string {
   return folder
 }
 
-// What is in a folder, behind an address.
+// All that is in a channel's folder when only these versions are.
+const whole = (...versions: string[]) => [...versions.flatMap((version) => [...expectedFiles(version), infoFile(version)]), 'desktop.json', 'updates.json'].sort()
+
+// What is in a folder, behind an address, with the fixed addresses as nginx makes them.
 async function serve(t: TestContext, folder: string) {
   const seen: string[] = []
   const http = createServer((request, response) => {
     seen.push(`${request.method} ${request.url}`)
-    const file = join(folder, request.url!)
+    const [, channel, what] = /^(.*)\/download\/([a-z-]+)(?:\.json)?$/.exec(request.url!) ?? []
+    const link = what && join(folder, channel!, 'desktop.json')
+    if (link && what !== 'desktop') {
+      const version = existsSync(link) && /^PetalBook-(.+)-desktop\.json$/.exec(readlinkSync(link))?.[1]
+      const rest = downloads[what as keyof typeof downloads]
+      if (!version || !rest) return response.writeHead(404).end()
+      return response.writeHead(302, { location: `${channel}/PetalBook-${version}-${rest}` }).end()
+    }
+    const file = link || join(folder, request.url!)
     if (!existsSync(file) || !statSync(file).isFile()) return response.writeHead(404).end()
     const data = readFileSync(file)
     response.writeHead(200, { 'content-length': data.length })
@@ -72,8 +83,9 @@ async function place(t: TestContext, channel = 'stable') {
   const list = (): List => readList(readFileSync(join(folder, 'updates.json'), 'utf8'), [publicHalf(key)])
   const names = () => readdirSync(folder).sort()
   // Every file with its content, to see that nothing changed.
+  const fixed = async (what: string) => (await fetch(`${served.address}/${channel}/download/${what}`, { redirect: 'manual' })).headers.get('location')
   const all = () => Object.fromEntries(names().map((name) => [name, readFileSync(join(folder, name), 'utf8')]))
-  return { dir, web, folder, target, put, list, names, all, said, ...served }
+  return { dir, web, folder, target, put, list, names, all, fixed, said, ...served }
 }
 
 // Fails before the nth change of the target.
@@ -87,6 +99,7 @@ function failing(target: Target, at: number): Target {
     get: (name, file) => target.get(name, file),
     put: async (file, name) => (change(), target.put(file, name)),
     remove: async (names) => (change(), target.remove(names)),
+    link: async (to, name) => (change(), target.link(to, name)),
   }
 }
 
@@ -95,39 +108,82 @@ test('a release goes out: packages, list, and only the version before stays', as
   await p.put('1.0.0')
   assert.deepEqual([p.list().serial, p.list().releases.map((r) => r.version)], [1, ['1.0.0']])
   assert.deepEqual(p.list().releases[0]!.packages.map((x) => `${x.os} ${x.arch} ${x.system}`).sort(), ['linux x64 undefined', 'mac arm64 13.0', 'mac x64 13.0', 'win x64 undefined'])
-  assert.deepEqual(p.names(), [...expectedFiles('1.0.0'), 'updates.json'].sort())
+  assert.deepEqual(p.names(), whole('1.0.0'))
   await p.put('1.1.0')
   const text = await p.put('1.2.0')
   assert.equal(text, readFileSync(join(p.folder, 'updates.json'), 'utf8'))
   assert.deepEqual([p.list().serial, p.list().releases.map((r) => r.version)], [3, ['1.2.0', '1.1.0']])
-  assert.deepEqual(p.names(), [...expectedFiles('1.1.0'), ...expectedFiles('1.2.0'), 'updates.json'].sort())
+  assert.deepEqual(p.names(), whole('1.1.0', '1.2.0'))
 })
 
 test('interrupted at any point: the list in use names only what is there, and a repeat finishes it', async (t) => {
-  // Seven packages, the list, the removal.
-  for (let at = 1; at <= 9; at++) {
+  // Six packages, the list, the file about the version, the switch, the removal.
+  for (let at = 1; at <= 10; at++) {
     const p = await place(t)
     await p.put('1.0.0')
     await p.put('1.1.0')
     const before = readFileSync(join(p.folder, 'updates.json'), 'utf8')
     const files = release(p.dir, '1.2.0')
     await assert.rejects(p.put('1.2.0', { files, target: failing(p.target, at) }), /interrupted/, `change ${at}`)
-    if (at <= 8) assert.equal(readFileSync(join(p.folder, 'updates.json'), 'utf8'), before)
+    if (at <= 7) assert.equal(readFileSync(join(p.folder, 'updates.json'), 'utf8'), before)
+    // The fixed addresses change all together, and to files that are there.
+    const now = at <= 9 ? '1.1.0' : '1.2.0'
+    for (const [what, rest] of Object.entries(downloads)) assert.equal(await p.fixed(what), `/stable/PetalBook-${now}-${rest}`, `change ${at}`)
+    assert.equal(JSON.parse(readFileSync(join(p.folder, 'desktop.json'), 'utf8')).version, now)
+    for (const rest of Object.values(downloads)) assert.ok(p.names().includes(`PetalBook-${now}-${rest}`))
     for (const x of p.list().releases.flatMap((r) => r.packages)) assert.ok(p.names().includes(x.name), x.name)
     await p.put('1.2.0', { files })
     assert.deepEqual([p.list().serial, p.list().releases.map((r) => r.version)], [3, ['1.2.0', '1.1.0']])
-    assert.deepEqual(p.names(), [...expectedFiles('1.1.0'), ...expectedFiles('1.2.0'), 'updates.json'].sort())
+    assert.deepEqual(p.names(), whole('1.1.0', '1.2.0'))
+    assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.2.0-mac-universal.dmg')
   }
+})
+
+test('the fixed addresses: version and sizes, the files kept, and nothing of another app touched', async (t) => {
+  const p = await place(t)
+  await p.put('1.0.0')
+  const info = async () => (await fetch(`${p.address}/stable/download/desktop.json`)).json()
+  const size = (name: string) => statSync(join(p.folder, name)).size
+  assert.deepEqual(await info(), {
+    version: '1.0.0',
+    files: {
+      mac: { size: size('PetalBook-1.0.0-mac-universal.dmg') },
+      windows: { size: size('PetalBook-1.0.0-win-x64.exe') },
+      'linux-appimage': { size: size('PetalBook-1.0.0-linux-x86_64.AppImage') },
+      'linux-deb': { size: size('PetalBook-1.0.0-linux-amd64.deb') },
+    },
+  })
+  const others = ['PetalBook-0.1.0-android.apk', 'PetalBook-0.1.0-android.json', 'android.json']
+  for (const name of others) writeFileSync(join(p.folder, name), 'of the Android release')
+  // Interrupted twice before the switch, by two versions: what they name is still there.
+  const beforeSwitch = failing(p.target, 9)
+  await assert.rejects(p.put('1.1.0', { target: beforeSwitch }), /interrupted/)
+  await assert.rejects(p.put('1.2.0', { target: failing(p.target, 9) }), /interrupted/)
+  await assert.rejects(p.put('1.3.0', { target: failing(p.target, 4) }), /interrupted/)
+  assert.equal(await p.fixed('windows'), '/stable/PetalBook-1.0.0-win-x64.exe')
+  for (const name of expectedFiles('1.0.0')) assert.ok(p.names().includes(name), name)
+  await p.put('1.3.0')
+  assert.equal((await info()).version, '1.3.0')
+  assert.deepEqual(p.names(), [...whole('1.2.0', '1.3.0'), ...others].sort())
+})
+
+test('a link to a file that is gone is replaced', async (t) => {
+  const p = await place(t)
+  const files = release(p.dir, '1.0.0')
+  await p.put('1.0.0', { files })
+  rmSync(join(p.folder, infoFile('1.0.0')))
+  await p.put('1.0.0', { files })
+  assert.deepEqual(p.names(), whole('1.0.0'))
 })
 
 test('what a broken run of another version left is removed, files of others are not', async (t) => {
   const p = await place(t)
   await p.put('1.0.0')
   await assert.rejects(p.put('1.1.0', { target: failing(p.target, 4) }))
-  writeFileSync(join(p.folder, `${expectedFiles('1.1.0')[5]}.part`), 'half')
+  for (const name of [expectedFiles('1.1.0')[5], 'desktop.json', 'updates.json']) writeFileSync(join(p.folder, `${name}.part`), 'half')
   writeFileSync(join(p.folder, 'index.html'), 'not ours')
   await p.put('1.1.1')
-  assert.deepEqual(p.names(), [...expectedFiles('1.0.0'), ...expectedFiles('1.1.1'), 'index.html', 'updates.json'].sort())
+  assert.deepEqual(p.names(), [...whole('1.0.0', '1.1.1'), 'index.html'].sort())
 })
 
 test('a repeat changes nothing that is right, and mends what is not', async (t) => {
@@ -391,12 +447,14 @@ test('over ssh: a release goes out, an interruption leaves the old one, and the 
   await p.put('1.1.0', to)
   const files = release(p.dir, '1.2.0')
   for (const name of expectedFiles('1.2.0')) chmodSync(join(files, name), 0o600)
-  await assert.rejects(p.put('1.2.0', { ...to, files, target: failing(to.target, 8) }), /interrupted/)
+  await assert.rejects(p.put('1.2.0', { ...to, files, target: failing(to.target, 7) }), /interrupted/)
   assert.equal(list().serial, 2)
   await p.put('1.2.0', { ...to, files })
   await p.put('1.2.0', { ...to, files, target: failing(to.target, 1) })
   assert.deepEqual([list().serial, list().releases.map((r) => r.version)], [3, ['1.2.0', '1.1.0']])
-  assert.deepEqual(there(), [...expectedFiles('1.1.0'), ...expectedFiles('1.2.0'), 'updates.json'].sort())
+  assert.deepEqual(there(), whole('1.1.0', '1.2.0'))
+  assert.ok(lstatSync(join(server, 'desktop/stable/desktop.json')).isSymbolicLink())
+  assert.equal(readlinkSync(join(server, 'desktop/stable/desktop.json')), infoFile('1.2.0'))
   // The web server is another account.
   for (const name of there()) assert.ok(statSync(join(server, 'desktop/stable', name)).mode & 0o004, name)
   await p.put('1.3.0-rc.1', { target: sftp({}, 'desktop/beta'), address: `${served.address}/desktop/beta` })
@@ -419,5 +477,5 @@ test('over ssh: a release goes out, an interruption leaves the old one, and the 
   assert.equal(through, '')
   const batch = (line: string) => spawnSync('sftp', [...options, '-P', String(port), '-b', '-', `${user}@127.0.0.1`], { input: `${line}\n`, encoding: 'utf8', timeout: 10_000 })
   assert.equal(batch('ls desktop').status, 0)
-  for (const line of ['mkdir desktop/more', 'ln -s /etc/passwd desktop/stable/link', `ln desktop/stable/updates.json desktop/stable/link`, 'chmod 777 desktop/stable/updates.json', 'rmdir desktop/beta']) assert.notEqual(batch(line).status, 0, line)
+  for (const line of ['mkdir desktop/more', `ln desktop/stable/updates.json desktop/stable/link`, 'chmod 777 desktop/stable/updates.json', 'rmdir desktop/beta']) assert.notEqual(batch(line).status, 0, line)
 })

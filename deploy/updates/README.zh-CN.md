@@ -37,15 +37,22 @@ sshd -t && systemctl reload ssh
 也不需要别的软件包；把它限制在文件夹内的是内核，而不是对路径的检查；允许的请求逐项列出；改名一步
 替换列表。rsync 能省去重复传输文件的相同部分，但安装包每次都是新的，没有意义。
 
-上传密钥被盗后能做的：删除文件，或放入错误的文件。应用不会接受它们，因为列表由另一把密钥签名。
+上传密钥被盗后能做的：删除文件，或放入错误的文件。应用不会接受它们，因为列表由另一把密钥签名；
+但从网站下载的人会得到这些文件。如果正式的安装包有签名，macOS 和 Windows 会显示这些文件没有我们的签名。
 
 ## nginx
 
 - 只允许 `GET` 和 `HEAD`，只提供我们发布的文件名，不列目录。
 - `updates.json` 从不缓存（`no-store`）；安装包的内容不会在同一名称下改变，缓存一年；错误不缓存。
 - 日志只有不含查询字符串的路径，没有网络地址。nginx 的错误日志总是包含完整请求，所以普通错误不写入。
+- `/desktop/stable/download/mac` 等地址重定向到最新的文件。具体是哪个版本，由渠道文件夹中的链接
+  `desktop.json` 决定，发布时一步替换；nginx 读取它指向哪里（`$realpath_root`），因此不需要重新加载。
+  只有这些地址会跟随链接，而且只跟随到上传账号自己的文件。Android 的发布有自己的链接
+  `android/stable/android.json`，`nginx-http.conf` 中已预留它的一行。
+- 两个 nginx 文件必须同时使用：第一个用到的变量由第二个设置。
 - 前面的缓存（CDN）必须遵守 `Cache-Control`。有些 CDN 默认只缓存特定后缀的文件，`.AppImage` 和
   `.deb` 可能需要单独的规则。
 
 检查：`curl -I <地址>/desktop/stable/updates.json` 显示 `no-store`，`POST` 得到 403，
-`<地址>/desktop/stable/` 得到 404。
+`<地址>/desktop/stable/` 得到 404。第一次发布之后，
+`curl -I <地址>/desktop/stable/download/mac` 显示 302、`no-store` 和文件地址。
