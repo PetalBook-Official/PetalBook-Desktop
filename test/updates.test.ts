@@ -689,6 +689,8 @@ test('an older list is refused also when only the list itself still knows the nu
 })
 
 const unix = { skip: process.platform === 'win32' }
+// What belongs to an AppImage alone. A Mac has its own answer to a file that is no program, and a link as its temporary folder.
+const onLinux = { skip: process.platform !== 'linux' }
 
 // A program that behaves as the app does with --smoke-test.
 const program = (says: string) => `#!/bin/sh\nfor a in "$@"; do case "$a" in --data-root=*) echo '${says}' > "\${a#--data-root=}/smoke.json";; esac; done\n`
@@ -796,7 +798,7 @@ test('asked to start again while the new file is still being checked, the app do
   assert.deepEqual(ran[0], ['/S', '/currentuser', '--updated', '--force-run'])
 })
 
-test('a trial start: only what the version does itself counts against it', unix, async (t) => {
+test('a trial start: only what the version does itself counts against it', onLinux, async (t) => {
   const dir = folderFor(t)
   const file = join(dir, 'program')
   const run = async (text: string): Promise<Error> => {
@@ -835,7 +837,7 @@ test('an AppImage starts again when the process has ended, with its arguments an
   assert.equal(readFileSync(out, 'utf8'), '|/usr/share|--a=b c|d\n')
 })
 
-test('an AppImage is known by its mount, not by an inherited variable', unix, (t) => {
+test('an AppImage is known by its mount, not by an inherited variable', onLinux, (t) => {
   const file = join(folderFor(t), 'a.AppImage')
   writeFileSync(file, '')
   assert.equal(appImageFile({ APPIMAGE: file, APPDIR: '/tmp/.mount_a' }, '/tmp/.mount_a/petalbook'), file)
