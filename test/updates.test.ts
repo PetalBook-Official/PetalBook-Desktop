@@ -15,7 +15,7 @@ import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
-import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
+import { archHere, choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
@@ -1045,9 +1045,15 @@ test('where updates come from: https, or this computer for a development build',
   assert.ok(!readFileSync(join(dir, 'none', 'main.cjs'), 'utf8').includes('localhost:8000'))
 })
 
+test('a Mac gets the package for its chip, also when the app runs translated', () => {
+  assert.deepEqual([archHere('mac', 'arm64', false), archHere('mac', 'x64', false), archHere('mac', 'x64', true)], ['arm64', 'x64', 'arm64'])
+  // Windows on ARM: the only package is the one for x64.
+  assert.equal(archHere('win', 'x64', true), 'x64')
+})
+
 test('the list as the script makes it', (t) => {
   const dir = folderFor(t)
-  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-arm64.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
+  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-arm64.dmg', 'PetalBook-1.1.0-mac-universal.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
     writeFileSync(join(dir, name), name)
   const packages = packagesIn(dir, '1.1.0', '13.0')
   assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['win', 'x64', undefined]])

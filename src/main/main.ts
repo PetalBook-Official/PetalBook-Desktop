@@ -1004,7 +1004,7 @@ async function run(): Promise<void> {
       find: await finder.check(window),
       downloads: await downloads.check(window),
     }
-    report({ ok: true, engine: engineVersion, ms, views, ...page })
+    report({ ok: true, engine: engineVersion, arch: process.arch, ms, views, ...page })
     await quit({ ask: false })
   }
 

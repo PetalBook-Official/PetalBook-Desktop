@@ -56,8 +56,8 @@ release on a `v*` tag).
 
 **macOS 13+**
 
-1. 苹果芯片用 `arm64` 的 dmg，Intel 用 `x64` 的。把 PetalBook 拖进“应用程序”。
-   Take the `arm64` dmg on Apple silicon, `x64` on Intel. Drag PetalBook into
+1. 打开 dmg（苹果芯片和 Intel 用同一个），把 PetalBook 拖进“应用程序”。
+   Open the dmg (one for Apple silicon and Intel) and drag PetalBook into
    Applications.
 2. 打开它，关掉系统的警告。Open it and close the warning.
 3. 到“系统设置 > 隐私与安全性”，点“仍要打开”（尝试打开后约一小时内可用），用登录
@@ -111,14 +111,16 @@ npm run check        # TypeScript
 npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
 npm run test:update  # Linux: packaged AppImages that update themselves
-npm run package -- --linux          # or --mac --arm64, --mac --x64, --win --x64
+npm run package -- --linux          # or --mac dmg:universal, --mac zip:arm64, --win --x64
 npm run smoke        # check the packaged app of this system
 npm run icons        # redraw the pictures in build/ from build/icon.svg and icon-small.svg
 ```
 
 为别的系统打包前先取它的引擎：`npm run fetch -- --os mac --arch arm64`。
+给两种芯片的 dmg 要先取 `arm64` 和 `x64` 两份，打包后用 `npm run smoke -- --arch universal` 检查。
 dmg 只能在 macOS 上做；在 Linux 上可以用 `--mac zip` 试打包，但没有签名。
-Fetch another system's files first (as above). A dmg can only be made on macOS;
+Fetch another system's files first (as above); the dmg for both chips needs those of
+`arm64` and of `x64`, and is checked with `npm run smoke -- --arch universal`. A dmg can only be made on macOS;
 from Linux `--mac zip` packages without the signature, so it is not for use.
 
 试验时用 `--data-root=/绝对路径` 指到别的数据目录。

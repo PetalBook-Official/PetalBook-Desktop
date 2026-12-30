@@ -2,7 +2,7 @@
 // but what the files need.
 import { app, session } from 'electron'
 import { installerHere, metered } from './here.ts'
-import type { Os } from './list.ts'
+import { archHere, type Os } from './list.ts'
 import { updatesFolder } from './state.ts'
 import { Updates, type UpdatesOptions } from './updates.ts'
 import type { UpdateState } from '../../shared/updates.ts'
@@ -13,8 +13,7 @@ const sent = ['accept', 'accept-encoding', 'cache-control', 'host', 'pragma', 'r
 export async function makeUpdates(root: string, changed: (state: UpdateState) => void): Promise<Updates | null> {
   if (!__UPDATES__) return null
   const os: Os = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux'
-  // A Mac app for Intel that runs translated stays what it is.
-  const arch = process.arch
+  const arch = archHere(os, process.arch, app.runningUnderARM64Translation)
   const running = app.getVersion()
   // In memory; its cookies are neither kept nor sent.
   const ses = session.fromPartition('updates', { cache: false })

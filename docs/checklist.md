@@ -108,7 +108,7 @@ systems. `updates.md` says what should happen.
 
 Prepare: make a throwaway key and print its public half as `updates.md` says. Set
 `PETALBOOK_UPDATES` to `http://localhost:8000` and that key, and run
-`npm run package -- --win --x64` (or `--mac --arm64`, signed) with `version` in
+`npm run package -- --win --x64` (or `--mac zip:arm64 dmg:universal`, signed) with `version` in
 `package.json` at 0.1.0, 0.1.1 and 0.1.2; keep each `out/PetalBook-*`. For 0.1.2,
 first replace `petalbook-engine` in `vendor-bin/` by a program that ends at once. On the
 test computer, serve a folder on port 8000 that answers `Range`, with the packages
@@ -121,6 +121,7 @@ on and a busy host: its times are upper bounds. What is empty was not tried.
 | Check | macOS (signed) | Windows 11 |
 |---|---|---|
 | Install 0.1.0 for this user only. `%LOCALAPPDATA%\petalbook-desktop-updater\installer.exe` is there (Windows) | | ok; also in a folder with a space and Chinese letters, beside an installation for all users, which stays as it is |
+| macOS: install 0.1.0 from the disk image for both chips and update: it becomes the app for this Mac's chip (`lipo -archs`), pages and settings are kept. The same with 0.1.0 started by `arch -x86_64` | on Apple silicon both ok, unseen, with an ad hoc signature whose requirement was loosened for the trial; not on an Intel Mac, not with the real signature | does not apply |
 | Open two windows on different pages; Help (macOS: PetalBook) > Check for Updates…: a box says that 0.1.1 is being downloaded, the work goes on; then the menu has Restart to Update | | ok. 0.1.1 is also found without asking, 30 s after the start. The menu item comes about half a minute after the download: Windows looks through the installer first |
 | Type, and at once Restart to Update: no installer wizard, no UAC prompt; 0.1.1 opens with both windows and pages where they were and the text; note the seconds until it is there | | ok, all the text is there. It was 46 to 81 s with nothing on the screen; now 30 to 55 s (three runs; two just before with the old installer: 58 and 77 s), of which 14 to 24 s are the installer (before 42 to 48 s) and 14 to 23 s the first start. Fixed earlier: the look through the installer is done before; the window used last lay behind the other one |
 | Windows: meanwhile a small window says "Updating PetalBook", in the app's language and theme; it does not come in front again when put behind; it goes when 0.1.1 is there, which has the keyboard | not on macOS | ok, about 1 s after the last window closed, once 6 s on a busy disk; light and dark in the app; Chinese, 150% and 200%, and without animations only by themselves. Round corners and the shadow are there, though this machine draws them for no other window. Windows 10, a second screen, and putting it behind another window: not tried |

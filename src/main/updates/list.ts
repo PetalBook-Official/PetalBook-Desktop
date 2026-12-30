@@ -99,6 +99,11 @@ export function readList(text: string, keys: string[]): List {
   return { v: 1, serial: list.serial!, releases }
 }
 
+// Which package suits this computer. On a Mac the app for both chips, and one for Intel
+// that Apple silicon translates, become the app for the chip. Windows translates too,
+// but there is no package for its ARM computers.
+export const archHere = (os: Os, runs: string, translated: boolean): string => (os === 'mac' && translated ? 'arm64' : runs)
+
 export function packageOf(release: Release | undefined, target: Target): Package | undefined {
   return release?.packages.find((p) => p.os === target.os && p.arch === target.arch && (p.system === undefined || compareVersions(target.system, p.system) >= 0))
 }

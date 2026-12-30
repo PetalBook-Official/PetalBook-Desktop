@@ -123,6 +123,11 @@ sees the network address it comes from.
 | Windows | The installer is started once out of sight as soon as it is there (`--start-only`, which ends at once), because Windows looks through a new program at its first start, for half a minute at times. Then it runs silently (`/S /currentuser --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
 | macOS | Squirrel.Mac takes the zip from an address on this computer | the build has no Developer ID signature, it runs from the disk image, or the folder cannot be written |
 
+**The chip on macOS.** What people download is one disk image for Apple silicon and
+Intel. The updates are a zip for each chip, half as large: with its first update the
+app becomes the one for its chip. An app for Intel that Apple silicon translates gets
+the zip for Apple silicon.
+
 **macOS needs a signed build.** Squirrel.Mac takes a version only if it satisfies
 the code signature of the running one, which an ad hoc signature never does. Until
 there is a certificate the app on macOS only tells.

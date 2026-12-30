@@ -97,6 +97,10 @@ Electron 的 `autoUpdater`（Squirrel.Mac）替换。我们自己的部分是列
 | Windows | 安装程序下载好后先在后台启动一次（`--start-only`，立即结束），因为 Windows 会在新程序第一次启动时扫描它，有时要半分钟。之后静默运行（`/S /currentuser --updated`，重启时加 `--force-run`） | 为所有用户安装，或文件夹不可写 |
 | macOS | Squirrel.Mac 从本机地址取得 zip | 没有 Developer ID 签名，从磁盘映像运行，或文件夹不可写 |
 
+**macOS 上的芯片。** 给人下载的是一个磁盘映像，苹果芯片和 Intel 都能用。更新则按芯片分成两个
+zip，小一半：第一次更新之后，应用就换成本机芯片的版本。在苹果芯片上转译运行的 Intel 版，取的是
+苹果芯片的 zip。
+
 **macOS 需要已签名的构建。** Squirrel.Mac 只接受满足当前版本代码签名要求的新版本，临时（ad hoc）
 签名永远不满足。有证书之前，macOS 上的应用只提示。
 
