@@ -6,6 +6,9 @@ import { app } from 'electron'
 import { dataRoot } from './settings.ts'
 
 export const smokeTest = app.commandLine.hasSwitch('smoke-test')
+// How long the app may take to load in it: --smoke-test=<seconds>, where the system
+// first has to translate every program (scripts/smoke.ts).
+export const smokeSeconds = Number(app.commandLine.getSwitchValue('smoke-test')) || 60
 
 export let root = ''
 export let rootProblem = ''

@@ -45,13 +45,14 @@ assert.ok(existsSync(app.exe), `${app.exe}: run "npm run package" first`)
 const temp = mkdtempSync(path.join(tmpdir(), 'pb-smoke-'))
 const headless = platform === 'linux' ? ['--ozone-platform=headless'] : []
 const env = { ...process.env, ...(platform === 'linux' ? { HOME: temp, XDG_CONFIG_HOME: path.join(temp, 'config') } : {}) }
-// The chips to run it as, each with what comes before a program for that.
+// The chips to run it as, each with what comes before a program for that. The system
+// translates every program at its first start, which takes minutes on a slow computer.
 const translated = ['/usr/bin/arch', '-x86_64']
 const ways: { name: string; before: string[] }[] =
   values.arch !== 'universal' ? [{ name: values.arch, before: [] }] : [{ name: process.arch, before: [] }, ...(process.arch === 'arm64' ? [{ name: 'x64', before: translated }] : [])]
 const start = (before: string[], data: string, extra: string[]) => {
   const [program, ...rest] = [...before, app.exe]
-  return spawnSync(program!, [...rest, ...headless, '--smoke-test', `--data-root=${path.join(temp, data)}`, ...extra], { env, encoding: 'utf8', timeout: 120_000 })
+  return spawnSync(program!, [...rest, ...headless, `--smoke-test=${before.length > 0 ? 300 : 60}`, `--data-root=${path.join(temp, data)}`, ...extra], { env, encoding: 'utf8', timeout: before.length > 0 ? 360_000 : 120_000 })
 }
 
 try {
@@ -66,9 +67,6 @@ try {
   }
   for (const { name, before } of ways) {
     if (ways.length > 1) console.log(`-- as ${name}`)
-    // The system translates each program at its first start, which can take longer than
-    // the app waits for itself. That start is not looked at.
-    if (before.length > 0) start(before, 'translating', [])
     const data = `data-${name}`
     for (const run of ['first', 'second']) {
       const result = start(before, data, [])
