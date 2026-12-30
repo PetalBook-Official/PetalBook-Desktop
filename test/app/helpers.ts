@@ -340,3 +340,14 @@ export async function enginePids(electron: ElectronApplication): Promise<number[
       .map((h) => h.pid as number),
   )
 }
+
+// Whether the engine has the text of the page shown, as a draft or as the page. Asked of
+// the engine, as each version of the interface says it with words of its own.
+export const isStored = (page: Page, text: string): Promise<boolean> =>
+  page
+    .evaluate(async () => {
+      const [, , space, , id] = location.pathname.split('/')
+      return (await fetch(`/api/spaces/${space}/pages/${id}`)).text()
+    })
+    .then((answer) => answer.includes(text))
+    .catch(() => false)

@@ -11,7 +11,7 @@ import { test, type TestContext } from 'node:test'
 import type { Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
 import { publicHalf } from '../../scripts/updateList.ts'
-import { appRoot, editorText, enginePids, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
+import { appRoot, editorText, enginePids, isStored, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
 
 const times = [0, 400, 1_500, 4_000]
 
@@ -345,7 +345,7 @@ for (const label of ['Reload', 'Home'])
     await busy(run.page, 4_000, 'G')
     await press(run, label)
     await until(async () => (await editorText(run.page)).includes('Typed just before leavinG'), 'the text on the page')
-    await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+    await until(() => isStored(run.page, 'Typed just before leavinG'), 'the draft saved')
     assert.equal(run.page.url(), address)
     assert.deepEqual(await asked(run), [])
     await quit(run)
@@ -372,7 +372,7 @@ test('the engine is started again while the page is busy: the text is not lost',
   const { view } = await stopped(run)
   await busy(run.page, 6_000, 'T')
   await view.locator('#restart').click().catch(() => {})
-  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved', 30_000)
+  await until(() => isStored(run.page, 'Typed just before the restarT'), 'the draft saved', 30_000)
   assert.ok((await editorText(run.page)).includes('Typed just before the restarT'), await editorText(run.page))
   assert.equal(run.page.url(), address)
   assert.deepEqual(await asked(run), [])
@@ -453,7 +453,7 @@ test('a new version whose engine stops for the second time, and a window that is
   await until(() => card() !== undefined, 'the engine said to have stopped')
   await card()!.locator('#restart').click()
   await until(async () => (await enginePids(run.electron)).some((now) => now !== pid), 'another engine')
-  await until(async () => (await run.page.evaluate(async () => (await (await fetch(`/api${location.pathname.replace('/s/', '/spaces/').replace('/p/', '/pages/')}`)).text())).catch(() => '')).includes('Not sent yet.'), 'the text sent')
+  await until(() => isStored(run.page, 'Not sent yet.'), 'the text sent')
   await quit(run)
 })
 

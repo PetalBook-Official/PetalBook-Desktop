@@ -135,9 +135,19 @@ async function fake(run: Run): Promise<void> {
 
 const inMain = <T>(run: Run, what: (f: Fakes) => T) => run.electron.evaluate((_electron, source) => (0, eval)(`(${source})`)((globalThis as unknown as { f: Fakes }).f), what.toString()) as Promise<T>
 
-async function start(t: TestContext, app: Trial = trial()) {
+// Runs before the app. While a page draws the icon the list does not open by itself. The
+// interface draws one when it draws the title row; here it is not told of downloads, so
+// that a page draws one only where a test asks for its state, which it does without a payload.
+const noIcon = `const { ipcMain } = require('electron')
+const handle = ipcMain.handle.bind(ipcMain)
+ipcMain.handle = (channel, answer) =>
+  handle(channel, (event, name, payload) => (name === 'downloads.state' && payload ? { ok: false, code: 'unsupported', message: 'not in this test' } : answer(event, name, payload)))`
+
+async function start(t: TestContext, app: Trial = trial(), switches: string[] = []) {
   t.after(app.clean)
-  const run = await app.launch()
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(first, noIcon)
+  const run = await app.launch({}, switches, first)
   await fake(run)
   // Never the account's own folder, which is where the dialog starts.
   const theirs = join(app.dir, 'Downloads')
@@ -775,7 +785,7 @@ test('a list that opens by itself while the card of a stop is shown lies beneath
 })
 
 test('the list from the icon: its place, the second press, and places that are none', async (t) => {
-  const { run, main, list, views } = await start(t)
+  const { run, main, list, views } = await start(t, trial(), ['--system-title-bar'])
   await skipWelcome(run.page)
   const front = (focused: boolean) => run.electron.evaluate(({ BrowserWindow }, [main, focused]) => (BrowserWindow.fromId(main as number)!.isFocused = () => focused as boolean), [main, focused])
   const size = () => run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.getContentSize() as [number, number], main)
