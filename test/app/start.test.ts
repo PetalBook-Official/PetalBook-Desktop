@@ -592,15 +592,16 @@ test('an engine that stops while the start screen fades: after Restart, a page t
 test('the process of a page dies while it still loads: it is loaded once more', async (t) => {
   const app = trial()
   t.after(app.clean)
-  // As the page is on its way, the first time only. The load fails before the death is told.
+  // The first time only, once its address is there and the rest is on its way. The load
+  // fails before the death is told.
   const code = first(
     app.dir,
     `let died = false
      require('electron').app.on('web-contents-created', (_e, contents) => {
-       contents.on('did-start-navigation', ({ url, isMainFrame }) => {
-         if (died || !isMainFrame || !url.startsWith('http:')) return
+       contents.on('did-navigate', (_event, url) => {
+         if (died || !url.startsWith('http:')) return
          died = true
-         contents.forcefullyCrashRenderer()
+         process.kill(contents.getOSProcessId(), 'SIGKILL')
        })
      })`,
   )
