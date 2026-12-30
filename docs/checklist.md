@@ -105,6 +105,19 @@ web such a window cannot be moved.
 | With a screen reader the card is spoken as an alert dialog | | | |
 | macOS: system language read from right to left, and "Reduce transparency" | | | |
 
+## The account
+
+The rows of "The development app" below hold for the app itself too; do them once with a
+candidate. Besides:
+
+- The first start shows the sign-in page of the server, and "Use on this computer without
+  an account" leads to this computer's pages.
+- Settings > About calls a candidate a test build, and a release not.
+- A candidate for the server for testers, signed in, with a space kept, updated to a
+  version for the official server: the sign-in page of that one, and this computer's pages
+  as before. The candidate installed again: signed in as before, with its texts.
+- macOS, unsigned packages: whether the system asks for the keychain after an update.
+
 ## Updates
 
 What `npm run test:update` shows on Linux with the AppImage, by hand on the other

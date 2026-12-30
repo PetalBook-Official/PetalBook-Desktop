@@ -30,18 +30,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The files and the app are named after package.json, the release after
-      # the tag.
-      - name: Check that the tag is the version
-        if: github.ref_type == 'tag'
-        shell: bash
-        run: |
-          version="${GITHUB_REF_NAME#v}"
-          grep -qF "\"version\": \"$version\"" package.json || { echo "package.json is not at version $version"; exit 1; }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
+      # The tag alone says it: the files, the app and the channel of its updates are
+      # named after package.json. Nothing of this is committed.
+      - name: Take the version from the tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "A tag is like v1.2.3 or v1.2.3-rc.1"; exit 1; }
+          npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
       - run: npm ci
       - run: npm run check
       - run: npm test
@@ -51,9 +51,21 @@ jobs:
       - name: Fetch what the other chip needs
         if: matrix.os == 'mac' && matrix.arch == 'arm64'
         run: npm run fetch -- --os mac --arch x64
-      # A release is never a development build, and names no other server.
+      # A candidate goes to the server for testers, a release to the one in
+      # build/server.json. The address is a secret, which the log hides; this hides
+      # its name alone too.
+      - name: Hide the server of a candidate
+        if: contains(github.ref_name, '-rc.') && github.ref_type == 'tag'
+        shell: bash
+        env: &server
+          PETALBOOK_ORIGIN: ${{ github.ref_type == 'tag' && contains(github.ref_name, '-rc.') && secrets.TEST_SERVER || '' }}
+        run: |
+          [ -n "$PETALBOOK_ORIGIN" ] || { echo "TEST_SERVER is missing in the environment \"signing\": the address of the server for testers, https://…"; exit 1; }
+          name=${PETALBOOK_ORIGIN#https://}; echo "::add-mask::${name%%[:/]*}"
+      # Never a development build, nor one for another server.
       - name: Check what the release is made from
         if: github.ref_type == 'tag'
+        env: *server
         run: node scripts/releaseCheck.ts before
       # Signed when the environment has the certificates (docs/updates.md); a stable
       # release for macOS stops here without them.
@@ -73,6 +85,7 @@ jobs:
           WINDOWS_SIGN_ACCOUNT: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_ACCOUNT || '' }}
           WINDOWS_SIGN_PROFILE: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PROFILE || '' }}
           WINDOWS_SIGN_PUBLISHER: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PUBLISHER || '' }}
+          PETALBOOK_ORIGIN: ${{ github.ref_type == 'tag' && contains(github.ref_name, '-rc.') && secrets.TEST_SERVER || '' }}
         run: |
           tag=
           [ "$GITHUB_REF_TYPE" != tag ] || tag="$GITHUB_REF_NAME"
@@ -98,9 +111,11 @@ jobs:
           done
       - name: Package
         if: steps.signing.outputs.signed != 'true'
+        env: *server
         run: npm run package -- ${{ matrix.make }}
       - name: Check what was packaged
         if: github.ref_type == 'tag'
+        env: *server
         run: node scripts/releaseCheck.ts after
       # Before the checks, so that the packages can be tried by hand even when
       # one of them fails.
@@ -110,6 +125,9 @@ jobs:
           path: ${{ matrix.files }}
           if-no-files-found: error
           compression-level: 0
+          # A candidate's package holds the address of its server, and whoever is signed
+          # in to GitHub can fetch this. 0: as the repository has it.
+          retention-days: ${{ contains(github.ref_name, '-rc.') && 1 || 0 }}
       - name: Check the packaged app
         if: matrix.os != 'linux'
         run: npm run smoke -- --arch ${{ matrix.arch }}

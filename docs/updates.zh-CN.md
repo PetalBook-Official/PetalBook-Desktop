@@ -210,7 +210,7 @@ interface UpdateState {
 
 ## 发布的步骤
 
-1. 在 main 上，`package.json` 的版本为 `1.2.0` 或 `1.2.0-rc.1`。推送标签 `v1.2.0` 或 `v1.2.0-rc.1`。
+1. 在 main 上推送标签 `v1.2.0` 或 `v1.2.0-rc.1`。版本只由标签决定：不用修改 `package.json`，其中的版本只用于没有标签的构建。
 2. `build.yml` 构建、测试并签名，在 GitHub 上生成**草稿**，附上安装包和 `SHA256SUMS`；候选版本标为
    预发布。此时还没有人能看到它。
 3. 试用安装包，写好说明，按 **Publish**。只有这一步需要手动完成。
@@ -249,6 +249,23 @@ Intel 版应用会换成苹果芯片版。
 不经过 GitHub，用本机地址发布到一个文件夹：
 `node scripts/publish.ts --tag v1.2.0 --prerelease false --files <文件夹> --to <文件夹>`，
 并设置 `UPDATES_KEY` 和 `PETALBOOK_UPDATES`（见脚本开头）。该文件夹包含 `stable` 和 `beta`。
+
+### 发布版连接的服务器
+
+应用只连接一个服务器，地址在构建时编入。安装后的应用中，没有任何启动参数、环境变量或文件可以更改它。
+
+| | 服务器 | |
+|---|---|---|
+| 候选版 `1.2.0-rc.1` | 构建时的 `PETALBOOK_ORIGIN`，`https://…`；在 GitHub 上是密钥 `TEST_SERVER` | 没有时拒绝构建 |
+| 其他版本，包括自己打的包和 `npm start` | `build/server.json` 中的地址 | `PETALBOOK_ORIGIN` 是其他地址时拒绝构建 |
+| 开发版 “PetalBook Dev” | `PETALBOOK_DEV_SERVER`（见 [README](../README.md)） | 是另一个应用，发布版不会替换它 |
+
+- 候选版的地址不在仓库的任何文件里，也不在日志里。**拿到安装包的人可以从中读出它**：工作流保存的那一份只保留一天，已公布的候选版任何人都能下载。
+- 候选版和正式版是同一个应用，使用同一个数据文件夹，因为前者会更新为后者。设备上保存的账号内容（登录、Cookie、未发送的文字、保留的空间）属于各自的服务器。下一个版本连接另一个服务器时，需要在那里重新登录；新服务器得不到之前那个的任何内容，之前的内容也不会删除，再次使用连接那个服务器的版本时仍然都在。在此之前，应用也不会通知那个服务器：断开网络时退出登录的设备会留在它的列表中。本机页面在两者中相同。
+- 账号页面需要带官方服务器默认内容的界面，即 Core 发布中的 `petalbook-web-official-<标签>.tar.gz`。`core.json` 中没有它时，候选版和正式版都会被拒绝。
+- 要在本机试用打包后的候选版，设置 `PETALBOOK_UPDATES` 时，`PETALBOOK_ORIGIN` 可以是 `http://127.0.0.1:<端口>`。发布检查会拒绝这样的安装包。
+
+手动制作候选版：先运行 `npm version --no-git-tag-version 1.2.0-rc.1`（不要提交），再运行 `PETALBOOK_ORIGIN=https://… npm run package -- --linux`。
 
 ## 只需设置一次的内容
 
@@ -294,6 +311,7 @@ Intel 版应用会换成苹果芯片版。
 | `NOTARY_KEY`、`NOTARY_KEY_ID`、`NOTARY_ISSUER` | 是 | macOS：App Store Connect API 密钥（.p8 的文本）、它的 ID 和 issuer ID |
 | `AZURE_TENANT_ID`、`AZURE_CLIENT_ID`、`AZURE_CLIENT_SECRET` | 是 | Windows：访问 Azure Artifact Signing |
 | `WINDOWS_SIGN_ENDPOINT`、`WINDOWS_SIGN_ACCOUNT`、`WINDOWS_SIGN_PROFILE`、`WINDOWS_SIGN_PUBLISHER` | 变量 | Windows：地址、账户、证书配置和证书上的名称 |
+| `TEST_SERVER` | 是 | 候选版所用服务器的地址，`https://…`；正式版不使用 |
 
 某个系统的密钥都没有时，它的安装包不签名，构建会说明；只有一部分时构建停止。**正式发布如果没有已签名的
 macOS 安装包，就会停止**，因为那样的应用无法自行更新。Windows 上没有证书也能更新，但智能应用控制和一些

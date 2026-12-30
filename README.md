@@ -5,14 +5,16 @@ PetalBook 的桌面应用：一个 Electron 外壳，在本机运行 PetalBook �
 The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
-**状态：S1 的本地模式已经写好，在 Linux 和 Windows 11（虚拟机）上跑过。** 无需登录、
-引擎在本机运行，可以同时开多个窗口。macOS 的安装包还没有在真机上检查过。没有签名，还不能登录
-服务器账号。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
+**状态：本机页面在 Linux 和 Windows 11（虚拟机）上跑过。** 应用启动后先显示官方服务器的登录页；不登录也能
+使用本机页面，引擎在本机运行，可以同时开多个窗口。`core.json` 目前固定的 Core v0.3.0 的界面还不能通过应用登录，
+要等下一个 Core 发布。macOS 的安装包还没有在真机上检查过，也没有签名。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
 
-**Status: the local mode of S1 is written and has run on Linux and on Windows 11
-(a virtual machine).** No sign-in, the engine running on your computer, and
-as many windows as are wanted. The macOS packages have not yet been checked by hand. No signing and no
-server accounts yet. Updating itself is written and waits for an address and a key
+**Status: this computer's pages have run on Linux and on Windows 11 (a virtual
+machine).** The app opens on the sign-in to the official server; without an account
+this computer's pages can be used all the same, with the engine running here and as many
+windows as are wanted. The interface of Core v0.3.0, which `core.json` pins now, does not
+know the sign-in through the app yet; that takes the next Core release. The macOS packages
+have not yet been checked by hand, and nothing is signed. Updating itself is written and waits for an address and a key
 ([`docs/updates.md`](docs/updates.md)).
 
 ## 这个仓库放什么 / What this repository holds
@@ -31,9 +33,11 @@ repository takes Core's release artefacts and never its source.
   Pins the Core release and the SHA-256 of each artefact. The build downloads
   them and refuses any whose hash differs; raising Core is a pull request that
   changes this file.
-  正式发布要求其中的界面是用 `VITE_PETALBOOK_OFFICIAL=1` 构建的（官方服务器的默认内容），发布检查会查看。
-  For a release of the app its interface must have been built with
-  `VITE_PETALBOOK_OFFICIAL=1` (the official server's defaults); the release check looks.
+  账号页面的界面用其中的 `petalbook-web-official-<标签>.tar.gz`（用 `VITE_PETALBOOK_OFFICIAL=1` 构建，带官方
+  服务器的默认内容）；没有这个文件时用 `petalbook-web-<标签>.tar.gz`，但候选版和正式版会被拒绝。
+  The interface of the account's pages is its `petalbook-web-official-<tag>.tar.gz` (built
+  with `VITE_PETALBOOK_OFFICIAL=1`, the official server's defaults); without that file it is
+  `petalbook-web-<tag>.tar.gz`, but a candidate and a release are refused.
   其中 `titleBar` 表示这个发布的网页端会不会画窗口的标题行：为 `false` 时，窗口保留系统边框。
   Its `titleBar` says whether that release's web app draws the window's title
   row; with `false`, windows keep the system's frame.
@@ -95,8 +99,8 @@ sandbox off.
 Git 仓库。菜单“帮助 > 打开数据文件夹”可以直接打开。
 Pages are Git repositories under `spaces/`. Help > Show Data Folder opens it.
 
-开发版保留在这台电脑上的服务器空间在 `account/` 下，macOS 的“时间机器”不备份它。
-The spaces of a server that the development app keeps are under `account/`, which
+保留在这台电脑上的服务器空间在 `account/` 下，macOS 的“时间机器”不备份它。
+The spaces of a server that are kept on this computer are under `account/`, which
 Time Machine leaves out.
 
 卸载应用不会删除这个文件夹。Uninstalling the app keeps this folder.
@@ -108,8 +112,8 @@ Needs the Node of `.node-version`, and git on Linux.
 
 ```sh
 npm ci
-npm run fetch        # the pinned engine and git, checked by SHA-256
-npm start            # run unpackaged
+npm run fetch        # the pinned engine, git and interface, checked by SHA-256
+npm start            # run unpackaged, for the server in build/server.json
 npm run check        # TypeScript
 npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
@@ -139,13 +143,22 @@ run from the sources can try either on any system with `--without-window=stay` o
 上面的检查。Change `core.json` only (the version and each artefact's SHA-256),
 then run the checks above.
 
-## 开发版（连接服务器） / The development app (with a server)
+应用连接的服务器在构建时编入：普通构建用 `build/server.json`（官方服务器），候选版用 `PETALBOOK_ORIGIN`
+（见 [`docs/updates.zh-CN.md`](docs/updates.zh-CN.md) 的“发布版连接的服务器”）。`npm start` 使用普通应用的
+数据目录，试验时请加 `--data-root`；要连接自己的服务器，用下面的开发版。
+The server the app speaks to is compiled in: that of `build/server.json` (the official
+one) for an ordinary build, that in `PETALBOOK_ORIGIN` for a candidate (see "The server of
+a release" in [`docs/updates.md`](docs/updates.md)). `npm start` has the data folder of the
+ordinary app, so use `--data-root` for trials; for a server of your own take the development
+app below.
+
+## 开发版（连接自己的服务器） / The development app (with a server of your own)
 
 “PetalBook Dev” 是另一个应用：它用自己的数据目录显示一个 PetalBook 服务器（界面来自本机，
 数据来自服务器），用密码、邮件验证码或其他账号登录。不登录也能使用：登录页的“不使用账号，仅在本机使用”在同一个
 窗口中打开本机页面，侧栏的“登录”返回。空间菜单在账号与本机页面之间切换，仍在同一个窗口（窗口里有未发送
 的文字时另开窗口）；“文件”菜单让另一处有自己的窗口。应用启动时回到上次使用的一处。
-普通构建没有这部分。
+除了名称、图标、数据目录和允许 http，普通构建与它相同，只是连接官方服务器。
 PetalBook Dev is a separate app with its own data folder. It shows one PetalBook
 server (the interface from this computer, the data from the server), signed in
 with a password, a mailed code or another account. It is of use without an account too:
@@ -153,7 +166,8 @@ with a password, a mailed code or another account. It is of use without an accou
 in the same window, and Sign In in their sidebar leads back. The space menu switches between
 the account and this computer's pages in the same window (in another one where the window
 holds unsent text); the File menu gives the other place a window of its own. The app starts
-in the one used last. The ordinary build has none of this.
+in the one used last. But for the name, the icon, the data folder and plain http, an
+ordinary build is the same, for the official server.
 
 在 Mac 上，`npm ci` 之后一条命令，地址换成你的服务器，目录换成你构建的界面（在 Core `main` 的
 `web` 目录中运行 `npm ci` 和 `npm run build`，结果在 `web/dist`）：
@@ -221,14 +235,14 @@ a program is started with. Opened twice, it ends the sign-in at once, and on Lin
 connections of other users are refused.
 
 登录后，服务器把这台电脑当作一台设备，应用自己更新会话。设备的凭据用系统的密钥库（macOS 钥匙串、
-Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account.json` 中。
+Windows DPAPI、Linux 的 Secret Service 或 KWallet）加密后保存在数据目录的 `account-<服务器的编号>.json` 中（每个服务器一个）。
 没有密钥库的 Linux 上，凭据只留在内存里，磁盘上只记下是谁：每次启动都要重新登录；断开网络时退出登录后，
 如果在网络恢复前退出应用，服务器就无从得知，这台电脑会留在“已登录的设备”中，需要在那里移除。密钥库
 暂时打不开时，不会因此退出登录：应用会询问是现在重新登录，还是稍后再说。页面始终拿不到凭据，
 `/api/app/` 和 `/oauth/` 也不对页面开放。
 After signing in, this computer is a device to the server, and the app renews
-the session by itself. The device's credential is in `account.json` in the data
-folder, locked by the system's key store (the Keychain on macOS, DPAPI on
+the session by itself. The device's credential is in `account-<number of the server>.json` in the data
+folder, one for each server, locked by the system's key store (the Keychain on macOS, DPAPI on
 Windows, the Secret Service or KWallet on Linux). On a Linux without a key store
 it stays in memory and only who signed in is written: the person signs in again
 at each start. When they sign out there without a network and quit before it is
@@ -237,11 +251,11 @@ it is removed there. A key store that only does not open now signs nobody out: t
 app asks whether to sign in again or wait. The page never gets the credential, and
 `/api/app/` and `/oauth/` are closed to it.
 
-开发版的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
+账号页面的已知限制：服务器接受了连接却一直不回答时（例如服务器或代理卡住），窗口是空白的，没有提示；
 服务器恢复后用“显示 > 重新载入”。服务器关闭时，页面会说明无法连接并提供重试。上传的进度不显示；
 超过 32 MiB 的文件要等服务器读到它的上限才会被拒绝，提示里也没有文件大小；在 Windows 上，这样的拒绝
 可能随连接一起丢失，页面只会说明上传失败。网页端会在上传前按服务器的上限检查附件，所以平时不会遇到。
-Known limits of the development app: when a server takes the connection but
+Known limits of the account's pages: when a server takes the connection but
 never answers (a stuck server or proxy, for example), the window stays empty
 and says nothing; use View > Reload once the server is back. With the server
 down, the page says that it cannot be reached and offers Retry. Uploads show no

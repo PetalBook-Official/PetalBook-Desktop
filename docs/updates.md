@@ -274,8 +274,9 @@ Only this menu item, chosen by a person, answers with a message box.
 
 ## How a release goes out
 
-1. On main: `package.json` has the version, `1.2.0` or `1.2.0-rc.1`. Push the tag
-   `v1.2.0` or `v1.2.0-rc.1`.
+1. Push the tag `v1.2.0` or `v1.2.0-rc.1`, on main. It alone gives the version:
+   `package.json` is not edited, and what it says there is only the version of builds
+   without a tag.
 2. `build.yml` builds, tests and signs, and makes a **draft** on GitHub with the
    packages and `SHA256SUMS`; a candidate is marked as a pre-release. Nobody sees it yet.
 3. Try the packages, write the text, press **Publish**. This is the only step by hand.
@@ -328,6 +329,37 @@ The same without GitHub, into a folder, with an address of this computer:
 with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script). The folder holds
 `stable` and `beta`.
 
+### The server of a release
+
+An app speaks to one server, which is compiled in. Nothing of the installed app changes
+it: no switch, no variable, no file.
+
+| | Server | |
+|---|---|---|
+| Candidate, `1.2.0-rc.1` | `PETALBOOK_ORIGIN` where it is built, `https://…`; on GitHub the secret `TEST_SERVER` | refused without it |
+| Any other version, also a package or `npm start` of one's own | the one in `build/server.json` | refused when `PETALBOOK_ORIGIN` names another |
+| Development build, "PetalBook Dev" | `PETALBOOK_DEV_SERVER` ([README](../README.md)) | an app of its own, which no release replaces |
+
+- The address of a candidate is in no file of the repository and in no log. **Whoever has
+  the package can read it there**: the workflow's own copy is kept for one day, and a
+  published candidate is for everybody.
+- A candidate and a release are the same app with the same data folder, as one updates to
+  the other. What the device keeps of an account (the sign-in, cookies, texts that were
+  not sent, kept spaces) belongs to its server. When the next version is for another
+  one, the person signs in there; the new server gets nothing of the one before, and
+  nothing of that is deleted. It is there again with a version for that server. Until
+  then its server is told nothing either: a device signed out without a network stays in
+  the list there. This computer's pages are the same in both.
+- The pages of the account need the interface with the official server's defaults, the
+  file `petalbook-web-official-<tag>.tar.gz` of a Core release. Without it in `core.json`
+  a candidate and a release are refused.
+- To try a packaged candidate on this computer, together with `PETALBOOK_UPDATES`
+  `PETALBOOK_ORIGIN` may be `http://127.0.0.1:<port>`. The release check refuses such a
+  package.
+
+A candidate made by hand: `npm version --no-git-tag-version 1.2.0-rc.1` (not to be
+committed), then `PETALBOOK_ORIGIN=https://… npm run package -- --linux`.
+
 ## What has to be set up once
 
 1. **Two keys**: one for every day and a spare one, which stays offline.
@@ -379,6 +411,7 @@ The workflow says at its start what is missing.
 | `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` | yes | macOS: the App Store Connect API key (the text of the .p8), its ID and the issuer's |
 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | yes | Windows: access to Azure Artifact Signing |
 | `WINDOWS_SIGN_ENDPOINT`, `WINDOWS_SIGN_ACCOUNT`, `WINDOWS_SIGN_PROFILE`, `WINDOWS_SIGN_PUBLISHER` | variable | Windows: address, account, certificate profile and the certificate's name |
+| `TEST_SERVER` | yes | the address of the server for candidates, `https://…`; not used for a release |
 
 Without those of a system its packages are not signed and the build says so; with only a
 part of them it stops. **A stable release without a signed macOS package stops**, as
