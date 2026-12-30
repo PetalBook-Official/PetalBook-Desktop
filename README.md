@@ -270,6 +270,12 @@ this is rarely met.
   from a third party.
 - 手工检查清单见 [`docs/checklist.zh-CN.md`](docs/checklist.zh-CN.md)。The hand
   checklist is [`docs/checklist.md`](docs/checklist.md).
+- 退出时，应用等页面最后发出的文字送到服务器，最多 2 秒。若电脑极忙，请求在窗口关闭后还没到达
+  应用，或 2 秒后仍未处理，这段文字可能送不出去。网页在有未保存的文字时会先拦住关闭，所以很少遇到。
+  At quit the app waits up to 2 seconds for the last text a page sent to reach the server.
+  On a very busy computer a request that has not come to the app when the windows have
+  closed, or is not dealt with after 2 seconds, may be lost. The web app holds up the
+  closing while it has unsaved text, so this is rare.
 
 ## 许可 / Licence
 
