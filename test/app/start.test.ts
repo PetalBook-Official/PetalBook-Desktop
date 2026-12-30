@@ -9,7 +9,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { _electron, type ElectronApplication } from 'playwright-core'
-import { appRoot, args, editorText, enginePids, listening, newPage, placePage, port, quit, type Run, skipWelcome, startPage, startScreen, trial, type, until } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, fitting, listening, newPage, placePage, port, quit, type Run, skipWelcome, startPage, startScreen, trial, type, until } from './helpers.ts'
 
 const engine = join(
   appRoot,
@@ -283,7 +283,7 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   t.after(app.clean)
   await quit(await app.launch())
   const settings = join(app.data, 'app.json')
-  const place = { x: 120, y: 80, width: 900, height: 640 }
+  const place = fitting({ x: 120, y: 80, width: 900, height: 640 })
   writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), windows: [{ ...place, maximized: false }], theme: 'dark' }))
   const release = await held(t, app.data)
   const electron = await startWaiting(t, app.data)
@@ -311,6 +311,11 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   await electron.close()
 })
 
+// Once in a page, whoever comes first.
+const hearing = `if (!window.hears) {
+  window.hears = true
+  addEventListener('animationstart', (e) => e.animationName === 'arrive' && console.log('arrived ' + e.target.id + ' ' + getComputedStyle(e.target).animationDuration), true)
+}`
 // Writes down each part of the start screen that fades in, from its first load on.
 const arrivals = `
 const { app } = require('electron')
@@ -319,7 +324,7 @@ app.on('web-contents-created', (_event, contents) => {
   contents.on('console-message', ({ message }) => message.startsWith('arrived ') && globalThis.arrived.push(message.slice(8)))
   contents.on('dom-ready', () => {
     if (!contents.getURL().endsWith('start.html')) return
-    void contents.executeJavaScript("addEventListener('animationstart', (e) => e.animationName === 'arrive' && console.log('arrived ' + e.target.id + ' ' + getComputedStyle(e.target).animationDuration), true)")
+    void contents.executeJavaScript(${JSON.stringify(hearing)})
   })
 })
 `
@@ -331,6 +336,11 @@ test('the failure and the mark after Restart fade in; the first mark does not', 
   const release = await held(t, app.data)
   const electron = await startWaiting(t, app.data, first(app.dir, arrivals))
   const view = await startPage(electron)
+  // From the next load on, before the page's own code: what fades in does so in its
+  // first frames, which on a slow computer are over before 'dom-ready' is heard of.
+  await view.addInitScript(hearing)
+  // Of the first load it is seen by what makes it fade.
+  assert.equal(await view.locator('#mark').evaluate((mark) => mark.classList.contains('arrive')), false)
   await until(async () => (await view.locator('#title').innerText()) === 'PetalBook cannot start', 'the failure', 60_000)
   const arrived = () => electron.evaluate(() => (globalThis as unknown as { arrived: string[] }).arrived)
   await until(async () => (await arrived()).includes('failed 0.2s'), 'the fade of the failure', 5_000)

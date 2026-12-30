@@ -2,7 +2,7 @@
 // Every run has its own data root and home, never the account's.
 import assert from 'node:assert/strict'
 import { spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -67,9 +67,18 @@ export function trial(): Trial {
       const started: { child: ChildProcess; pid?: number } = { child }
       children.push(started)
       const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+      let said = ''
+      child.stderr?.on('data', (chunk) => (said = (said + String(chunk)).slice(-2_000)))
       const pid = await electron.evaluate(() => process.pid)
       started.pid = pid
-      const page = await placePage(electron)
+      const page = await placePage(electron).catch(async (error: Error) => {
+        // An app that ends or stops answering meanwhile must not hide what went wrong.
+        const stands = await Promise.race([
+          situation({ electron, pid }).catch((why: Error) => `not known: ${why.message}`),
+          new Promise<string>((resolve) => setTimeout(() => resolve('not known: no answer'), 90_000)),
+        ])
+        throw new Error(`${error.message}\n${stands}\nthe app said: ${said}`, { cause: error })
+      })
       return { electron, page, exited, pid }
     },
     clean() {
@@ -95,8 +104,44 @@ function processes(): string {
   return spawnSync('powershell', ['-NoProfile', '-Command', ask], { encoding: 'utf8', timeout: 30_000 }).stdout
 }
 
+// The part of the screen that windows may take. macOS moves a window that does not
+// fit in it, and some computers that run the tests have a small screen.
+let area: Electron.Rectangle | undefined
+export function workArea(): Electron.Rectangle {
+  if (area) return area
+  const dir = mkdtempSync(join(tmpdir(), 'pb-screen-'))
+  try {
+    writeFileSync(join(dir, 'package.json'), '{"name":"screen","main":"main.cjs"}')
+    writeFileSync(
+      join(dir, 'main.cjs'),
+      `const { app, screen } = require('electron')
+      app.whenReady().then(() => {
+        require('node:fs').writeFileSync(require('node:path').join(__dirname, 'area.json'), JSON.stringify(screen.getPrimaryDisplay().workArea))
+        app.exit(0)
+      })`,
+    )
+    // As Playwright starts the app: without what is meant for the tests' own Node.
+    const { NODE_OPTIONS: _, ...env } = process.env
+    const { status, stderr } = spawnSync(electronPath, [dir, ...args(dir), `--user-data-dir=${join(dir, 'data')}`], { env, encoding: 'utf8', timeout: 60_000 })
+    assert.equal(status, 0, `the size of the screen: ${stderr}`)
+    return (area = JSON.parse(readFileSync(join(dir, 'area.json'), 'utf8')) as Electron.Rectangle)
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+}
+
+// A place for a window as near to the one wanted (counted from the area's corner) as
+// this screen has room for. Some of the area stays free, so that it is neither the
+// place of a new window nor one the system has corrected.
+export function fitting(wanted: Electron.Rectangle): Electron.Rectangle {
+  const room = workArea()
+  const width = Math.min(wanted.width, room.width - 100)
+  const height = Math.min(wanted.height, room.height - 100)
+  return { x: room.x + Math.min(wanted.x, room.width - width), y: room.y + Math.min(wanted.y, room.height - height), width, height }
+}
+
 // Where the app's main process stands, for one that no longer answers.
-export async function standing(run: Run): Promise<string> {
+export async function standing(run: Pick<Run, 'electron' | 'pid'>): Promise<string> {
   const answers = await Promise.race([
     run.electron.evaluate(() => true).catch(() => false),
     new Promise<false>((resolve) => setTimeout(() => resolve(false), 5_000)),
@@ -109,7 +154,7 @@ export async function standing(run: Run): Promise<string> {
 
 // The app as it stands, for a step that takes too long: whether it answers, and its
 // windows. The last are those Playwright knows, which are told without asking the app.
-export async function situation(run: Run): Promise<string> {
+export async function situation(run: Pick<Run, 'electron' | 'pid'>): Promise<string> {
   const known = `Playwright's pages: ${JSON.stringify(run.electron.windows().map((w) => w.url()))}`
   const state = await standing(run)
   if (state !== 'the main process answers') return `${state}\n${known}`
@@ -120,7 +165,12 @@ export async function situation(run: Run): Promise<string> {
       return { id: w.id, url: w.webContents.getURL(), layers, visible: w.isVisible(), loading: w.webContents.isLoading(), crashed: w.webContents.isCrashed() }
     }),
   )
-  return `${state}\nwindows: ${JSON.stringify(windows)}\n${known}`
+  // What the start screen says, when there is one: still waiting, or that it cannot start.
+  const words = await Promise.race([
+    startScreen(run.electron)?.locator('body').innerText({ timeout: 5_000 }).catch(() => 'no answer'),
+    new Promise<string>((resolve) => setTimeout(() => resolve('no answer'), 6_000)),
+  ])
+  return `${state}\nwindows: ${JSON.stringify(windows)}\nstart screen: ${JSON.stringify(words ?? null)}\n${known}`
 }
 
 // A step with a limit. An answer that never comes would otherwise use up the time of

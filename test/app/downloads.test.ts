@@ -156,10 +156,26 @@ async function start(t: TestContext, app: Trial = trial()) {
       f.asked.shift()!.answer(path === null ? { canceled: true, filePath: '' } : { canceled: false, filePath: path })
     }, path)
   }
-  const listPage = () => run.electron.windows().find((w) => w.url().endsWith('downloads.html') && !w.isClosed())
   const list = async (): Promise<Page> => {
-    await until(() => listPage() !== undefined, 'the list')
-    const page = listPage()!
+    // A list that has closed is off its window at once, and its page may still be
+    // there for seconds: the page is that of the view on a window.
+    let page: Page | undefined
+    await until(async () => {
+      const id = await run.electron.evaluate(async ({ BrowserWindow }) => {
+        const views = BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children as Electron.WebContentsView[])
+        const contents = views.find((v) => v.webContents?.getURL().endsWith('downloads.html'))?.webContents
+        if (!contents) return null
+        return contents.executeJavaScript(`globalThis.listId = ${contents.id}`).catch(() => null) as Promise<number | null>
+      })
+      if (id === null) return false
+      for (const one of run.electron.windows().filter((w) => w.url().endsWith('downloads.html') && !w.isClosed()).reverse()) {
+        if ((await one.evaluate(() => (globalThis as { listId?: number }).listId).catch(() => null)) !== id) continue
+        page = one
+        return true
+      }
+      return false
+    }, 'the list')
+    if (!page) assert.fail('no list')
     await page.locator('#card.ready').waitFor()
     return page
   }
@@ -177,7 +193,7 @@ async function start(t: TestContext, app: Trial = trial()) {
           .map((v) => ({ window: w.id, bounds: v.getBounds() })),
       ),
     )
-  return { app, run, main, theirs, parts, download, asked, choose, listPage, list, menu, views }
+  return { app, run, main, theirs, parts, download, asked, choose, list, menu, views }
 }
 
 const row = (list: Page, name: string) => list.locator('li:not([inert])').filter({ has: list.locator(`.name[title="${name}"]`) })

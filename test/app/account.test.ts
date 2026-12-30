@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
-import { appRoot, args, enginePids, isStarted, quit, type Run, situation, startScreen, trial, uncaught, until, within } from './helpers.ts'
+import { appRoot, args, enginePids, fitting, isStarted, quit, type Run, situation, startScreen, trial, uncaught, until, within } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -1017,7 +1017,7 @@ test('without an account: the local pages take the window of the sign-in page, a
   const own = trial()
   t.after(own.clean)
   mkdirSync(own.data)
-  const bounds = { x: 120, y: 60, width: 1000, height: 700 }
+  const bounds = fitting({ x: 120, y: 60, width: 1000, height: 700 })
   writeFileSync(join(own.data, 'app.json'), JSON.stringify({ v: 1, port: 41_998, windows: [{ ...bounds, maximized: false, account: true }] }))
   let run = await launch(own.dir, folder, started)
   await run.page.goto(`${origin}/login`)
@@ -1072,7 +1072,7 @@ test('the local pages take the window of the account’s pages, and lead back in
   const own = trial()
   t.after(own.clean)
   mkdirSync(own.data)
-  const bounds = { x: 120, y: 60, width: 1000, height: 700 }
+  const bounds = fitting({ x: 120, y: 60, width: 1000, height: 700 })
   writeFileSync(join(own.data, 'app.json'), JSON.stringify({ v: 1, port: 41_998, windows: [{ ...bounds, maximized: false, account: true }] }))
   let run = await launch(own.dir, folder, started)
   await signIn(run.page)

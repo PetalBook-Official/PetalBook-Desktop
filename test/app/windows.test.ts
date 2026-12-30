@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import type { Page } from 'playwright-core'
-import { appRoot, args, newPage, placePage, type Run, skipWelcome, trial, until } from './helpers.ts'
+import { appRoot, args, fitting, newPage, placePage, type Run, skipWelcome, trial, until, workArea } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -80,8 +80,8 @@ test('two windows come back after a restart, each where it was', async (t) => {
   await added(run, () => newWindow(run))
   const [a, b] = await windows(run)
   const places = [
-    { x: 40, y: 50, width: 800, height: 600 },
-    { x: 500, y: 200, width: 700, height: 500 },
+    fitting({ x: 40, y: 50, width: 800, height: 600 }),
+    fitting({ x: 500, y: 200, width: 700, height: 500 }),
   ]
   await run.electron.evaluate(({ BrowserWindow }, to) => {
     for (const [id, bounds] of to) BrowserWindow.fromId(id)!.setBounds(bounds)
@@ -95,6 +95,34 @@ test('two windows come back after a restart, each where it was', async (t) => {
   await until(async () => (await windows(again)).every((w) => /\/s\//.test(w.url)), 'both pages')
   const found = (await windows(again)).map((w) => w.bounds).sort((p, q) => p.x - q.x)
   assert.deepEqual(found, places)
+})
+
+// The system does this, as a window is first shown.
+test('a window kept where the screen has no room for it is moved into the screen', { skip: process.platform !== 'darwin' }, async (t) => {
+  const { app, run } = await start(t)
+  const screens = await run.electron.evaluate(({ screen }) => screen.getAllDisplays().length)
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+  // Over the edge of one screen may be on another.
+  if (screens > 1) return t.skip('more than one screen')
+  const file = join(app.data, 'app.json')
+  const room = workArea()
+  const { width, height } = fitting({ x: 0, y: 0, width: 800, height: 560 })
+  const right = room.x + room.width
+  const bottom = room.y + room.height
+  const cases = [
+    // Over the edges at the right and below: as large as it was.
+    [{ x: right - 300, y: bottom - 200, width, height }, { x: right - width, y: bottom - height, width, height }],
+    // Higher than the screen: as high as there is room.
+    [{ x: room.x + 60, y: room.y + 40, width, height: room.height + 100 }, { x: room.x + 60, y: room.y, width, height: room.height }],
+  ] as const
+  for (const [kept, expected] of cases) {
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), windows: [{ ...kept, maximized: false }] }))
+    const again = await app.launch()
+    assert.deepEqual((await windows(again)).map((w) => w.bounds), [expected])
+    await again.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+    await again.exited
+  }
 })
 
 test('windows that were kept with their pages, as before an update, open them once', async (t) => {
@@ -153,7 +181,7 @@ test('the first window closed: the place kept is that of the one left', async (t
   const [first, second] = await windows(run)
   await close(run, first!.id)
   await count(run, 1)
-  const bounds = { x: 60, y: 70, width: 820, height: 620 }
+  const bounds = fitting({ x: 60, y: 70, width: 820, height: 620 })
   await run.electron.evaluate(({ BrowserWindow }, [id, to]) => BrowserWindow.fromId(id)!.setBounds(to), [second!.id, bounds] as const)
   await new Promise((resolve) => setTimeout(resolve, 800))
   await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
