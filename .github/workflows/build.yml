@@ -1,5 +1,5 @@
-# On this branch only: starts the app again and again on GitHub's Intel Macs, to
-# find out why the process of its page ends at some starts. Never merged.
+# On this branch only: names the places of a crash, with the symbols that Electron
+# publishes for the version this app uses. Never merged.
 name: Build
 
 on:
@@ -9,47 +9,50 @@ permissions:
   contents: read
 
 jobs:
-  starts:
-    name: Starts ${{ matrix.part }}
-    runs-on: macos-26-intel
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
+  names:
+    name: Names
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: .node-version
-          cache: npm
-      - run: npm ci
-      - run: npm run fetch -- --os mac --arch x64
-      - run: npm run electron && npm run build
-      - run: node --test --test-timeout=2100000 test/app/starts.test.ts
-        env:
-          LOOP_MS: 1500000
-      - name: What the system wrote of processes that crashed
-        if: always()
+      - env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for f in ~/Library/Logs/DiagnosticReports/Electron*.ips; do
-            [ -f "$f" ] || continue
-            echo "== $f"
-            python3 - "$f" <<'P'
-          import json, sys
-          text = open(sys.argv[1]).read()
-          r = json.loads(text[text.index('\n'):])
-          print('uptime', r.get('uptime'), 'launch', r.get('procLaunch'), 'crash', r.get('captureTime'))
-          print('exception', json.dumps(r.get('exception')), json.dumps(r.get('termination')), r.get('vmRegionInfo', '')[:900])
-          print('asi', json.dumps(r.get('asi')))
-          images = r['usedImages']
-          t = r['threads'][r['faultingThread']]
-          print('thread', t.get('name'), t.get('queue'))
-          print('registers', json.dumps({k: hex(v['value']) for k, v in t.get('threadState', {}).items() if isinstance(v, dict) and 'value' in v}))
-          for f in t['frames'][:60]:
-              i = images[f['imageIndex']]
-              print('  ', i.get('name'), hex(f['imageOffset']), f.get('symbol', ''), f.get('symbolLocation', ''))
+          gh release download v45.8.2 --repo electron/electron --pattern 'electron-v45.8.2-darwin-x64-symbols.zip'
+          unzip -q -o electron-v45.8.2-darwin-x64-symbols.zip -d symbols
+          find symbols -name '*.sym' | head
+          python3 - <<'P'
+          import glob, bisect
+          offsets = [int(x, 16) for x in '123b314 17abcc7 8d3af41 8d3c2d7 8c93c6e 8d2985b 111d07c 93b266d 172dfdf 21e7297 13e867a 164e04b 168b14a 168aee3 21e85bc 1928b58 183afec 173d32d 21bdfad 1a03da6 1577c6c 19c53cb 21b9f00 282175 870650 216c80b'.split()]
+          f = [p for p in glob.glob('symbols/**/*.sym', recursive=True) if 'Electron Framework' in p][0]
+          files, origins, best = {}, {}, {o: [None, None, []] for o in offsets}
+          func = None
+          for line in open(f, errors='replace'):
+              k = line.split(' ', 1)[0]
+              if k == 'FILE':
+                  _, n, name = line.rstrip().split(' ', 2); files[n] = name
+              elif k == 'INLINE_ORIGIN':
+                  _, n, name = line.rstrip().split(' ', 2); origins[n] = name
+              elif k == 'FUNC':
+                  p = line.rstrip().split(' ')
+                  if p[1] == 'm': p.pop(1)
+                  a, s = int(p[1], 16), int(p[2], 16)
+                  func = [o for o in offsets if a <= o - 1 < a + s or a <= o < a + s]
+                  for o in func: best[o][0] = ' '.join(p[4:])
+              elif func and k == 'INLINE':
+                  p = line.split()
+                  r = p[5:]
+                  for o in func:
+                      for i in range(0, len(r), 2):
+                          if int(r[i], 16) <= o - 1 < int(r[i], 16) + int(r[i + 1], 16):
+                              best[o][2].append((int(p[1]), origins.get(p[4]), files.get(p[3]), p[2]))
+              elif func and k and k[0] in '0123456789abcdef':
+                  p = line.split()
+                  if len(p) == 4:
+                      a, s = int(p[0], 16), int(p[1], 16)
+                      for o in func:
+                          if a <= o - 1 < a + s: best[o][1] = (files.get(p[3]), p[2])
+          for o in offsets:
+              n, l, i = best[o]
+              print('AT', hex(o), n, l)
+              for x in sorted(i, reverse=True): print('AT      inlined', x)
           P
-          done
