@@ -15,7 +15,7 @@ import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
-import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
+import { choose, compareVersions, isVersion, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
@@ -122,6 +122,12 @@ const next = randomBytes(300_000)
 test('versions, and which release is taken', () => {
   assert.ok(compareVersions('1.10.0', '1.9.9') > 0)
   assert.equal(compareVersions('14', '14.0'), 0)
+  // A candidate comes before its version, and is for candidates only.
+  const ordered = ['1.1.9', '1.2.0-rc.2', '1.2.0-rc.10', '1.2.0', '1.2.1-rc.1']
+  assert.deepEqual(ordered.toReversed().sort(compareVersions), ordered)
+  assert.equal(compareVersions('1.2.0-rc.2', '1.2.0-rc.2'), 0)
+  for (const version of ['1.2.0', '1.2.0-rc.1']) assert.ok(isVersion(version))
+  for (const version of ['1.2', '1.2.0-rc', '1.2.0-rc.0', '1.2.0-rc.01', '1.2.0-beta.1', '1.2.0-rc.1.2']) assert.ok(!isVersion(version), version)
   const a = pack('a', next)
   const list: List = {
     v: 1,

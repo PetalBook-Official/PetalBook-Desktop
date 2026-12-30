@@ -43,13 +43,17 @@ export const signedBytes = (text: string): Buffer => Buffer.from(domain + text, 
 export class Refused extends Error {}
 
 const numbers = (version: string) => version.split('.').map(Number)
-export const isVersion = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}$/.test(v)
+// Three numbers, or a candidate for them: 1.2.0-rc.1.
+export const isVersion = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9]\d{0,8})(\.(0|[1-9]\d{0,8})){2}(-rc\.[1-9]\d{0,8})?$/.test(v)
+export const isCandidate = (version: string): boolean => version.includes('-rc.')
 
-// Above 0 when a is the later one. A part left out counts as 0.
+// Above 0 when a is the later one. A part left out counts as 0; a candidate comes
+// before its version.
 export function compareVersions(a: string, b: string): number {
-  const [x, y] = [numbers(a), numbers(b)]
+  const [[p = '', c = Infinity], [q = '', d = Infinity]] = [a.split('-rc.'), b.split('-rc.')]
+  const [x, y] = [numbers(p), numbers(q)]
   for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0)
-  return 0
+  return c === d ? 0 : Number(c) - Number(d)
 }
 
 // key: the 32 bytes of an Ed25519 public key, base64.
@@ -108,10 +112,12 @@ export interface Offer {
   package: Package
 }
 
-// The newest release above the running version that suits this computer.
+// The newest release above the running version that suits this computer. A
+// candidate is offered to a candidate only.
 export function choose(list: List, running: string, target: Target, left: string[] = []): Offer | null {
   let best: Offer | null = null
   for (const release of list.releases) {
+    if (isCandidate(release.version) && !isCandidate(running)) continue
     if (compareVersions(release.version, best?.version ?? running) <= 0 || left.includes(release.version)) continue
     const found = packageOf(release, target)
     if (found) best = { version: release.version, package: found }

@@ -40,7 +40,7 @@ export function packagesIn(folder: string, version: string, macSystem: string): 
 }
 
 export function withRelease(list: List | null, release: Release): List {
-  if (!isVersion(release.version)) throw new Error('a version is three numbers')
+  if (!isVersion(release.version)) throw new Error('a version is three numbers, or 1.2.3-rc.1')
   if (release.packages.length === 0) throw new Error('there are no packages of this version')
   const before = list?.releases ?? []
   if (before.some((r) => r.version === release.version)) throw new Error('this version is in the list already')
