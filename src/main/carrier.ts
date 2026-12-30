@@ -78,11 +78,16 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
   // come after the person has signed out.
   const open = new Set<number>()
   const sealed = new Set<number>()
+  // Those that may change something, from the moment they are seen. On a busy computer
+  // the handler is called a while later, and the page that made one may have gone:
+  // its request then names no page.
+  const seen = new Set<number>()
   // The secret that each request was sent with.
   const secrets = new Map<number, string>()
 
   ses.webRequest.onBeforeRequest((details, callback) => {
     open.add(details.id)
+    if (!reading.has(details.method)) seen.add(details.id)
     // The page's own requests, not those the carrier makes for them.
     if (details.webContentsId !== undefined && details.url.startsWith(`${scheme}:`))
       requests.began(details.id, details.method, details.url, details.resourceType)
@@ -91,6 +96,7 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
   const ended = (id: number, failed: boolean) => {
     open.delete(id)
     sealed.delete(id)
+    seen.delete(id)
     secrets.delete(id)
     requests.ended(id, failed)
   }
@@ -219,20 +225,25 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
   // address of it is ever a page or a frame. Without PetalBook-API there was no
   // answer, and a write may or may not have been made.
   async function kept(request: Request, asked: Asked | undefined): Promise<Response> {
-    if (!asked || asked.type === 'mainFrame' || asked.type === 'subFrame') return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
-    if (!mayCall((request as Request & { initiatorOrigin?: string }).initiatorOrigin, origin)) return new Response(null, { status: 403 })
+    const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
+    // The last write of a page of ours that has gone meanwhile. Nobody is told the answer.
+    const isLast = !asked && !reading.has(request.method) && initiator === origin
+    if (!isLast && (!asked || asked.type === 'mainFrame' || asked.type === 'subFrame')) return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
+    if (!mayCall(initiator, origin)) return new Response(null, { status: 403 })
     const none = (error: string) => Response.json({ error }, { status: 503, headers: { 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
     if (!device) return none('closed')
     const { pathname, search } = new URL(request.url)
     const ask = async () => {
       const body = request.body ? Buffer.from(await request.arrayBuffer()) : null
-      asked.signal.throwIfAborted()
-      return device({ method: request.method, path: `${pathname}${search}`, headers: request.headers, body, signal: asked.signal })
+      const signal = asked?.signal ?? new AbortController().signal
+      signal.throwIfAborted()
+      return device({ method: request.method, path: `${pathname}${search}`, headers: request.headers, body, signal })
     }
     const sent = ask()
     if (!reading.has(request.method)) underWay(sent)
     try {
       const given = await sent
+      if (isLast) return new Response(null, { status: 204 })
       return typeof given === 'string' ? none(given) : answer(given.status, '', given.headers, request.method === 'HEAD' ? null : given.body)
     } catch {
       return none('closed')
@@ -305,7 +316,7 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
 
   return {
     async idle(limit) {
-      for (let waited = 0; writes.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
+      for (let waited = 0; writes.size + seen.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
     },
     seal() {
       for (const id of open) sealed.add(id)

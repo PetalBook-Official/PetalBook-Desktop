@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
-import { appRoot, args, enginePids, quit, startScreen, trial, type Run, uncaught, until } from './helpers.ts'
+import { appRoot, args, enginePids, isStarted, quit, type Run, startScreen, trial, uncaught, until } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -221,7 +221,7 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
   // The start screen lies over the first page until that has drawn.
   const shown = () => electron.windows().find((w) => /^https?:/.test(w.url()))
-  await until(() => shown() !== undefined && startScreen(electron) === undefined, 'the server’s page', 60_000)
+  await until(async () => shown() !== undefined && (await isStarted(electron)), 'the server’s page', 60_000)
   const page = shown()!
   await page.waitForSelector('h1')
   thrown.push(await uncaught({ electron, page, exited, pid: child.pid! }))
@@ -303,6 +303,38 @@ test('sign in, edit, quit at once, start again: still signed in, the text is the
   await quit(run)
 })
 
+// On a busy computer the app sees the page's last write a while before its handler is called.
+test('quit with the last writes seen and not yet taken: the server and the kept spaces get them', { skip: process.platform === 'win32' }, async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const code = join(own.dir, 'first.cjs')
+  writeFileSync(
+    code,
+    `const { app } = require('electron')
+     app.on('session-created', ({ protocol }) => {
+       const handle = protocol.handle.bind(protocol)
+       protocol.handle = (scheme, answer) => handle(scheme, async (request) => {
+         if (request.method === 'PUT') await new Promise((resolve) => setTimeout(resolve, 700))
+         return answer(request)
+       })
+     })`,
+  )
+  const server = standIn()
+  t.after(server.close)
+  const at = await server.listen()
+  server.state.apps = true
+  const kept = await devApp(own.dir, at, true)
+  const run = await launch(own.dir, kept, started, code)
+  await signIn(run.page)
+  const isOpen = () => run.page.evaluate(() => fetch('/device/api/copies').then((r) => r.status === 200))
+  await until(isOpen, 'the engine')
+  await run.page.evaluate(() => addEventListener('pagehide', () => void fetch('/device/api/last', { method: 'PUT', body: 'Also this.', keepalive: true })))
+  await run.page.locator('#text').fill('Seen and not yet taken.')
+  await quit(run)
+  assert.equal(server.state.text, 'Seen and not yet taken.')
+  assert.match(readFileSync(join(kept, 'engine', 'engine.log'), 'utf8'), /^PUT \/device\/api\/last .*Also this\.$/m)
+})
+
 // Also one that was maximized, which on some systems shows a window by itself.
 test('the server’s window is shown with the start screen on it, until its page has drawn', async (t) => {
   for (const maximized of [false, true]) {
@@ -317,13 +349,24 @@ test('the server’s window is shown with the start screen on it, until its page
       `const { app } = require('electron')
        globalThis.shown = []
        const loaded = new WeakSet()
-       app.on('browser-window-created', (_e, window) => window.on('show', () => shown.push(window.contentView.children.some((v) => loaded.has(v.webContents)))))
+       // As it is shown: macOS sends the 'show' event a while later, and may send it twice.
+       app.on('browser-window-created', (_e, window) => {
+         for (const way of ['show', 'showInactive', 'maximize']) {
+           const real = window[way].bind(window)
+           window[way] = () => {
+             const before = window.isVisible()
+             real()
+             if (!before) shown.push(window.contentView.children.some((v) => loaded.has(v.webContents)))
+           }
+         }
+       })
        app.on('web-contents-created', (_e, contents) => contents.on('did-finish-load', () => contents.getURL().endsWith('start.html') && loaded.add(contents)))
        // The page loads, and for a while has nothing on it.
        app.on('web-contents-created', (_e, contents) => contents.on('dom-ready', () => {
          if (!contents.getURL().startsWith('http')) return
          globalThis.loadedAt ??= Date.now()
-         void contents.executeJavaScript(\`{
+         // Of the frame: that of the contents waits until the loading has stopped.
+         void contents.mainFrame.executeJavaScript(\`{
            const real = document.querySelector.bind(document), from = Date.now()
            document.querySelector = (s) => (Date.now() - from < 1500 ? null : real(s))
          }\`)
@@ -788,7 +831,7 @@ test('what the carrier lets through and what not', async (t) => {
     await menu(run, ['Pages on This Computer', '本机页面'])
     // Not the next window event, which may be the start screen's.
     const find = () => run.electron.windows().find((w) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(w.url()))
-    await until(() => find() !== undefined && startScreen(run.electron) === undefined, 'this computer’s page', 60_000)
+    await until(async () => find() !== undefined && (await isStarted(run.electron)), 'this computer’s page', 60_000)
     const local = find()!
     await local.waitForSelector('h1')
     assert.equal((await enginePids(run.electron)).length, 1)
@@ -911,7 +954,7 @@ test('a window of each place, quit and start again: one of each, not more', asyn
   for (let turn = 0; turn < 2; turn++) {
     const run = await launch(own.dir, folder, started)
     await openLocal(run)
-    await until(async () => (await locals(run)) > 0 && startScreen(run.electron) === undefined, 'this computer’s page', 60_000)
+    await until(async () => (await locals(run)) > 0 && (await isStarted(run.electron)), 'this computer’s page', 60_000)
     // Long enough for a second one to show, and for both to be saved.
     await new Promise((resolve) => setTimeout(resolve, 2_000))
     assert.equal(await locals(run), 1, `run ${turn + 1}`)
@@ -959,7 +1002,14 @@ test('without an account: the local pages take the window of the sign-in page, a
       const count = BrowserWindow.getAllWindows().length
       seen.push({ count, empty: !(await window.webContents.executeJavaScript("document.querySelector('#root > *') !== null")) })
     }
-    app.on('browser-window-created', (_event, window) => window.on('show', () => void look(window)))
+    // As it is shown, and not at its 'show' event: macOS sends that a while later.
+    app.on('browser-window-created', (_event, window) => {
+      const show = window.show.bind(window)
+      window.show = () => {
+        show()
+        void look(window)
+      }
+    })
   })
   assert.equal(await openPlace(run.page, { id: 'account' }), 'ok')
   assert.equal(await isAlone(run, (url) => url === `${origin}/login`), true)
@@ -976,7 +1026,7 @@ test('without an account: the local pages take the window of the sign-in page, a
   // No sign-in page, and no window of the server at all.
   run = await launch(own.dir, folder, started)
   let page = await localPage(run)
-  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  await until(() => isStarted(run.electron), 'the start screen gone')
   assert.equal(await isAlone(run, isLocal), true)
   assert.deepEqual((await inSight(run))[0]!.bounds, bounds)
   assert.deepEqual((await listPlaces(page)).map((p) => [p.id, p.used]), [['local', true], ['account', false]])
@@ -1029,7 +1079,7 @@ test('a window of the account with unsent text stays, and the local pages have t
   await run.page.waitForTimeout(300)
   assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
   const local = await localPage(run)
-  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  await until(() => isStarted(run.electron), 'the start screen gone')
   assert.equal((await inSight(run)).length, 2)
   assert.equal(await run.page.locator('#text').isVisible(), true)
   // A window of the other place is open: it comes forward, and this one stays.
@@ -1077,7 +1127,7 @@ test('with every window closed the app goes on, and its icon opens the place use
   const closeAll = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
   const click = () => run.electron.evaluate(({ app }) => void app.emit('activate', {}, false))
   const accountPage = async () => {
-    await until(() => run.electron.windows().some((w) => w.url() === `${origin}/`) && startScreen(run.electron) === undefined, 'the account')
+    await until(async () => run.electron.windows().some((w) => w.url() === `${origin}/`) && (await isStarted(run.electron)), 'the account')
     const page = run.electron.windows().find((w) => w.url() === `${origin}/`)!
     await page.locator('#text').waitFor()
     return page
@@ -1099,7 +1149,7 @@ test('with every window closed the app goes on, and its icon opens the place use
   // The window goes over to it, and its answer may not arrive.
   void openPlace(page, { id: 'local' }).catch(() => {})
   await localPage(run)
-  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  await until(() => isStarted(run.electron), 'the start screen gone')
   await until(() => isAlone(run, isLocal), 'one window, of this computer')
   await closeAll()
   await until(async () => (await count()) === 0, 'no window')
@@ -1122,7 +1172,7 @@ test('with every window closed the app goes on, and its icon opens the place use
   await closeAll()
   await until(async () => (await count()) === 0, 'no window')
   await click()
-  await until(() => run.electron.windows().some((w) => w.url() === `${origin}/`) && startScreen(run.electron) === undefined, 'the account')
+  await until(async () => run.electron.windows().some((w) => w.url() === `${origin}/`) && (await isStarted(run.electron)), 'the account')
   await run.electron.windows().find((w) => w.url() === `${origin}/`)!.locator('#user').waitFor()
   await quit(run)
 })
@@ -1153,7 +1203,7 @@ test('a sign-in page that holds text stays, and so does one whose place cannot b
   await run.page.waitForTimeout(300)
   assert.equal(await openPlace(run.page, { id: 'local' }), 'ok')
   await localPage(run)
-  await until(() => startScreen(run.electron) === undefined, 'the start screen gone')
+  await until(() => isStarted(run.electron), 'the start screen gone')
   assert.equal((await inSight(run)).length, 2)
   await run.page.evaluate(() => Object.assign(window, { holds: false }))
   await quit(run)

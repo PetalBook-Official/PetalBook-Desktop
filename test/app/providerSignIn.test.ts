@@ -12,7 +12,7 @@ import { after, before, test, type TestContext } from 'node:test'
 import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
 import { visit } from '../visit.ts'
-import { appRoot, args, listening, startScreen, trial, until } from './helpers.ts'
+import { appRoot, args, isStarted, listening, startScreen, trial, until } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 const skip = process.platform !== 'linux' && 'the browser’s stand-in is of Linux'
@@ -137,7 +137,7 @@ async function launch(t: TestContext, env: Record<string, string> = {}, switches
     own.clean()
   })
   const shown = () => electron.windows().find((w) => w.url().startsWith(state.origin))
-  await until(() => shown() !== undefined && startScreen(electron) === undefined, 'the server’s page', 60_000)
+  await until(async () => shown() !== undefined && (await isStarted(electron)), 'the server’s page', 60_000)
   const page = shown()!
   await page.waitForFunction(() => document.getElementById('who')?.textContent === 'nobody')
   return { electron, page, said: () => text, exited }

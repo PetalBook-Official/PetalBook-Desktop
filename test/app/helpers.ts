@@ -116,10 +116,21 @@ export async function startPage(electron: ElectronApplication): Promise<Page> {
   return startScreen(electron)!
 }
 
+// Whether every start is over: each window is in sight, with no start screen on it.
+// That none is there is not enough: on a busy computer it may be still to come.
+export const isStarted = (electron: ElectronApplication): Promise<boolean> =>
+  electron
+    .evaluate(({ BrowserWindow }) => {
+      const all = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed())
+      const covered = (w: Electron.BrowserWindow) => w.contentView.children.some((v) => (v as Electron.WebContentsView).webContents?.getURL().endsWith('start.html'))
+      return all.length > 0 && all.every((w) => (w.isVisible() || w.isMinimized()) && !covered(w))
+    })
+    .then((is) => is && startScreen(electron) === undefined)
+
 // The window on the place, once its start screen has gone.
 export async function placePage(electron: ElectronApplication): Promise<Page> {
   const find = () => electron.windows().find((w) => /^http:.*\/s\//.test(w.url()))
-  await until(() => find() !== undefined && startScreen(electron) === undefined, 'the page of the place', 60_000)
+  await until(async () => find() !== undefined && (await isStarted(electron)), 'the page of the place', 60_000)
   const page = find()!
   await page.waitForSelector('h1:visible, .ProseMirror:visible')
   return page
@@ -137,8 +148,12 @@ export async function uncaught(run: Run): Promise<string[]> {
 }
 
 export async function quit(run: Run): Promise<void> {
-  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
-  await run.exited
+  void run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<true>((resolve) => (timer = setTimeout(() => resolve(true), 60_000)))
+  const isLate = await Promise.race([run.exited, late])
+  clearTimeout(timer)
+  if (isLate) assert.fail(`the app has not quit: ${await standing(run)}`)
 }
 
 export const port = (data: string): number => JSON.parse(readFileSync(join(data, 'app.json'), 'utf8')).port
