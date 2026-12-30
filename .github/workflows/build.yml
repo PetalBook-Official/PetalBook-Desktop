@@ -34,5 +34,22 @@ jobs:
       - name: What the system wrote of processes that crashed
         if: always()
         run: |
-          ls -la ~/Library/Logs/DiagnosticReports || true
-          for f in $(ls ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -4); do echo "== $f"; head -c 14000 "$f"; echo; done
+          for f in ~/Library/Logs/DiagnosticReports/Electron*.ips; do
+            [ -f "$f" ] || continue
+            echo "== $f"
+            python3 - "$f" <<'P'
+          import json, sys
+          text = open(sys.argv[1]).read()
+          r = json.loads(text[text.index('\n'):])
+          print('uptime', r.get('uptime'), 'launch', r.get('procLaunch'), 'crash', r.get('captureTime'))
+          print('exception', json.dumps(r.get('exception')), json.dumps(r.get('termination')), r.get('vmRegionInfo', '')[:900])
+          print('asi', json.dumps(r.get('asi')))
+          images = r['usedImages']
+          t = r['threads'][r['faultingThread']]
+          print('thread', t.get('name'), t.get('queue'))
+          print('registers', json.dumps({k: hex(v['value']) for k, v in t.get('threadState', {}).items() if isinstance(v, dict) and 'value' in v}))
+          for f in t['frames'][:60]:
+              i = images[f['imageIndex']]
+              print('  ', i.get('name'), hex(f['imageOffset']), f.get('symbol', ''), f.get('symbolLocation', ''))
+          P
+          done
