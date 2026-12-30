@@ -272,7 +272,7 @@ async function signIn(page: Page): Promise<void> {
 }
 
 // What the app has of the account at `server`.
-const onServer = (data: string) => ofServer(data, origin)
+const onServer = (data: string, at = origin) => ofServer(data, at)
 
 const server = standIn()
 const other = standIn()
@@ -1488,7 +1488,7 @@ test('the kept spaces: their engine answers the page alone, comes back by itself
   // Not what the person was shown: the page hears of it, and nothing of theirs is gone.
   writeFileSync(join(kept, 'engine', 'other'), '')
   const cookies = () => run.electron.evaluate(({ session }, partition) => session.fromPartition(partition).cookies.get({}).then((all) => all.map(({ name, value }) => `${name}=${value}`).sort()), partitions.get(run)!)
-  const file = () => readFileSync(onServer(own.data).credential, 'utf8')
+  const file = () => readFileSync(onServer(own.data, at).credential, 'utf8')
   const untouched = [await cookies(), file()]
   const said = (more: object) => page.evaluate((more) => {
     const { petalbookShell: shell } = globalThis as unknown as { petalbookShell: { calls: string[]; call(name: string, payload?: unknown): Promise<unknown> } }
