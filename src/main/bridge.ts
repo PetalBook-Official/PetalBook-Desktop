@@ -6,6 +6,7 @@ import type { Begun, External, Finished, Renewed, Way } from './appSignIn.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
+import type { Notice } from './notices.ts'
 import { givenAgain, givenExternal } from './providerSignIn.ts'
 import type { TitleBar } from './titleBar.ts'
 
@@ -47,6 +48,8 @@ export interface BridgeHost {
   openWindow(url: string): void
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
+  // Has the system show it; a click leads the place of the calling window there.
+  showNotice(notice: Notice): void
   places(): Promise<PlaceEntry[]>
   // Shows the other place, at a path of the interface or its start page. Rejects when
   // that cannot be, with every window as it was.
@@ -64,6 +67,8 @@ export interface BridgeHost {
   // Through a provider, in the system's browser.
   external?(way: Way): Promise<External>
   renewSession?(): Promise<Renewed>
+  // Whether the person wants notices, and what the bell counts.
+  watchNotices?(on: boolean, unread: number): void
   // Resolves when nobody is signed in there any more.
   signOut?(keep: boolean, changes?: Changes): Promise<void>
   // Of a server's window whose spaces can be kept on this device. They reject with
@@ -94,6 +99,8 @@ export interface BridgeHost {
 }
 
 const maxTitle = 300
+// Of a notice, in UTF-16 units: 200 characters may be twice as many.
+const notice = { id: 100, title: 400, body: 400, path: 500 }
 
 class Denied extends Error {}
 
@@ -232,6 +239,17 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     const value = fields(payload, { path: maxPath, title: maxTitle })
     path(value.path, origin)
     host.setTitle(value.title)
+  },
+  'notify.show': (host, payload) => {
+    const { id, title, body, path } = fields(payload, notice)
+    if (!id || !title) throw new Denied('id and title must not be empty.')
+    if (!isPage(path)) throw new Denied('path must be an address of the interface.')
+    host.showNotice({ id, title, body, path })
+  },
+  'notify.watch': (host, payload) => {
+    const { on, unread } = exactly(payload, ['on', 'unread'])
+    if (typeof on !== 'boolean' || !Number.isInteger(unread) || (unread as number) < 0) throw new Denied('on must be true or false, and unread a count.')
+    host.watchNotices!(on, unread as number)
   },
   'theme.set': (host, payload) => {
     const { mode } = fields(payload, { mode: 6 })

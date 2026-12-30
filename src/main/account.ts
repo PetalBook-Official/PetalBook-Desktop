@@ -24,6 +24,8 @@ export interface Account {
   // Resolves when no write is on its way to the server.
   idle(limit: number): Promise<void>
   flush(): Promise<void>
+  // What the server answers to the signed-in person; null when it does not.
+  read(path: string): Promise<unknown>
   // Before its first window: ends a sign-out the app was ended in. The server is
   // then told of those it has not heard of, and asked for a new session when the
   // page's is old; nothing waits for that.
@@ -224,6 +226,14 @@ export function accountPlace({ server, webRoot, lang, downloads, credential: sig
     place: { id: 'account', session: ses, origin: () => server, keepsSpaces: engine !== null },
     idle: carrier.idle,
     flush,
+    async read(path) {
+      try {
+        const answer = await ses.fetch(`${server}${path}`, { credentials: 'include', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(20_000), bypassCustomProtocolHandlers: true })
+        return answer.ok ? await answer.json() : null
+      } catch {
+        return null
+      }
+    },
     async start() {
       await resume(leaving)
       const unfinished = await engine?.unfinished()
