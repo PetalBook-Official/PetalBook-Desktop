@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { closeSync, createReadStream, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Channel } from './list.ts'
 
 export interface Kept {
   file: string
@@ -23,8 +24,9 @@ export interface Trial {
 
 export interface UpdateRecord {
   v: 1
-  // Of the last list that was believed.
-  serial: number
+  // Of the last list that was believed, for each channel: a candidate and its
+  // version look at different ones.
+  serials: Partial<Record<Channel, number>>
   checkedAt?: number
   // Versions not offered again.
   left: string[]
@@ -44,10 +46,10 @@ export const updatesFolder = (root: string) => join(root, 'updates')
 const fileOf = (folder: string) => join(folder, 'state.json')
 
 export function loadRecord(folder: string): UpdateRecord {
-  const empty: UpdateRecord = { v: 1, serial: 0, left: [], failures: {} }
+  const empty: UpdateRecord = { v: 1, serials: {}, left: [], failures: {} }
   try {
     const value = JSON.parse(readFileSync(fileOf(folder), 'utf8')) as UpdateRecord
-    if (value?.v !== 1 || !Number.isSafeInteger(value.serial) || !Array.isArray(value.left) || typeof value.failures !== 'object') return empty
+    if (value?.v !== 1 || typeof value.serials !== 'object' || value.serials === null || !Object.values(value.serials).every(Number.isSafeInteger) || !Array.isArray(value.left) || typeof value.failures !== 'object') return empty
     const { trial } = value
     if (trial && (typeof trial.version !== 'string' || typeof trial.from !== 'string' || !Number.isInteger(trial.starts) || !Number.isInteger(trial.backs))) delete value.trial
     return value

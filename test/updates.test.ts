@@ -15,7 +15,7 @@ import { updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
-import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
+import { type Channel, choose, compareVersions, isVersion, type List, maxSerial, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
@@ -49,8 +49,8 @@ async function server(t: TestContext) {
   })
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
   t.after(() => (http.closeAllConnections(), http.close()))
-  const publish = (serial: number, releases: [string, Package[]][], by: KeyObject = key) =>
-    files.set('updates.json', Buffer.from(signList({ v: 1, serial, releases: releases.map(([version, packages]) => ({ version, date: '2027-01-01', packages })) }, by)))
+  const publish = (serial: number, releases: [string, Package[]][], by: KeyObject = key, channel: Channel = 'stable') =>
+    files.set('updates.json', Buffer.from(signList({ v: 1, channel, serial, releases: releases.map(([version, packages]) => ({ version, date: '2027-01-01', packages })) }, by)))
   return { files, seen, publish, address: `http://127.0.0.1:${(http.address() as AddressInfo).port}` }
 }
 
@@ -122,9 +122,16 @@ const next = randomBytes(300_000)
 test('versions, and which release is taken', () => {
   assert.ok(compareVersions('1.10.0', '1.9.9') > 0)
   assert.equal(compareVersions('14', '14.0'), 0)
+  // A candidate comes before its version, and is for candidates only.
+  const ordered = ['1.1.9', '1.2.0-rc.2', '1.2.0-rc.10', '1.2.0', '1.2.1-rc.1']
+  assert.deepEqual(ordered.toReversed().sort(compareVersions), ordered)
+  assert.equal(compareVersions('1.2.0-rc.2', '1.2.0-rc.2'), 0)
+  for (const version of ['1.2.0', '1.2.0-rc.1']) assert.ok(isVersion(version))
+  for (const version of ['1.2', '1.2.0-rc', '1.2.0-rc.0', '1.2.0-rc.01', '1.2.0-beta.1', '1.2.0-rc.1.2']) assert.ok(!isVersion(version), version)
   const a = pack('a', next)
   const list: List = {
     v: 1,
+    channel: 'stable',
     serial: 1,
     releases: [
       { version: '1.1.0', date: '', packages: [a] },
@@ -140,12 +147,12 @@ test('versions, and which release is taken', () => {
 })
 
 test('a list is believed only with a signature of a known key over exactly its text', () => {
-  const list: List = { v: 1, serial: 3, releases: [{ version: '1.1.0', date: 'x', packages: [pack('a.exe', next)] }] }
+  const list: List = { v: 1, channel: 'stable', serial: 3, releases: [{ version: '1.1.0', date: 'x', packages: [pack('a.exe', next)] }] }
   const text = signList(list, key)
   const known = [publicHalf(key)]
-  assert.deepEqual(readList(text, known), list)
-  assert.deepEqual(readList(text, [publicHalf(pair()), ...known]), list)
-  const refused = (value: string, keys = known) => assert.throws(() => readList(value, keys), Refused)
+  assert.deepEqual(readList(text, known, 'stable'), list)
+  assert.deepEqual(readList(text, [publicHalf(pair()), ...known], 'stable'), list)
+  const refused = (value: string, keys = known) => assert.throws(() => readList(value, keys, 'stable'), Refused)
   refused(text, [publicHalf(pair())])
   refused(text, [])
   refused(text.replace('1.1.0', '1.2.0'))
@@ -160,6 +167,15 @@ test('a list is believed only with a signature of a known key over exactly its t
   refused(odd({ sha512: 'aa' }))
   refused(signList({ ...list, v: 2 } as unknown as List, key))
   refused(signList({ ...list, serial: 0 }, key))
+  // With a number that high no later list would ever be taken.
+  assert.equal(readList(signList({ ...list, serial: maxSerial }, key), known, 'stable').serial, maxSerial)
+  refused(signList({ ...list, serial: maxSerial + 1 }, key))
+  // Signed, but for the other channel, or for none.
+  refused(signList({ ...list, channel: 'beta' }, key))
+  assert.equal(readList(signList({ ...list, channel: 'beta' }, key), known, 'beta').channel, 'beta')
+  refused(signList({ ...list, channel: undefined } as unknown as List, key))
+  // A candidate has no place in the list of the others.
+  refused(signList({ ...list, releases: [{ ...list.releases[0]!, version: '1.1.0-rc.1' }] }, key))
   refused(signList({ ...list, releases: [{ ...list.releases[0]!, version: '1.1' }] }, key))
 })
 
@@ -215,6 +231,25 @@ test('a wrongly signed list, an older one and a redirect are refused; what is re
   assert.deepEqual(elsewhere.seen, [])
 })
 
+test('each channel has its own numbers: from a candidate to the version and back', async (t) => {
+  const dir = folderFor(t)
+  const s = await server(t)
+  s.publish(40, [['1.2.0', [pack('a', next)]], ['1.2.0-rc.1', [pack('b', next)]]], key, 'beta')
+  const candidate = updater(dir, s.address, { running: '1.2.0-rc.1', installer: null })
+  assert.deepEqual([(await candidate.look()).next, candidate.updates.state().problem], ['1.2.0', null])
+  s.publish(7, [['1.2.1', [pack('a', next)]], ['1.2.0', [pack('b', next)]]])
+  const stable = updater(dir, s.address, { running: '1.2.0', installer: null })
+  assert.deepEqual([(await stable.look()).next, stable.updates.state().problem], ['1.2.1', null])
+  // Neither forgets its own, also when only the list still knows it.
+  for (const lost of [false, true]) {
+    if (lost) rmSync(join(dir, 'state.json'))
+    s.publish(6, [['1.2.2', [pack('a', next)]]])
+    assert.equal((await updater(dir, s.address, { running: '1.2.0', installer: null }).look()).problem, 'refused')
+    s.publish(39, [['1.3.0-rc.1', [pack('a', next)]]], key, 'beta')
+    assert.equal((await updater(dir, s.address, { running: '1.2.0-rc.1', installer: null }).look()).problem, 'refused')
+  }
+})
+
 test('a package that is not the one of the list is deleted and never handed on', async (t) => {
   const dir = folderFor(t)
   const s = await server(t)
@@ -226,7 +261,7 @@ test('a package that is not the one of the list is deleted and never handed on',
     const u = updater(dir, s.address)
     assert.deepEqual([(await u.look()).step, u.updates.state().problem], ['none', 'refused'])
     assert.deepEqual(u.installer.done, [])
-    assert.deepEqual(readdirSync(dir).sort(), ['list.json', 'state.json'])
+    assert.deepEqual(readdirSync(dir).sort(), ['list-stable.json', 'state.json'])
   }
   // Truncated by the server, which says so little.
   s.files.set('new.exe', next.subarray(0, 5000))
@@ -252,14 +287,14 @@ test('an interrupted download goes on where it stopped, also in the next run', a
   // What is on the disk was damaged meanwhile: once more, from the start.
   const other = folderFor(t)
   writeFileSync(join(other, '1.1.0.exe.part'), randomBytes(100))
-  writeFileSync(join(other, 'list.json'), readFileSync(join(dir, 'list.json')))
+  writeFileSync(join(other, 'list-stable.json'), readFileSync(join(dir, 'list-stable.json')))
   assert.equal((await updater(other, s.address).look()).step, 'ready')
   assert.deepEqual(s.seen.slice(-2).map((x) => x.range), ['bytes=100-', undefined])
 
   // A server that knows no ranges sends it all.
   const third = folderFor(t)
   writeFileSync(join(third, '1.1.0.exe.part'), next.subarray(0, 100))
-  writeFileSync(join(third, 'list.json'), readFileSync(join(dir, 'list.json')))
+  writeFileSync(join(third, 'list-stable.json'), readFileSync(join(dir, 'list-stable.json')))
   s.files.set('new.exe', (_request, response) => void response.end(next))
   assert.equal((await updater(third, s.address).look()).step, 'ready')
 })
@@ -380,7 +415,7 @@ test('a second start that fails while the app runs goes back at once; quitting e
   const kept = join(dir, 'running.exe')
   const trial = (starts: number) => {
     writeFileSync(kept, old)
-    saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts, backs: 0, previous: { file: kept, sha512: sha(old) } } })
+    saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts, backs: 0, previous: { file: kept, sha512: sha(old) } } })
   }
   const run = () => updater(dir, 'http://127.0.0.1:1', { running: '1.1.0' })
   trial(1)
@@ -417,7 +452,7 @@ test('Restart where the app says that it cannot start is a second start', async 
   const kept = join(dir, 'running.exe')
   writeFileSync(kept, old)
   const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0, previous: { file: kept, sha512: sha(old) } }
-  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial })
+  saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial })
   const { updates } = updater(dir, 'http://127.0.0.1:1', { running: '1.1.0' })
   // Nothing has failed yet.
   updates.startedOver()
@@ -435,7 +470,7 @@ test('while the running version is on trial nothing touches its way back', async
   s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
-  saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.0.0', from: '0.9.0', starts: 1, backs: 0, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { version: '1.0.0', from: '0.9.0', starts: 1, backs: 0, previous: { file, sha512: sha(old) } } })
   const u = updater(dir, s.address)
   assert.equal((await u.look()).step, 'none')
   // Whoever asks is not told that there is none.
@@ -469,7 +504,7 @@ test('going back ends when the app cannot replace itself', async (t) => {
   const dir = folderFor(t)
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
-  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, backs: 0, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, backs: 0, previous: { file, sha512: sha(old) } } })
   // As src/main/updates/atStart.ts does, each round a start of the app.
   const start = async () => {
     const record = loadRecord(dir)
@@ -490,7 +525,7 @@ test('a version that does not start and has no way back takes the repaired one',
   const previous = { file: '/nowhere/running.exe', sha512: sha(old) }
   for (const way of [{ backs: 0 }, { backs: 2, previous }]) {
     const dir = folderFor(t)
-    saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, ...way } })
+    saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, ...way } })
     const u = updater(dir, s.address, { running: '1.1.0' })
     u.updates.failed()
     assert.deepEqual([(await u.look()).step, u.updates.state().next], ['ready', '1.1.1'])
@@ -507,7 +542,7 @@ test('while a way back is kept the list is not asked for every minute, and soon 
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
   const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0 }
-  saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { ...trial, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { ...trial, previous: { file, sha512: sha(old) } } })
   const u = updater(dir, s.address, { running: '1.1.0' })
   assert.equal((await u.look()).step, 'none')
   assert.deepEqual(u.clock.pending(), [periods.usual])
@@ -517,7 +552,7 @@ test('while a way back is kept the list is not asked for every minute, and soon 
 
   // Without a way back too, a start that may still turn out good is waited for.
   const other = folderFor(t)
-  saveRecord(other, { v: 1, serial: 0, left: [], failures: {}, trial })
+  saveRecord(other, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial })
   const v = updater(other, s.address, { running: '1.1.0' })
   v.updates.started()
   assert.equal((await v.look()).step, 'none')
@@ -943,7 +978,7 @@ test('Windows: the app opened while its installer is at work gives way, and only
   const asked = join(dir, 'start')
   const way = (running: string, busy: string | null, over = {}, later = 0) => {
     rmSync(asked, { force: true })
-    const record = { v: 1 as const, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 0, backs: 0, previous, ...over } }
+    const record = { v: 1 as const, serials: {}, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 0, backs: 0, previous, ...over } }
     saveRecord(dir, record)
     const gives = givesWay(dir, record, running, busy === null ? undefined : (file) => file === busy, Date.now() + later)
     // Then the installer is told to open the app.
@@ -961,7 +996,7 @@ test('Windows: the app opened while its installer is at work gives way, and only
   // Opened by the window of an update that did not take place, which runs from the
   // installer's file.
   assert.equal(givesWay(dir, loadRecord(dir), '1.1.0', () => true, Date.now(), ['PetalBook.exe', '--updated']), false)
-  assert.equal(givesWay(dir, { v: 1, serial: 1, left: [], failures: {} }, '1.0.0', () => true), false)
+  assert.equal(givesWay(dir, { v: 1, serials: {}, left: [], failures: {} }, '1.0.0', () => true), false)
   // A file that is not there, or merely is, is no installer at work.
   assert.equal(way('1.0.0', null), false)
   writeFileSync(installer, old)
@@ -1047,18 +1082,18 @@ test('where updates come from: https, or this computer for a development build',
 
 test('the list as the script makes it', (t) => {
   const dir = folderFor(t)
-  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-arm64.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
+  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-x64.zip', 'PetalBook-1.1.0-mac-universal.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
     writeFileSync(join(dir, name), name)
   const packages = packagesIn(dir, '1.1.0', '13.0')
-  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['win', 'x64', undefined]])
-  const one = withRelease(null, { version: '1.1.0', date: '2027-01-01', packages })
-  const two = withRelease(one, { version: '1.2.0', date: '2027-01-02', packages })
+  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['mac', 'x64', '13.0'], ['win', 'x64', undefined]])
+  const one = withRelease(null, { version: '1.1.0', date: '2027-01-01', packages }, 'stable')
+  const two = withRelease(one, { version: '1.2.0', date: '2027-01-02', packages }, 'stable')
   assert.deepEqual([two.serial, two.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])
-  assert.throws(() => withRelease(two, two.releases[0]!), /already/)
-  assert.throws(() => withRelease(two, { version: '1.3.0', date: '', packages: [] }), /no packages/)
+  assert.throws(() => withRelease(two, two.releases[0]!, 'stable'), /already/)
+  assert.throws(() => withRelease(two, { version: '1.3.0', date: '', packages: [] }, 'stable'), /no packages/)
   const three = withoutRelease(two, '1.2.0')
   assert.deepEqual([three.serial, three.releases.length], [3, 1])
-  assert.deepEqual(readList(signList(three, key), [publicHalf(key)]), three)
+  assert.deepEqual(readList(signList(three, key), [publicHalf(key)], 'stable'), three)
 })
 
 test('the script changes the key: the old list is read with the old public half', (t) => {
@@ -1078,6 +1113,11 @@ test('the script changes the key: the old list is read with the old public half'
   assert.match(refused.stderr, /--old-key/)
   const second = add('new.pem', '1.2.0', 'l2.json', '--list', at('l1.json'), '--old-key', publicHalf(before))
   assert.deepEqual([second.status, second.stderr], [0, ''])
-  const list = readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(now)])
+  // An app that knows only the old key still takes a list signed with both.
+  assert.throws(() => readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(before)], 'stable'), Refused)
+  const both = add('new.pem', '1.2.0', 'l3.json', '--list', at('l1.json'), '--second-key', at('old.pem'))
+  assert.deepEqual([both.status, both.stderr], [0, ''])
+  for (const known of [before, now]) assert.equal(readList(readFileSync(at('l3.json'), 'utf8'), [publicHalf(known)], 'stable').serial, 2)
+  const list = readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(now)], 'stable')
   assert.deepEqual([list.serial, list.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])
 })

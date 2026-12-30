@@ -25,6 +25,7 @@
     "test:update": "npm run electron && node --test --test-timeout=3600000 \"test/update/*.test.ts\"",
     "start": "npm run electron && npm run build && electron .",
     "package": "npm run electron && npm run build && electron-builder --config electron-builder.json --publish never",
+    "package:signed": "npm run electron && npm run build && electron-builder --config electron-builder.signed.cjs --publish never",
     "smoke": "node scripts/smoke.ts",
     "icons": "npm run electron && electron --ozone-platform=headless scripts/icons.cjs",
     "icons:dev": "npm run electron && electron --ozone-platform=headless scripts/icons-dev.cjs"

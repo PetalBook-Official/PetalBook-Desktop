@@ -1,0 +1,195 @@
+# Publishes a release to the address the app looks at (docs/updates.md). It starts
+# when a release is published on GitHub, and by hand to repeat that, or to withdraw
+# the version: choose the tag under "Use workflow from". The environment "release" lets in tags v* only, and
+# nothing else reads its secrets. No package of npm runs here.
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      withdraw:
+        description: Withdraw this version instead, and go back to the one before
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One at a time, as a version goes to both channels; a run under way is never stopped.
+# Of several that wait GitHub keeps the last one: start the others again by hand.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      attestations: read
+      # For the private network: it takes this run's own proof, and no lasting secret.
+      id-token: write
+    env:
+      TAG: ${{ github.ref_name }}
+      WITHDRAW: ${{ inputs.withdraw == true }}
+    steps:
+      - name: Check that this is a version tag
+        run: '[[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "Start this from a tag like v1.2.3 or v1.2.3-rc.1"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo "$TAG is not on main"; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check the settings
+        env:
+          UPDATES_KEY: ${{ secrets.UPDATES_KEY }}
+          UPDATES_SECOND_KEY: ${{ secrets.UPDATES_SECOND_KEY }}
+          UPLOAD_HOST: ${{ secrets.UPLOAD_HOST }}
+          UPLOAD_PORT: ${{ secrets.UPLOAD_PORT }}
+          UPLOAD_USER: ${{ secrets.UPLOAD_USER }}
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
+          UPLOAD_HOST_KEY: ${{ secrets.UPLOAD_HOST_KEY }}
+          TAILSCALE_CLIENT_ID: ${{ secrets.TAILSCALE_CLIENT_ID }}
+          TAILSCALE_AUDIENCE: ${{ secrets.TAILSCALE_AUDIENCE }}
+          TAILSCALE_TAG: ${{ secrets.TAILSCALE_TAG }}
+        run: node scripts/publish.ts settings
+      # Also the signed lists kept with earlier releases: the numbers go on from them
+      # if the server has lost its list.
+      - name: Fetch the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          IFS=$'\t' read -r draft prerelease < <(gh release view "$TAG" --json isDraft,isPrerelease --jq '[.isDraft, .isPrerelease] | @tsv')
+          [ "$draft" = false ] || { echo "The release $TAG is not published"; exit 1; }
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          mkdir "$RUNNER_TEMP/files" "$RUNNER_TEMP/earlier"
+          [ "$WITHDRAW" = true ] || gh release download "$TAG" --dir "$RUNNER_TEMP/files" --pattern 'PetalBook-*' --pattern SHA256SUMS
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.draft | not) | .assets[] | select(.name | test(\"^updates-(stable|beta)[.]json$\")) | [.id, .name] | @tsv" > "$RUNNER_TEMP/lists"
+          while IFS=$'\t' read -r id name; do
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$id" > "$RUNNER_TEMP/earlier/$id-$name"
+          done < "$RUNNER_TEMP/lists"
+      # Whoever can change a release's files cannot make this proof.
+      - name: Check that our build made the files from this tag
+        if: env.WITHDRAW != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for file in "$RUNNER_TEMP"/files/PetalBook-*; do
+            gh attestation verify "$file" --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/build.yml" --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+      # The runner is a passing guest there, and its tag reaches one port of one host.
+      - name: Join the private network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_CLIENT_ID }}
+          audience: ${{ secrets.TAILSCALE_AUDIENCE }}
+          tags: ${{ secrets.TAILSCALE_TAG }}
+          use-cache: false
+          log-mode: quiet
+      - name: Sign, upload and read back
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          UPDATES_KEY: ${{ secrets.UPDATES_KEY }}
+          UPDATES_SECOND_KEY: ${{ secrets.UPDATES_SECOND_KEY }}
+          UPDATES_OLD_KEY: ${{ vars.UPDATES_OLD_KEY }}
+          UPDATES_NEW_KEY_FOR: ${{ vars.UPDATES_NEW_KEY_FOR }}
+          UPLOAD_HOST: ${{ secrets.UPLOAD_HOST }}
+          UPLOAD_PORT: ${{ secrets.UPLOAD_PORT }}
+          UPLOAD_USER: ${{ secrets.UPLOAD_USER }}
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
+          UPLOAD_HOST_KEY: ${{ secrets.UPLOAD_HOST_KEY }}
+        run: |
+          common=(--earlier "$RUNNER_TEMP/earlier" --to sftp --out "$RUNNER_TEMP/signed")
+          if [ "$WITHDRAW" = true ]; then
+            node scripts/publish.ts --withdraw --tag "$TAG" "${common[@]}"
+          else
+            node scripts/publish.ts --tag "$TAG" --prerelease "$PRERELEASE" --files "$RUNNER_TEMP/files" "${common[@]}"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-lists
+          path: ${{ runner.temp }}/signed/updates-*.json
+          if-no-files-found: error
+
+  # The website shows version and sizes. Whatever happens here, the release is out.
+  site:
+    name: Renew the website
+    if: ${{ !contains(github.ref_name, '-rc.') }}
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    permissions: {}
+    env:
+      COMPLETE: ${{ secrets.SITE_APP_CLIENT_ID != '' && secrets.SITE_APP_KEY != '' }}
+    steps:
+      # For this one repository and right, and for an hour at most.
+      - name: Get access to the website's workflow
+        id: access
+        if: env.COMPLETE == 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.SITE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SITE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: PetalBook-Site
+          permission-actions: write
+      - name: Start it
+        id: start
+        if: steps.access.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.access.outputs.token }}
+          SITE: ${{ github.repository_owner }}/PetalBook-Site
+        run: gh workflow run publish.yml --repo "$SITE" --field mode=release
+      - name: Say what happened
+        env:
+          STARTED: ${{ steps.start.outcome }}
+        run: |
+          if [ "$STARTED" = success ]; then echo "The website is being renewed." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          why="its start failed (see the steps above)"
+          [ "$COMPLETE" = true ] || why="SITE_APP_CLIENT_ID or SITE_APP_KEY is missing in the environment \"release\""
+          echo "::warning::The release is out, but the website was not renewed: $why"
+          printf '**The release is out, but the website was not renewed:** %s. Start "Publish" of PetalBook-Site by hand, mode "release".\n' "$why" >> "$GITHUB_STEP_SUMMARY"
+
+  # Apart, so that the job with the keys cannot write to the repository.
+  attach:
+    name: Keep the list with the release
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-lists
+      - name: Attach the signed lists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir before
+          gh release download "$TAG" --pattern 'updates-*.json' --dir before 2> /dev/null || true
+          for file in updates-*.json; do
+            if cmp -s "before/$file" "$file"; then echo "$file: there already"; else gh release upload "$TAG" "$file" --clobber; fi
+          done

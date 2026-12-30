@@ -13,8 +13,8 @@ const sent = ['accept', 'accept-encoding', 'cache-control', 'host', 'pragma', 'r
 export async function makeUpdates(root: string, changed: (state: UpdateState) => void): Promise<Updates | null> {
   if (!__UPDATES__) return null
   const os: Os = process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'win' : 'linux'
-  // A Mac app for Intel that runs translated stays what it is.
-  const arch = process.arch
+  // A Mac app for Intel that runs translated on Apple silicon becomes the one for it.
+  const arch = os === 'mac' && app.runningUnderARM64Translation ? 'arm64' : process.arch
   const running = app.getVersion()
   // In memory; its cookies are neither kept nor sent.
   const ses = session.fromPartition('updates', { cache: false })

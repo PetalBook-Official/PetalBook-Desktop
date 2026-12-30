@@ -25,7 +25,7 @@ const served = join(dir, 'served')
 const data = join(dir, 'data')
 const home = join(dir, 'home')
 const app = join(dir, 'My PetalBook.AppImage')
-const list: List = { v: 1, serial: 0, releases: [] }
+const list: List = { v: 1, channel: 'stable', serial: 0, releases: [] }
 const requests: { url: string; headers: IncomingHttpHeaders }[] = []
 const http = createServer((request, response) => {
   requests.push({ url: request.url!, headers: request.headers })
