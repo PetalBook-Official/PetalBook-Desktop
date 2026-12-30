@@ -51,6 +51,8 @@ const close = (run: Run, id: number) => run.electron.evaluate(({ BrowserWindow }
 test('New Window: the same place, a little lower and to the right, of the same size', async (t) => {
   const { run } = await start(t)
   await newPage(run.page, 'Here')
+  // Small enough that the next one has room on any screen.
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setBounds({ x: 60, y: 60, width: 800, height: 500 }))
   const [first] = await windows(run)
   const second = await added(run, () => newWindow(run))
   await count(run, 2)

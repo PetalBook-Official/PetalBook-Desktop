@@ -15,7 +15,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +73,8 @@ jobs:
           npm run smoke -- --exe /opt/PetalBook/petalbook
       - name: Test the running app
         if: matrix.os != 'linux'
-        timeout-minutes: 15
+        # All of them take some 25 minutes on the slowest runner, the Intel Mac.
+        timeout-minutes: 40
         run: npm run test:app
 
   release:

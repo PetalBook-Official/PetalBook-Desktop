@@ -49,10 +49,8 @@ test('the menu’s Settings tells the page to open them', async () => {
     ;(window as unknown as { petalbookShell: { on(n: string, h: (p: unknown) => void): void } }).petalbookShell.on('menu.command', (p) => got.push(p))
   })
   await until(() => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.enabled), 'the item on')
-  await run.electron.evaluate(({ Menu }) => {
-    const file = Menu.getApplicationMenu()?.items.find((i) => i.label === 'File')
-    file?.submenu?.items.find((i) => i.label === 'Settings…')?.click()
-  })
+  // By its id: on macOS it is in the app's own menu, elsewhere under File.
+  await run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('settings')!.click())
   const got = () => run.page.evaluate(() => (window as unknown as { got: unknown[] }).got)
   await until(async () => (await got()).length > 0, 'the command')
   assert.deepEqual(await got(), [{ id: 'preferences' }])
