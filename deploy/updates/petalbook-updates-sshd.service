@@ -1,0 +1,22 @@
+# /etc/systemd/system/petalbook-updates-sshd.service
+[Unit]
+Description=Upload of PetalBook's updates (sshd of its own)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+# Never without the volume: the files would go to the host's own disk.
+RequiresMountsFor=/srv/petalbook-updates
+AssertPathIsMountPoint=/srv/petalbook-updates
+
+[Service]
+ExecStartPre=/usr/sbin/sshd -t -f /etc/petalbook-updates/sshd_config
+ExecStart=/usr/sbin/sshd -D -f /etc/petalbook-updates/sshd_config
+# The private network's address may come later than this.
+Restart=on-failure
+RestartSec=10
+# sshd's own folder, shared with the host's: kept when this one stops.
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

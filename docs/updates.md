@@ -37,11 +37,8 @@ to release it: a version that cannot update itself would stay behind for good.
 - For trials `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
   at build time replaces the file. It takes this computer's own address only and
   marks the build as a development build, which a release refuses.
-- Several keys may be listed, so that a new one can be brought in: first a
-  version that knows both, then lists signed with the new one. The first of those
-  is made from the last list of the old key: `--key <new key> --list <the current
-  updates.json> --old-key <public half of the old key>`. The numbers go on that way;
-  a list begun anew would be refused as older.
+- Several keys may be listed, so that a new one can be brought in (below, "Changing the
+  key").
 
 ## The list
 
@@ -57,6 +54,7 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 ```json
 {
   "v": 1,
+  "channel": "stable",
   "serial": 12,
   "releases": [
     {
@@ -73,12 +71,14 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 
 - A package is at `<address>/<name>`; a name holds letters, digits, `.`, `_`
   and `-` only.
-- `serial` grows with every list. A list with a smaller one than the app has seen
+- `channel` is `stable` or `beta`. A list is taken only by apps of that channel, so one
+  that is copied to the other address is refused.
+- `serial` grows with every list, in each channel by itself, up to 1,000,000. A list with a smaller one than the app has seen
   is refused. The app knows the number from its own state and from the last list,
   which it keeps, so losing one of them does not matter.
 - A version is three numbers, or a candidate for them (`1.2.0-rc.1`), which comes
   before `1.2.0`. Only one higher than the running one is taken, and this is looked at
-  again just before it is installed. A candidate is offered to candidates only.
+  again just before it is installed. Candidates are in the list of `beta` only.
 - `system`, when given, is the oldest system version it runs on; an older system
   is offered the newest release that suits it.
 - The list names the newest release and the one before; older ones leave it with their
@@ -274,26 +274,34 @@ Only this menu item, chosen by a person, answers with a message box.
 2. `build.yml` builds, tests and signs, and makes a **draft** on GitHub with the
    packages and `SHA256SUMS`; a candidate is marked as a pre-release. Nobody sees it yet.
 3. Try the packages, write the text, press **Publish**. This is the only step by hand.
-4. `publish.yml` starts by itself. A pre-release goes to `beta`, a release to `stable`.
-   It
+4. `publish.yml` starts by itself. A pre-release goes to `beta`. A release goes to
+   `stable`, and then to `beta` too, so that those who try candidates get it; only if a
+   later candidate is out does `beta` stay as it is. For each channel it
    - checks the tag (on main), the files (all systems, `SHA256SUMS`), that the version
-     is higher than the one in the channel, and that the signing key is one the app knows;
+     is higher than the one in the channel, that `build.yml` made the files from this tag
+     (GitHub's attestation), and that this version and the one before know the signing key;
    - uploads the packages and reads them back through the public address with the
      app's own code;
    - signs the list and puts it in place with one rename. From here the apps see it;
    - then turns the fixed download addresses (below) to this version, all in one step;
-   - reads the list and these addresses back, removes all but this version and the one before, and attaches
-     the list to the release on GitHub.
+   - reads the list and these addresses back and removes all but this version and the
+     one before.
+
+   At the end the signed lists are attached to the release on GitHub.
 
 **When it fails**, the version before stays in use until the list is replaced, and all is
 well after it. Start it again: Actions > Publish > Run workflow, and choose the
 **tag** under "Use workflow from". What is right already is not touched. A version that
-is out is not changed: a repair is a new version. To stop a bad one, publish a higher
-version. (`updateList.ts withdraw` takes a release out of the list; that list has to be
-signed and uploaded by hand.)
+is out is not changed: **files that differ need a new version number**, also after a
+failed run, because the caches in between keep a file for a year under its name.
+
+**To withdraw a version**: Actions > Publish > Run workflow, its tag, and tick
+"Withdraw". The list, the fixed addresses and `desktop.json` go back to the version
+before, in `beta` too. Whoever has it already keeps it; only a higher version reaches
+them, so publish one soon. If a channel has no version before, that is the only way.
 
 If the server has lost its list, the numbers go on from the lists attached to the
-releases. So keep these, and leave "immutable releases" off in the repository's
+releases (`updates-stable.json`, `updates-beta.json`). So keep these, and leave "immutable releases" off in the repository's
 settings, as the list is attached after publishing.
 
 **Fixed download addresses**, for the website: `<address>/download/mac`, `windows`,
@@ -312,7 +320,8 @@ Apple silicon.
 
 The same without GitHub, into a folder, with an address of this computer:
 `node scripts/publish.ts --tag v1.2.0 --prerelease false --files <folder> --to <folder>`
-with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script).
+with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script). The folder holds
+`stable` and `beta`.
 
 ## What has to be set up once
 
@@ -323,28 +332,38 @@ with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script).
    is in there no installed app can be updated again.
 2. **The server**: [`deploy/updates/`](../deploy/updates/README.md).
 3. **The private network** (Tailscale): a tag for the runner; an access rule that lets
-   this tag reach the server's ssh port and nothing else; a federated identity for
+   this tag reach the port of the updates' own sshd (2022) on that one host and nothing
+   else, not the host's own ssh; a federated identity for
    GitHub Actions with the scope `auth_keys` and this tag, for the subject of this
    repository's environment `release`. It takes the place of a lasting secret.
 4. **The website** (can be left out): a GitHub App of the organization with the one
    permission "Actions: Read and write", installed on the website's repository only.
 5. **GitHub**: the environments `release` and `signing`, both with "Selected branches and
    tags" and only the tag rule `v*`. Make them before the first tag: GitHub makes one
-   that is missing by itself, without the rule. A rule for tags `v*` in the repository
-   should say who may make, move and delete them.
+   that is missing by itself, without the rule. A ruleset for tags `v*` in the
+   repository with **Restrict creations**, updates and deletions, and only the owner
+   allowed past it: whoever can make such a tag reaches the environments.
+
+   Optional: **a required reviewer** on both environments. Then the owner presses
+   Approve before the keys can be used, once for the build and once each for publishing
+   and for renewing the website. It buys this: someone who can push a tag or publish a
+   release, with a stolen token for example, still cannot sign anything. It does not help
+   against someone who has the owner's own account.
 
 | Environment `release` | Secret | |
 |---|---|---|
 | `UPDATES_KEY` | yes | the everyday private key, the whole PEM file |
 | `UPLOAD_HOST` | yes | the server's name or IPv4 address in the private network |
-| `UPLOAD_PORT` | yes | only if it is not 22 |
+| `UPLOAD_PORT` | yes | the port of the updates' own sshd, 2022 |
 | `UPLOAD_USER` | yes | `petalbook-upload` |
 | `UPLOAD_KEY` | yes | the private ssh key of the account, without a passphrase |
-| `UPLOAD_HOST_KEY` | yes | the line of the server's `ssh_host_ed25519_key.pub` |
+| `UPLOAD_HOST_KEY` | yes | the line of `/etc/petalbook-updates/ssh_host_ed25519_key.pub` |
 | `TAILSCALE_CLIENT_ID`, `TAILSCALE_AUDIENCE` | yes | of the federated identity |
 | `TAILSCALE_TAG` | yes | `tag:…` |
 | `SITE_APP_CLIENT_ID`, `SITE_APP_KEY` | yes | the client ID and a private key (the whole PEM file) of the GitHub App for the website; without them the website is not renewed |
-| `UPDATES_OLD_KEY` | variable | only while a key is replaced: the public half of the old one |
+| `UPDATES_SECOND_KEY` | yes | only while a key is changed: the private key before, which signs too |
+| `UPDATES_OLD_KEY` | variable | only after a key was stolen: its public half, to read the list in place |
+| `UPDATES_NEW_KEY_FOR` | variable | only as an exception: the one version (`1.2.0`) that may be published although the version before does not know the key |
 
 Names are secrets too because the logs of a public repository can be read by everyone.
 The workflow says at its start what is missing.
@@ -361,9 +380,24 @@ part of them it stops. **A stable release without a signed macOS package stops**
 that app could not update itself. Without a certificate updating works on Windows, but
 Smart App Control and some virus scanners stop unsigned installers.
 
-**The everyday key was stolen**: make a new one. The next version has the new and the
-spare one in `build/updates.json`; it is published with the spare one as `UPDATES_KEY`
-and the public half of the stolen one as `UPDATES_OLD_KEY`. Afterwards enter the new one
-and remove `UPDATES_OLD_KEY`.
+## Changing the key
+
+An app takes a list if it knows one of the keys that signed it. So a release stops when
+the version before knows none of them.
+
+**Planned**: enter the new key as `UPDATES_KEY` and the old one as
+`UPDATES_SECOND_KEY`, and write the new public half into `build/updates.json` in place
+of the old one. Lists are signed with both from then on, so that an app that was not
+opened for a long time still takes them. Leave the second key there as long as such
+apps should come along; an app that knows only the old key stays behind afterwards.
+
+**Stolen**: make a new key. The next version has the new and the spare one in
+`build/updates.json`; it is published with the spare one as `UPDATES_KEY` and the public
+half of the stolen one as `UPDATES_OLD_KEY`. Afterwards enter the new one as
+`UPDATES_KEY`, keep the spare one offline again and remove `UPDATES_OLD_KEY`. **An app that
+skipped that version** knows only the stolen and the spare key: it refuses lists that
+are signed with the new one alone, still believes the stolen one, and has to be
+installed again by hand. So say it on the website, and leave the release signed with the
+spare key in place for some days before the next one.
 
 Before a stable release go through the update rows of [the checklist](checklist.md).

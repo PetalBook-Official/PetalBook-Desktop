@@ -2,41 +2,68 @@
 
 [中文](README.zh-CN.md)
 
-What a server needs to hand out the app's updates: a folder, an account that may only
-put files there, and a static part of nginx. No program of ours runs on it. How a
-release gets there is in [`docs/updates.md`](../../docs/updates.md).
+What a server needs to hand out the app's updates: a volume, an account that may only
+put files there, an sshd for it, and a static part of nginx. No program of ours runs on
+it. Everything is **added beside** what the host runs already: no file of the host's own
+sshd, nginx or other services is changed. How a release gets there is in
+[`docs/updates.md`](../../docs/updates.md).
 
 | File | Goes to |
 |---|---|
-| `sshd.conf` | `/etc/ssh/sshd_config.d/petalbook-updates.conf` |
+| `sshd.conf` | `/etc/petalbook-updates/sshd_config` |
+| `petalbook-updates-sshd.service` | `/etc/systemd/system/` |
 | `nginx-http.conf` | nginx's `http` block, for example `/etc/nginx/conf.d/petalbook-updates.conf` |
-| `nginx-server.conf` | included in a `server` block of the updates' own name |
+| `nginx-server.conf` | included in a new `server` block of the updates' own name |
 
-## The folder and the account
+## The volume
 
-As root:
+**Not optional.** The upload account could otherwise fill the disk that the host's other
+services need. A file as a volume needs no free partition. Three versions of about 1 GB
+in each of the two channels, with some room, and later Android: 10 GB. As root:
+
+```sh
+fallocate -l 10G /var/lib/petalbook-updates.img
+mkfs.ext4 -q -m 0 /var/lib/petalbook-updates.img
+mkdir /srv/petalbook-updates
+echo '/var/lib/petalbook-updates.img /srv/petalbook-updates ext4 loop,nosuid,nodev,noexec,nofail 0 2' >> /etc/fstab
+systemctl daemon-reload && mount /srv/petalbook-updates
+```
+
+`nofail`: a fault of this volume does not stop the host's start. The sshd below does not
+start without it. A quota for the account on a file system that has quotas does as well.
+
+## The folder, the account and its sshd
 
 ```sh
 useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin petalbook-upload
-install -d -o root -g root -m 755 /srv/petalbook-updates /srv/petalbook-updates/desktop
+usermod -p '*' petalbook-upload
+install -d -o root -g root -m 755 /srv/petalbook-updates /srv/petalbook-updates/desktop /etc/petalbook-updates
 install -d -o petalbook-upload -g petalbook-upload -m 755 /srv/petalbook-updates/desktop/stable /srv/petalbook-updates/desktop/beta
-echo 'restrict <the public half of the upload key>' > /etc/ssh/petalbook-upload.keys
-chmod 644 /etc/ssh/petalbook-upload.keys
-sshd -t && systemctl reload ssh
+install -m 644 sshd.conf /etc/petalbook-updates/sshd_config
+install -m 644 petalbook-updates-sshd.service /etc/systemd/system/
+ssh-keygen -q -t ed25519 -N '' -f /etc/petalbook-updates/ssh_host_ed25519_key
+echo 'from="100.64.0.0/10,fd7a:115c:a1e0::/48",restrict <the public half of the upload key>' > /etc/petalbook-updates/authorized_keys
+chmod 644 /etc/petalbook-updates/authorized_keys
+# Then the host's address in the private network as ListenAddress in sshd_config.
+/usr/sbin/sshd -t -f /etc/petalbook-updates/sshd_config
+systemctl daemon-reload && systemctl enable --now petalbook-updates-sshd
 ```
 
+- **An sshd of its own**, on port 2022 of the private address only: it lets in this one
+  account, has its own host key, and stops or fails without touching the host's ssh. The
+  access rule of the private network opens this port for the workflow and no other,
+  so the workflow never reaches the host's own ssh, where other accounts are.
+- `usermod -p '*'`: no password, but not "locked" either; sshd refuses a locked account
+  even with a key. The host's own sshd finds no key for it, as it has no home.
+- `from=` holds the addresses of Tailscale; another private network has others.
 - `/srv/petalbook-updates` and `desktop` stay root's: sshd refuses a chroot that
   others can write to, and the account can make no other folder.
 - `android/stable` and `android/beta` are made the same way when they are needed; the
   rules hold for them already.
-- sshd's main configuration must include `sshd_config.d` and have its usual line
-  `Subsystem sftp …`; without that line sshd refuses sftp before it looks at our
-  rules. If it has `AllowUsers` or `AllowGroups`, add the account.
-- The ssh of Tailscale itself ("Tailscale SSH") does not read sshd's rules. It must
-  not answer for this account.
-- Room: two versions of each channel, about 1 GB each, and one more while a release
-  goes up. The account can fill the disk the folder is on; a volume of its own avoids
-  that.
+- A firewall that is closed by default has to let port 2022 in from the private network.
+
+To take it all away: stop and disable the service, unmount, and remove these files, the
+line in `fstab` and the account.
 
 **Why sftp with a chroot, and not rrsync:** it is a part of OpenSSH and runs inside
 sshd, so there is no shell, no script and no further package; the kernel, not a check
@@ -51,8 +78,9 @@ would get them. macOS and Windows then show no signature of ours, where there is
 ## nginx
 
 - `GET` and `HEAD` only, only the names we publish, no listing.
-- `updates.json` is never kept (`no-store`); a package never changes under its name and
-  is kept for a year; an error is not kept.
+- `updates.json` is never kept (`no-store`); a package is kept for a year; an error is
+  not kept. So **files that differ need a new version number**: nginx, a CDN and
+  browsers go on giving the old ones under the old name.
 - The log has the path without the query string and no network address. nginx's error
   log always holds the whole request, so ordinary mistakes are not written there.
 - `/desktop/stable/download/mac` and the like redirect to the newest file. Which one it
@@ -61,6 +89,8 @@ would get them. macOS and Windows then show no signature of ours, where there is
   Links are followed there only, and only to files of the upload account. The Android
   release has its own link, `android/stable/android.json`; its line in
   `nginx-http.conf` is prepared.
+- Try with `nginx -t` before the reload: a mistake here would stop the host's other sites
+  at the next restart.
 - Both files are needed together: the first uses names that the second sets.
 - A cache in front (a CDN) has to follow `Cache-Control`. Some keep only files with
   certain endings by themselves: `.AppImage` and `.deb` may need a rule.
