@@ -10,13 +10,13 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { downloads, expectedFiles, infoFile, publish, type PublishOptions, settings } from '../scripts/publish.ts'
+import { downloads, expectedFiles, infoFile, publish, type PublishOptions, publishRelease, settings, withdraw } from '../scripts/publish.ts'
 import { Folder, Sftp, type Target } from '../scripts/publishTarget.ts'
 import { signingFor } from '../scripts/signing.ts'
-import { publicHalf } from '../scripts/updateList.ts'
+import { publicHalf, signList } from '../scripts/updateList.ts'
 import { channelAddress } from '../scripts/updateSource.ts'
 import type { Installer } from '../src/main/updates/install.ts'
-import { type List, readList } from '../src/main/updates/list.ts'
+import { type Channel, type List, maxSerial, readList } from '../src/main/updates/list.ts'
 import { Updates } from '../src/main/updates/updates.ts'
 import { ManualClock } from './clock.ts'
 
@@ -70,7 +70,7 @@ async function serve(t: TestContext, folder: string) {
   return { seen, address: `http://127.0.0.1:${(http.address() as AddressInfo).port}` }
 }
 
-async function place(t: TestContext, channel = 'stable') {
+async function place(t: TestContext, channel: Channel = 'stable') {
   const dir = folderFor(t)
   const web = join(dir, 'web')
   const folder = join(web, channel)
@@ -79,8 +79,8 @@ async function place(t: TestContext, channel = 'stable') {
   const target = new Folder(folder)
   const said: string[] = []
   const put = (version: string, over: Partial<PublishOptions> = {}) =>
-    publish({ version, prerelease: version.includes('-'), files: release(dir, version), target, key, keys: [publicHalf(key)], address: `${served.address}/${channel}`, macSystem: '13.0', pause: 0, say: (line) => void said.push(line), ...over })
-  const list = (): List => readList(readFileSync(join(folder, 'updates.json'), 'utf8'), [publicHalf(key)])
+    publish({ version, channel, knownTo: () => [publicHalf(key)], prerelease: version.includes('-'), files: release(dir, version), target, key, keys: [publicHalf(key)], address: `${served.address}/${channel}`, macSystem: '13.0', pause: 0, say: (line) => void said.push(line), ...over })
+  const list = (): List => readList(readFileSync(join(folder, 'updates.json'), 'utf8'), [publicHalf(key)], 'stable')
   const names = () => readdirSync(folder).sort()
   // Every file with its content, to see that nothing changed.
   const fixed = async (what: string) => (await fetch(`${served.address}/${channel}/download/${what}`, { redirect: 'manual' })).headers.get('location')
@@ -241,15 +241,15 @@ test('a wrong key, and a list in place that is signed with another, stop before 
   const changed = { key: next, keys: [publicHalf(next)] }
   await assert.rejects(p.put('1.1.0', changed), /not signed with a key/)
   assert.deepEqual(p.all(), before)
-  const text = await p.put('1.1.0', { ...changed, oldKeys: [publicHalf(key)] })
-  assert.equal(readList(text, [publicHalf(next)]).serial, 2)
+  const text = await p.put('1.1.0', { ...changed, oldKeys: [publicHalf(key)], newKey: true })
+  assert.equal(readList(text, [publicHalf(next)], 'stable').serial, 2)
 })
 
 test('beta and stable: the version and GitHub must agree, and each has its own list and files', async (t) => {
   const p = await place(t)
   const beta = join(p.web, 'beta')
   mkdirSync(beta)
-  const toBeta = { target: new Folder(beta), address: `${p.address}/beta` }
+  const toBeta = { channel: 'beta' as const, target: new Folder(beta), address: `${p.address}/beta` }
   await p.put('1.0.0')
   await assert.rejects(p.put('1.1.0-rc.1', { prerelease: false }), /pre-release/)
   await assert.rejects(p.put('1.1.0', { prerelease: true }), /pre-release/)
@@ -259,7 +259,7 @@ test('beta and stable: the version and GitHub must agree, and each has its own l
   await p.put('1.1.0-rc.10', toBeta)
   await assert.rejects(p.put('1.1.0-rc.9', toBeta), /1\.1\.0-rc\.10/)
   assert.deepEqual(p.all(), before)
-  const list = readList(readFileSync(join(beta, 'updates.json'), 'utf8'), [publicHalf(key)])
+  const list = readList(readFileSync(join(beta, 'updates.json'), 'utf8'), [publicHalf(key)], 'beta')
   assert.deepEqual([list.serial, list.releases.map((r) => r.version)], [3, ['1.1.0-rc.10', '1.1.0-rc.2']])
   const source = { address: 'https://updates.example/desktop', keys: [], trial: false }
   assert.equal(channelAddress(source, '1.1.0-rc.1'), 'https://updates.example/desktop/beta')
@@ -281,7 +281,7 @@ test('the list was lost on the server, or an older one put back: the numbers go 
   for (const name of p.names()) rmSync(join(p.folder, name))
   await p.put('1.4.0', { earlier: [third] })
   assert.deepEqual(p.list().releases.map((r) => r.version), ['1.4.0'])
-  assert.equal(p.list().serial, readList(third, [publicHalf(key)]).serial + 1)
+  assert.equal(p.list().serial, readList(third, [publicHalf(key)], 'stable').serial + 1)
 })
 
 test('the public address shows something else: the old list stays in use', async (t) => {
@@ -296,6 +296,98 @@ test('the public address shows something else: the old list stays in use', async
   await p.put('1.1.0')
   await assert.rejects(p.put('1.2.0', { fetch: stale }), /public address.*list/)
   assert.ok(p.names().includes(expectedFiles('1.0.0')[0]!))
+})
+
+test('a new signing key must be known to the version before, or be allowed for this one', async (t) => {
+  const p = await place(t)
+  await p.put('1.0.0')
+  const next = pair()
+  const asked: string[] = []
+  const change = { key: next, keys: [publicHalf(next), publicHalf(key)], knownTo: (version: string) => (asked.push(version), [publicHalf(key)]) }
+  await assert.rejects(p.put('1.1.0', change), /1\.0\.0 does not know/)
+  assert.deepEqual([asked, p.list().serial], [['1.0.0'], 1])
+  // Signed with both, everyone takes it.
+  const both = await p.put('1.1.0', { ...change, secondKey: key })
+  for (const known of [key, next]) assert.equal(readList(both, [publicHalf(known)], 'stable').serial, 2)
+  assert.equal(await p.put('1.1.0', { ...change, secondKey: key, files: release(p.dir, '1.1.0') }), both)
+  await p.put('1.2.0', { ...change, newKey: true })
+  assert.throws(() => p.list(), /not signed/)
+})
+
+test('a list that the app would refuse is not put in place', async (t) => {
+  const p = await place(t)
+  await p.put('1.0.0')
+  const last = signList({ ...p.list(), serial: maxSerial }, key)
+  writeFileSync(join(p.folder, 'updates.json'), last)
+  await assert.rejects(p.put('1.1.0'), /the app would refuse/)
+  assert.equal(readFileSync(join(p.folder, 'updates.json'), 'utf8'), last)
+  assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.0.0-mac-universal.dmg')
+})
+
+test('a damaged file about the version counts as none, and nothing it may have named is lost', async (t) => {
+  for (const damage of ['', '{"version":', '{"version":"../x"}', 'null']) {
+    const p = await place(t)
+    await p.put('1.0.0')
+    await p.put('1.1.0')
+    writeFileSync(join(p.folder, infoFile('1.1.0')), damage)
+    await assert.rejects(p.put('1.2.0', { target: failing(p.target, 3) }), /interrupted/)
+    for (const name of [...expectedFiles('1.0.0'), ...expectedFiles('1.1.0')]) assert.ok(p.names().includes(name))
+    await p.put('1.2.0')
+    assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.2.0-mac-universal.dmg')
+    assert.deepEqual(p.names(), whole('1.1.0', '1.2.0'))
+  }
+  // The link leads nowhere while another such file is there.
+  const p = await place(t)
+  await p.put('1.0.0')
+  rmSync(join(p.folder, infoFile('1.0.0')))
+  writeFileSync(join(p.folder, infoFile('0.9.0')), '{}')
+  await p.put('1.1.0')
+  assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.1.0-mac-universal.dmg')
+})
+
+test('a version is withdrawn: the list, and the fixed addresses back to the one before', async (t) => {
+  // The list, the switch, the removal.
+  for (let at = 1; at <= 4; at++) {
+    const p = await place(t)
+    await p.put('1.0.0')
+    await p.put('1.1.0')
+    const back = (target: Target = p.target) => withdraw({ version: '1.1.0', channel: 'stable', target, address: `${p.address}/stable`, key, keys: [publicHalf(key)], knownTo: () => [publicHalf(key)], pause: 0, say: () => {} })
+    if (at <= 3) await assert.rejects(back(failing(p.target, at)), /interrupted/)
+    const text = await back()
+    assert.equal(text, readFileSync(join(p.folder, 'updates.json'), 'utf8'))
+    assert.deepEqual([p.list().serial, p.list().releases.map((r) => r.version)], [3, ['1.0.0']])
+    assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.0.0-mac-universal.dmg')
+    assert.equal((await (await fetch(`${p.address}/stable/download/desktop.json`)).json()).version, '1.0.0')
+    assert.deepEqual(p.names(), whole('1.0.0'))
+    const before = p.all()
+    await back(failing(p.target, 1))
+    assert.deepEqual(p.all(), before)
+    // The only one there is stays.
+    await assert.rejects(withdraw({ version: '1.0.0', channel: 'stable', target: p.target, address: `${p.address}/stable`, key, keys: [publicHalf(key)], knownTo: () => [], pause: 0, say: () => {} }), /no version before/)
+    assert.deepEqual(p.all(), before)
+    await p.put('1.1.1')
+    assert.equal(p.list().serial, 4)
+  }
+})
+
+test('the workflows: the build is proved before the key is used, and no name of a tag is pasted into a script', () => {
+  const read = (name: string) => readFileSync(join(root, '.github/workflows', name), 'utf8')
+  const publishing = read('publish.yml')
+  const [verified, signed] = [publishing.indexOf('gh attestation verify'), publishing.indexOf('node scripts/publish.ts --tag')]
+  assert.ok(verified > 0 && verified < signed)
+  for (const part of ['--repo "$GH_REPO"', '--signer-workflow "$GH_REPO/.github/workflows/build.yml"', '--source-ref "$GITHUB_REF"', '--source-digest "$GITHUB_SHA"']) assert.ok(publishing.includes(part), part)
+  const build = read('build.yml')
+  assert.ok(build.indexOf('actions/attest') > 0 && build.indexOf('actions/attest') < build.indexOf('gh release create'))
+  for (const text of [publishing, build]) {
+    let depth = -1
+    for (const line of text.split('\n')) {
+      const indent = line.search(/\S/)
+      if (depth >= 0 && indent >= 0 && indent <= depth) depth = -1
+      const run = /^( *(?:- )?)run:/.exec(line)
+      if (run) depth = run[1]!.length
+      if (depth >= 0) assert.ok(!/\$\{\{ *(github|inputs|steps)\b|github\.ref/.test(line), line)
+    }
+  }
 })
 
 test("the desktop's own updater takes what was published", async (t) => {
@@ -314,16 +406,29 @@ test("the desktop's own updater takes what was published", async (t) => {
   assert.deepEqual(await look('1.0.0'), ['ready', '1.1.0', null])
   assert.deepEqual(got, [readFileSync(join(p.folder, 'PetalBook-1.1.0-win-x64.exe'), 'utf8')])
   assert.deepEqual(await look('1.1.0'), ['none', null, null])
-  // From one candidate to the next, and to the version itself.
+  // From one candidate to the next, and to the version itself, each app at the
+  // address its build has.
   mkdirSync(join(p.web, 'beta'))
-  const toBeta = { target: new Folder(join(p.web, 'beta')), address: `${p.address}/beta` }
-  await p.put('1.2.0-rc.1', toBeta)
-  await p.put('1.2.0-rc.2', toBeta)
-  assert.deepEqual(await look('1.2.0-rc.1', toBeta.address), ['ready', '1.2.0-rc.2', null])
-  await p.put('1.2.0')
-  assert.deepEqual(await look('1.2.0-rc.2'), ['ready', '1.2.0', null])
-  // The list of the test channel in the wrong place: nobody else is given a candidate.
-  assert.deepEqual(await look('1.1.0', toBeta.address), ['none', null, null])
+  const everywhere = (version: string) => publishRelease({ version, prerelease: version.includes('-'), files: release(p.dir, version), place: (channel) => ({ target: new Folder(join(p.web, channel)), address: `${p.address}/${channel}` }), key, keys: [publicHalf(key)], knownTo: () => [publicHalf(key)], macSystem: '13.0', pause: 0, say: (line) => void p.said.push(line) })
+  const own = (version: string) => channelAddress({ address: p.address, keys: [], trial: false }, version)
+  await everywhere('1.2.0-rc.1')
+  await everywhere('1.2.0-rc.2')
+  assert.deepEqual(await look('1.2.0-rc.1', own('1.2.0-rc.1')), ['ready', '1.2.0-rc.2', null])
+  assert.deepEqual(await look('1.1.0', own('1.1.0')), ['none', null, null])
+  const signed = await everywhere('1.2.0')
+  assert.deepEqual([...signed.keys()], ['stable', 'beta'])
+  assert.deepEqual(await look('1.2.0-rc.2', own('1.2.0-rc.2')), ['ready', '1.2.0', null])
+  assert.deepEqual(await look('1.1.0', own('1.1.0')), ['ready', '1.2.0', null])
+  // A repair of the old version while a later candidate is out: not for testers.
+  await everywhere('1.3.0-rc.1')
+  assert.deepEqual([...(await everywhere('1.2.1')).keys()], ['stable'])
+  assert.deepEqual(await look('1.2.0', own('1.2.0')), ['ready', '1.2.1', null])
+  assert.deepEqual(await look('1.2.0-rc.2', own('1.2.0-rc.2')), ['ready', '1.3.0-rc.1', null])
+  assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.2.1-mac-universal.dmg')
+  // The list of one channel in the place of the other is refused.
+  writeFileSync(join(p.folder, 'updates.json'), readFileSync(join(p.web, 'beta/updates.json')))
+  assert.deepEqual(await look('1.2.0', own('1.2.0')), ['none', null, 'refused'])
+  await assert.rejects(everywhere('1.4.0'), /channel/)
 })
 
 test('the command, with a folder in place of the server; the key is in no output and no file', async (t) => {
@@ -336,12 +441,14 @@ test('the command, with a folder in place of the server; the key is in no output
       child.stderr.on('data', (d) => (text += d))
       child.on('close', (status) => resolve({ status, text }))
     })
-  const env = { UPDATES_KEY: pem(key), PETALBOOK_UPDATES: JSON.stringify({ address: `${p.address}/stable`, keys: [publicHalf(key)] }) }
-  const out = join(p.dir, 'signed.json')
-  const args = ['--tag', 'v1.0.0', '--prerelease', 'false', '--files', release(p.dir, '1.0.0'), '--to', p.folder, '--out', out]
+  const env = { UPDATES_KEY: pem(key), PETALBOOK_UPDATES: JSON.stringify({ address: p.address, keys: [publicHalf(key)] }) }
+  mkdirSync(join(p.web, 'beta'))
+  const out = join(p.dir, 'signed')
+  const args = ['--tag', 'v1.0.0', '--prerelease', 'false', '--files', release(p.dir, '1.0.0'), '--to', p.web, '--out', out]
   const done = await run(env, ...args)
   assert.equal(done.status, 0, done.text)
-  assert.equal(readFileSync(out, 'utf8'), readFileSync(join(p.folder, 'updates.json'), 'utf8'))
+  assert.deepEqual(readdirSync(out).sort(), ['updates-beta.json', 'updates-stable.json'])
+  for (const channel of ['stable', 'beta']) assert.equal(readFileSync(join(out, `updates-${channel}.json`), 'utf8'), readFileSync(join(p.web, channel, 'updates.json'), 'utf8'))
   const secret = pem(key).split('\n')[1]!
   assert.ok(!done.text.includes(secret))
   for (const entry of readdirSync(p.dir, { recursive: true, withFileTypes: true }))
@@ -354,7 +461,7 @@ test('the command, with a folder in place of the server; the key is in no output
 test('what the environment lacks is said by name, and no value is repeated', () => {
   const updates = { address: 'https://updates.example/desktop', keys: [publicHalf(key)], trial: false }
   const ssh = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGhvc3RrZXlob3N0a2V5aG9zdGtleWhvc3RrZXlob3N0a2V5'
-  const full = { UPDATES_KEY: pem(key), UPLOAD_HOST: 'host.example', UPLOAD_USER: 'someone', UPLOAD_KEY: '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----', UPLOAD_HOST_KEY: ssh, TAILSCALE_CLIENT_ID: 'a', TAILSCALE_AUDIENCE: 'b', TAILSCALE_TAG: 'tag:c' }
+  const full = { UPDATES_KEY: pem(key), UPLOAD_HOST: 'host.example', UPLOAD_PORT: '2022', UPLOAD_USER: 'someone', UPLOAD_KEY: '-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----', UPLOAD_HOST_KEY: ssh, TAILSCALE_CLIENT_ID: 'a', TAILSCALE_AUDIENCE: 'b', TAILSCALE_TAG: 'tag:c' }
   assert.deepEqual(settings(full, updates), [])
   const none = settings({ UPLOAD_HOST: '' }, null)
   for (const name of [...Object.keys(full), 'build/updates.json']) assert.ok(none.some((line) => line.startsWith(name)), name)
@@ -393,13 +500,13 @@ const rules = () => readFileSync(join(root, 'deploy/updates/sshd.conf'), 'utf8')
 test('the rules for sshd as they are shipped: only files, only by key', { skip: noSshd }, (t) => {
   const dir = folderFor(t)
   makeKey(join(dir, 'host'))
-  writeFileSync(join(dir, 'conf'), `HostKey ${join(dir, 'host')}\n${rules()}`)
-  const of = (user: string) => spawnSync(sshd, ['-T', '-f', join(dir, 'conf'), '-C', `user=${user},host=x,addr=127.0.0.1`], { encoding: 'utf8' })
-  const { stdout, stderr } = of('petalbook-upload')
-  for (const line of ['disableforwarding yes', 'permittty no', 'permituserrc no', 'authenticationmethods publickey', 'chrootdirectory /srv/petalbook-updates']) assert.ok(stdout.includes(`${line}\n`), `${line}: ${stderr}`)
+  writeFileSync(join(dir, 'conf'), rules().replace(/^HostKey .*$/m, `HostKey ${join(dir, 'host')}`))
+  const { stdout, stderr } = spawnSync(sshd, ['-T', '-f', join(dir, 'conf')], { encoding: 'utf8' })
+  const lines = ['disableforwarding yes', 'permittty no', 'permituserrc no', 'authenticationmethods publickey', 'passwordauthentication no', 'chrootdirectory /srv/petalbook-updates', 'allowusers petalbook-upload', 'port 2022', 'strictmodes yes']
+  for (const line of lines) assert.ok(stdout.includes(`${line}\n`), `${line}: ${stderr}`)
   assert.match(stdout, /^forcecommand internal-sftp .*-p /m)
-  // Nobody else is touched.
-  assert.match(of('other').stdout, /^forcecommand none$/m)
+  // Until the host's address is entered nobody else reaches it.
+  assert.deepEqual(stdout.match(/^listenaddress .*$/gm), ['listenaddress 127.0.0.1:2022'])
 })
 
 test('over ssh: a release goes out, an interruption leaves the old one, and the key can do nothing else', { skip: noSshd }, async (t) => {
@@ -409,18 +516,19 @@ test('over ssh: a release goes out, an interruption leaves the old one, and the 
   mkdirSync(join(server, 'desktop/beta'))
   const at = (name: string) => join(p.dir, name)
   for (const name of ['host', 'upload', 'other']) makeKey(at(name))
-  writeFileSync(at('authorized'), `restrict ${readFileSync(at('upload.pub'), 'utf8')}`, { mode: 0o600 })
+  writeFileSync(at('authorized'), `from="127.0.0.1",restrict ${readFileSync(at('upload.pub'), 'utf8')}`, { mode: 0o600 })
   const user = userInfo().username
   const own = rules()
-    .replace('Match User petalbook-upload', `Match User ${user}`)
-    .replace(/^ *ChrootDirectory.*$/m, '')
-    .replace(/AuthorizedKeysFile .*/, `AuthorizedKeysFile ${at('authorized')}`)
-    .replace('internal-sftp ', `internal-sftp -d ${server} `)
+    .replace('AllowUsers petalbook-upload', `AllowUsers ${user}`)
+    .replace(/^ChrootDirectory.*$/m, 'StrictModes no')
+    .replace(/^AuthorizedKeysFile .*$/m, `AuthorizedKeysFile ${at('authorized')}`)
+    .replace(/^HostKey .*$/m, `HostKey ${at('host')}`)
+    .replace('ForceCommand internal-sftp ', `ForceCommand internal-sftp -d ${server} `)
   const free = createServer()
   await new Promise<void>((resolve) => free.listen(0, '127.0.0.1', resolve))
   const { port } = free.address() as AddressInfo
   await new Promise((resolve) => free.close(resolve))
-  writeFileSync(at('sshd.conf'), `ListenAddress 127.0.0.1\nPort ${port}\nHostKey ${at('host')}\nPidFile none\nUsePAM no\nStrictModes no\nSubsystem sftp /usr/lib/openssh/sftp-server\n${own}`)
+  writeFileSync(at('sshd.conf'), own.replace(/^Port .*$/m, `Port ${port}`))
   const daemon = spawn(sshd, ['-D', '-e', '-f', at('sshd.conf')], { stdio: ['ignore', 'ignore', 'pipe'] })
   let log = ''
   daemon.stderr.on('data', (d) => (log += d))
@@ -442,7 +550,7 @@ test('over ssh: a release goes out, an interruption leaves the old one, and the 
   }
   const to = { target: sftp(), address: `${served.address}/desktop/stable` }
   const there = () => readdirSync(join(server, 'desktop/stable')).sort()
-  const list = () => readList(readFileSync(join(server, 'desktop/stable/updates.json'), 'utf8'), [publicHalf(key)])
+  const list = () => readList(readFileSync(join(server, 'desktop/stable/updates.json'), 'utf8'), [publicHalf(key)], 'stable')
   await p.put('1.0.0', to)
   await p.put('1.1.0', to)
   const files = release(p.dir, '1.2.0')
@@ -457,7 +565,7 @@ test('over ssh: a release goes out, an interruption leaves the old one, and the 
   assert.equal(readlinkSync(join(server, 'desktop/stable/desktop.json')), infoFile('1.2.0'))
   // The web server is another account.
   for (const name of there()) assert.ok(statSync(join(server, 'desktop/stable', name)).mode & 0o004, name)
-  await p.put('1.3.0-rc.1', { target: sftp({}, 'desktop/beta'), address: `${served.address}/desktop/beta` })
+  await p.put('1.3.0-rc.1', { channel: 'beta', target: sftp({}, 'desktop/beta'), address: `${served.address}/desktop/beta` })
 
   // Another host key, another key, a folder that is not there.
   await assert.rejects(sftp({ hostKey: readFileSync(at('other.pub'), 'utf8') }).list(), /host key/i)

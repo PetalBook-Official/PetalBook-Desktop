@@ -68,7 +68,10 @@ jobs:
           WINDOWS_SIGN_ACCOUNT: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_ACCOUNT || '' }}
           WINDOWS_SIGN_PROFILE: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PROFILE || '' }}
           WINDOWS_SIGN_PUBLISHER: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PUBLISHER || '' }}
-        run: node scripts/signing.ts ${{ matrix.os }} "${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+        run: |
+          tag=
+          [ "$GITHUB_REF_TYPE" != tag ] || tag="$GITHUB_REF_NAME"
+          node scripts/signing.ts ${{ matrix.os }} "$tag"
       - name: Package, signed
         if: steps.signing.outputs.signed == 'true'
         shell: bash
@@ -126,17 +129,26 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # For the proof that this run made the files.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: files
           merge-multiple: true
+      - name: Write the sums
+        working-directory: files
+        run: sha256sum PetalBook-* > SHA256SUMS
+      # publish.yml signs nothing that this workflow did not make from the same tag.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: files/SHA256SUMS
       - name: Attach the files to a draft
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         working-directory: files
         run: |
-          sha256sum PetalBook-* > SHA256SUMS
           kind=(); [[ "$TAG" != *-rc.* ]] || kind=(--prerelease)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${kind[@]}" --verify-tag --title "PetalBook $TAG" PetalBook-* SHA256SUMS

@@ -1,7 +1,7 @@
 // Where a build's updates come from: build/updates.json, or PETALBOOK_UPDATES for
 // a trial against this computer (docs/updates.md). No message repeats an address.
 import { readFileSync } from 'node:fs'
-import { isCandidate, publicKey } from '../src/main/updates/list.ts'
+import { channelOf, publicKey } from '../src/main/updates/list.ts'
 
 export interface UpdateSource {
   address: string
@@ -11,7 +11,7 @@ export interface UpdateSource {
 }
 
 // The address in the file holds a folder for each channel. A trial names its own.
-export const channelAddress = (source: UpdateSource, version: string): string => (source.trial ? source.address : `${source.address}/${isCandidate(version) ? 'beta' : 'stable'}`)
+export const channelAddress = (source: UpdateSource, version: string): string => (source.trial ? source.address : `${source.address}/${channelOf(version)}`)
 
 const here = ['localhost', '127.0.0.1', '[::1]']
 

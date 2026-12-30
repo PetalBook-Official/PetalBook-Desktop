@@ -7,7 +7,7 @@ import type { UpdateState } from '../../shared/updates.ts'
 import type { Clock } from '../engine.ts'
 import { type Fetch, fetchList, fetchPackage, Offline } from './fetch.ts'
 import { type Installer, NotNow } from './install.ts'
-import { choose, compareVersions, type List, type Offer, packageOf, readList, Refused, type Target } from './list.ts'
+import { type Channel, channelOf, choose, compareVersions, type List, type Offer, packageOf, readList, Refused, type Target } from './list.ts'
 import { countFailure, failedTwice, hashFile, isWhole, type Kept, loadRecord, mayGoBack, saveRecord, type UpdateRecord, writeSafely } from './state.ts'
 
 const minute = 60_000
@@ -45,6 +45,8 @@ interface Getting {
   stop: AbortController
 }
 
+const listFile = (channel: Channel) => `list-${channel}.json`
+
 const same = (a: Offer | null | undefined, b: Offer | null | undefined): boolean => a?.version === b?.version && a?.package.sha512 === b?.package.sha512
 
 const freeBytes = async (folder: string): Promise<number> => {
@@ -68,6 +70,7 @@ export class Updates {
   private readonly o: UpdatesOptions
   private readonly clock: Clock
   private readonly record: UpdateRecord
+  private readonly channel: Channel
   private readonly stop = new AbortController()
   private list: List | null = null
   private offer: Offer | null = null
@@ -93,15 +96,16 @@ export class Updates {
   constructor(options: UpdatesOptions) {
     this.o = options
     this.clock = options.clock ?? realClock
+    this.channel = channelOf(options.running)
     mkdirSync(options.folder, { recursive: true, mode: 0o700 })
     this.record = loadRecord(options.folder)
     try {
-      this.list = readList(readFileSync(join(options.folder, 'list.json'), 'utf8'), options.keys)
+      this.list = readList(readFileSync(join(options.folder, listFile(this.channel)), 'utf8'), options.keys, this.channel)
     } catch {
       // None yet, or of another key: the next look brings one.
     }
     // The record may have been lost.
-    this.record.serial = Math.max(this.record.serial, this.list?.serial ?? 0)
+    this.record.serials[this.channel] = Math.max(this.seen(), this.list?.serial ?? 0)
     // Not while a version is on trial: the one before is kept there.
     if (!this.record.trial) this.tidy()
   }
@@ -266,11 +270,16 @@ export class Updates {
     return join(this.o.folder, `${version}.${this.o.installer!.extension}`)
   }
 
+  // The number of the last list believed in this channel.
+  private seen(): number {
+    return this.record.serials[this.channel] ?? 0
+  }
+
   // Deletes what no version needs any more.
   private tidy(keep?: string): void {
     const { folder, installer, running } = this.o
     const wanted = installer && this.list ? choose(this.list, running, this.o.target, this.record.left)?.version : undefined
-    const names = ['state.json', 'list.json', ...(installer ? [`running.${installer.extension}.part`] : []), ...(installer?.byItself ? [`running.${installer.extension}`] : [])]
+    const names = ['state.json', listFile('stable'), listFile('beta'), ...(installer ? [`running.${installer.extension}.part`] : []), ...(installer?.byItself ? [`running.${installer.extension}`] : [])]
     for (const kept of [this.prepared?.package, this.prepared?.previous]) if (kept) names.push(basename(kept.file))
     for (const version of [wanted, keep]) if (version) names.push(`${version}.${installer!.extension}`, `${version}.${installer!.extension}.part`)
     try {
@@ -288,11 +297,11 @@ export class Updates {
     if (before !== 'downloading') this.to('checking')
     try {
       const text = await fetchList(this.o.fetch, `${address}/updates.json`, this.stop.signal)
-      const list = readList(text, keys)
-      if (list.serial < this.record.serial) throw new Refused('the list is older than one seen before')
+      const list = readList(text, keys, this.channel)
+      if (list.serial < this.seen()) throw new Refused('the list is older than one seen before')
       this.list = list
-      writeSafely(join(folder, 'list.json'), text)
-      this.record.serial = list.serial
+      writeSafely(join(folder, listFile(this.channel)), text)
+      this.record.serials[this.channel] = list.serial
       this.record.checkedAt = (this.o.now ?? Date.now)()
       this.save()
       this.problem = null

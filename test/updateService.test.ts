@@ -13,7 +13,7 @@ const key = generateKeyPairSync('ed25519').privateKey
 const asked: string[] = []
 let agent = ''
 const packages = (['arm64', 'x64'] as const).map((arch): Package => ({ os: 'mac', arch, name: `PetalBook-1.1.0-mac-${arch}.zip`, size: 10, sha512: 'a'.repeat(128) }))
-const list = signList({ v: 1, serial: 1, releases: [{ version: '1.1.0', date: '2027-01-01', packages }] }, key)
+const list = signList({ v: 1, channel: 'stable', serial: 1, releases: [{ version: '1.1.0', date: '2027-01-01', packages }] }, key)
 const app = { runningUnderARM64Translation: false, getVersion: () => '1.0.0' }
 const session = {
   fromPartition: () => ({
