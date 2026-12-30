@@ -1,11 +1,17 @@
 // Closing, quitting and shutting down while a page is too busy to answer. Chromium waits
 // about a second for a page it asks whether it may close, and then closes it unheard.
 import assert from 'node:assert/strict'
+import { generateKeyPairSync } from 'node:crypto'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import type { Page } from 'playwright-core'
-import { editorText, enginePids, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
+import { bundle } from '../../scripts/bundle.ts'
+import { publicHalf } from '../../scripts/updateList.ts'
+import { appRoot, editorText, enginePids, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
 
 const times = [0, 400, 1_500, 4_000]
 
@@ -414,4 +420,56 @@ test('the process of a page dies: the copy the page had kept is there after Relo
   assert.deepEqual(await asked(run), ['Reload/Close Window'])
   await until(async () => String(await inPage(run, "document.querySelector('.ProseMirror')?.innerText")).includes('Kept by the page alone.'), 'the text')
   await quit(run)
+})
+
+test('a new version whose engine stops for the second time, and a window that is kept open: the app goes on, and quits', { skip: process.platform === 'win32' }, async (t) => {
+  // The app with an updater, which only the build decides.
+  const at = mkdtempSync(join(tmpdir(), 'pb-updating-'))
+  t.after(() => rmSync(at, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  const { version } = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8')) as { version: string }
+  cpSync(join(appRoot, 'package.json'), join(at, 'package.json'))
+  symlinkSync(join(appRoot, 'vendor-bin'), join(at, 'vendor-bin'), 'junction')
+  const keys = [publicHalf(generateKeyPairSync('ed25519').privateKey)]
+  await bundle({ server: null, updates: { address: 'http://127.0.0.1:9', keys, trial: true }, out: join(at, 'dist') })
+  const app = trial(at)
+  t.after(app.clean)
+  mkdirSync(join(app.data, 'updates'), { recursive: true })
+  const previous = { file: join(app.dir, 'before'), sha512: 'a'.repeat(128) }
+  writeFileSync(join(app.data, 'updates', 'state.json'), JSON.stringify({ v: 1, serials: {}, left: [], failures: {}, trial: { version, from: '0.0.1', starts: 2, backs: 0, previous } }))
+  // This start is not taken for a good one after ten seconds.
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(first, 'const real = setTimeout; globalThis.setTimeout = (run, ms, ...given) => real(run, ms === 10_000 ? 3_600_000 : ms, ...given)')
+  const run = await app.launch({}, [], first)
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  await newPage(run.page, 'Kept open')
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGSTOP')
+  await type(run.page, ' Not sent yet.')
+  process.kill(pid!, 'SIGKILL')
+  await until(async () => (await asked(run)).length > 0, 'the question')
+  assert.deepEqual(await asked(run), ['Keep Open/Quit Anyway'])
+  const card = () => run.electron.windows().find((w) => w.url().endsWith('crash.html') && !w.isClosed())
+  await until(() => card() !== undefined, 'the engine said to have stopped')
+  await card()!.locator('#restart').click()
+  await until(async () => (await enginePids(run.electron)).some((now) => now !== pid), 'another engine')
+  await until(async () => (await run.page.evaluate(async () => (await (await fetch(`/api${location.pathname.replace('/s/', '/spaces/').replace('/p/', '/pages/')}`)).text())).catch(() => '')).includes('Not sent yet.'), 'the text sent')
+  await quit(run)
+})
+
+test('the session ends while the engine cannot be stopped: the app is gone all the same', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  // Its process neither goes by itself nor when it is killed, as one that waits for a
+  // disk that is gone.
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(first, "require('node:child_process').ChildProcess.prototype.kill = () => true")
+  const run = await app.launch({}, [], first)
+  const [pid] = await enginePids(run.electron)
+  process.kill(pid!, 'SIGSTOP')
+  t.after(() => process.kill(pid!, 'SIGKILL'))
+  await run.electron.evaluate(({ powerMonitor }) => void powerMonitor.emit('shutdown', { preventDefault: () => {} })).catch(() => {})
+  let isGone = false
+  void run.exited.then(() => (isGone = true))
+  await until(() => isGone, 'the app gone')
 })

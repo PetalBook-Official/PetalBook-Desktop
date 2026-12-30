@@ -257,6 +257,14 @@ export class Windows {
     if (goes) void this.closeOne(over)
   }
 
+  // Another window for one under its start screen, at the same place and for the same page.
+  anew(over: BrowserWindow): BrowserWindow {
+    const window = this.open('', this.places.get(over), true, undefined, undefined, over)
+    const path = this.paths.get(over)
+    if (path !== undefined) this.paths.set(window, path)
+    return window
+  }
+
   // Closes a window whose place another one that is open has taken.
   leave(window: BrowserWindow): void {
     if (!this.closing.has(window)) void this.closeOne(window)

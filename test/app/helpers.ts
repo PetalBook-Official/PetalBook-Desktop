@@ -39,7 +39,8 @@ export function args(data: string): string[] {
   return [...(headless ? ['--ozone-platform=headless', '--ozone-override-screen-size=1440,900', '--disable-gpu', '--password-store=basic'] : []), `--data-root=${data}`, '--without-window=quit']
 }
 
-export function trial(): Trial {
+// at: the folder of the app, for one built otherwise.
+export function trial(at = appRoot): Trial {
   const dir = mkdtempSync(join(tmpdir(), 'pb-app-'))
   const data = join(dir, 'data')
   const home = join(dir, 'home')
@@ -55,7 +56,7 @@ export function trial(): Trial {
       executablePath: electronPath,
       // Playwright turns Chromium's sandbox off unless told otherwise.
       chromiumSandbox: true,
-      cwd: appRoot,
+      cwd: at,
       args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
       env: {
         ...(process.env as Record<string, string>),

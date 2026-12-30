@@ -621,6 +621,42 @@ test('the process of a page dies while it still loads: it is loaded once more', 
   await electron.close()
 })
 
+// As when the process of a page is killed just as the load begins: now and then nobody
+// is told, and the load has no end.
+const silent = (times: number) => `let left = ${times}
+  require('electron').app.on('web-contents-created', (_e, contents) => {
+    const load = contents.loadURL.bind(contents)
+    const own = (url, ...given) => (url.startsWith('http:') && left-- > 0 ? new Promise(() => {}) : load(url, ...given))
+    contents.loadURL = own
+  })
+  require('electron').app.on('browser-window-created', (_e, window) => {
+    window.loadURL = (...given) => window.webContents.loadURL(...given)
+  })
+  // The limits are a tenth.
+  const real = setTimeout
+  globalThis.setTimeout = (run, ms, ...given) => real(run, ms === 10_000 || ms === 30_000 ? ms / 10 : ms, ...given)`
+
+test('a load that never begins, and of which nothing is told: the page is loaded once more', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const electron = await startWaiting(t, app.data, first(app.dir, silent(1)))
+  await placePage(electron)
+  await electron.close()
+})
+
+test('a second load that never begins: the start screen says that it cannot start, and Restart helps', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const electron = await startWaiting(t, app.data, first(app.dir, silent(2)))
+  // The second try has a window of its own.
+  const title = () => startScreen(electron)?.locator('#title').innerText({ timeout: 1_000 }).catch(() => '')
+  await until(async () => (await title()) === 'PetalBook cannot start', 'the failure told', 60_000)
+  assert.equal((await allWindows(electron)).length, 1)
+  await startScreen(electron)!.locator('#restart').click()
+  await placePage(electron)
+  await electron.close()
+})
+
 test('the line of a slow start fits a low window, and higher ones are as they were', { skip: process.platform === 'win32' }, async (t) => {
   const app = trial()
   t.after(app.clean)

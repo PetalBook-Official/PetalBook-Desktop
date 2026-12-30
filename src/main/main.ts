@@ -46,6 +46,8 @@ import { type Place, Windows } from './windows.ts'
 Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
+// How long after the end of the session was told the app is gone, whatever it waits for.
+const hurryLimit = 10_000
 // The server's pages have the interface beside the app, this computer's the one in the engine.
 const ownInterface = { account: __OWN_WEB__, local: __OWN_ENGINE__ }
 const noFrame = (place: Place['id']): boolean =>
@@ -162,7 +164,7 @@ async function run(): Promise<void> {
       const back = !quitting && updates?.failed()
       void typing.paused().then(() => {
         if (quitting || engine.state !== 'crashed') return
-        if (back) void giveWay()
+        if (back) void giveWay('crashed')
         else if (localShown()) showStopped('crashed')
       })
     },
@@ -190,6 +192,9 @@ async function run(): Promise<void> {
   // The page keeps a copy of its unsent text when it is asked to close, which
   // Chromium writes to disk only later; the system may not wait for that.
   hurry.signal.addEventListener('abort', () => setInterval(flushPages, 100).unref())
+  // Each wait on the way out has its own limit but for what only the system can end: a
+  // file on a disk that is gone, a process that waits for one, the cookies' last write.
+  hurry.signal.addEventListener('abort', () => setTimeout(() => app.exit(0), hurryLimit).unref())
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
   const downloads = new Downloads({
@@ -507,6 +512,7 @@ async function run(): Promise<void> {
     stripHeight: (window) => windows.stripHeight(window),
     changed: () => fitMenu(),
     reveal: (window) => windows.reveal(window),
+    anew: (window) => windows.anew(window),
     alone: () => windows.list().length <= 1,
     restart,
     copyDiagnostics,
@@ -548,14 +554,19 @@ async function run(): Promise<void> {
       lastReason = error instanceof Error ? error.message : String(error)
       if (smokeTest) return smokeFailed(lastReason, error instanceof TooLate)
       // A new version that fails for the second time gives way to the one before.
-      if (updates?.failed()) return giveWay()
+      if (updates?.failed()) return giveWay('startFailed')
       showStopped('startFailed')
     }
   }
 
-  async function giveWay(): Promise<void> {
+  async function giveWay(mode: CrashMode): Promise<void> {
     quitting = true
-    await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 })
+    if (!(await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 }))) {
+      // The window that was kept says it, with Restart: another failure asks again.
+      quitting = false
+      windows.stays()
+      return showStopped(mode)
+    }
     await Promise.all([engine.stop(), account?.stop()])
     flushPages()
     finished = true
@@ -605,12 +616,14 @@ async function run(): Promise<void> {
     // Again for a window closed and asked for anew meanwhile. A window that was
     // closed is not made again unasked. An engine that was started since shows
     // the place itself.
-    while (engine.ready === ready && startView.waiting() && localStart()) {
-      const page = windows.pageOf(localStart()!)
+    const address = async () => {
+      const window = localStart()
+      const page = window ? windows.pageOf(window) : null
       // The cookie first, then the page it had before an update.
       if (page) await ses.fetch(await enterUrl(ready))
-      await startView.enter(page ?? (await enterUrl(ready)))
+      return page ?? (await enterUrl(ready))
     }
+    while (engine.ready === ready && startView.waiting() && localStart()) await startView.enter(address)
     if (open.length === 0) return
     // After a restart. A new cookie first; then each window loads its path
     // again. A page holding text the engine lacks refuses the reload, stays as
@@ -644,7 +657,7 @@ async function run(): Promise<void> {
       startView.open(opened)
       // With a slow server, what the web shows meanwhile will do. A page that
       // cannot be loaded is shown as it is.
-      void startView.enter(url, '#root > *').catch(() => startView.drop(opened))
+      void startView.enter(() => url, '#root > *').catch(() => startView.drop())
     } else void windows.show(url, opened)
     if (!smokeTest) windows.restore(server)
   }

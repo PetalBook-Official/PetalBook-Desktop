@@ -234,7 +234,8 @@ test('a file from the engine is saved where the dialog says', async (t) => {
   assert.equal(dialog!.title, 'Save As')
   // Linux asks about replacing a file only when told to.
   assert.deepEqual(dialog!.properties, ['showOverwriteConfirmation'])
-  assert.match(dialog!.path, /data-[0-9a-f]{8}\.bin$/)
+  // Core up to v0.3.0 puts part of the file's hash into the name.
+  assert.match(dialog!.path, /data(-[0-9a-f]{8})?\.bin$/)
   const target = join(app.dir, 'saved.bin')
   await choose(target)
   await until(() => holds(target, 'the bytes'), 'the saved file').catch(async (error: Error) => {
