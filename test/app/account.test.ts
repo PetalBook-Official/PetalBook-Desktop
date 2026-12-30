@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
 import { _electron, type Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
-import { appRoot, args, enginePids, isStarted, quit, type Run, startScreen, trial, uncaught, until } from './helpers.ts'
+import { appRoot, args, enginePids, isStarted, quit, type Run, situation, startScreen, trial, uncaught, until, within } from './helpers.ts'
 
 const electronPath = createRequire(import.meta.url)('electron') as string
 
@@ -224,9 +224,10 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
   await until(async () => shown() !== undefined && (await isStarted(electron)), 'the server’s page', 60_000)
   const page = shown()!
   await page.waitForSelector('h1')
-  thrown.push(await uncaught({ electron, page, exited, pid: child.pid! }))
+  const run = { electron, page, exited, pid: child.pid! }
+  thrown.push(await within('the first answer of the main process', uncaught(run), () => situation(run)))
   // Downloads go to a folder of the trial, without a dialog, and are listed.
-  await electron.evaluate(({ dialog, session }, folder) => {
+  const standIns = electron.evaluate(({ dialog, session }, folder) => {
     // A message box needs a display.
     dialog.showMessageBox = (async () => ({ response: 0, checkboxChecked: false })) as typeof dialog.showMessageBox
     const saved: string[] = []
@@ -235,7 +236,8 @@ async function launch(dir: string, app: string, started: ChildProcess[], first?:
     let chosen = 0
     dialog.showSaveDialog = (async () => ({ canceled: false, filePath: `${folder}/download-${chosen++}` })) as never
   }, dir)
-  return { electron, page, exited, pid: child.pid! }
+  await within('the stand-ins for the dialogs', standIns, () => situation(run))
+  return run
 }
 
 // What each run throws and nobody catches.
@@ -847,31 +849,57 @@ test('both windows closed with a download under way: the question is on the serv
   const own = trial()
   t.after(own.clean)
   const run = await launch(own.dir, folder, started)
-  await signIn(run.page)
-  await run.electron.evaluate(({ dialog }) => {
-    const state = { boxes: [] as { message: string; url: string }[], response: 0 }
-    Object.assign(globalThis, { state })
-    dialog.showMessageBox = (async (window: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
-      state.boxes.push({ message: options.message, url: window.webContents.getURL() })
-      // Keep Downloading, until the test quits.
-      return { response: state.response, checkboxChecked: false }
-    }) as typeof dialog.showMessageBox
-  })
+  // Each step has its limit, and says how things stand when it is late.
+  type State = { boxes: { message: string; url: string }[]; response: number; items: { path: string; state: string; received: number }[] }
+  const stands = async () => {
+    const seen = await situation(run)
+    if (!seen.startsWith('the main process answers')) return seen
+    return `${seen}\n${await run.electron.evaluate(() => JSON.stringify((globalThis as unknown as { state?: State }).state))}`
+  }
+  const step = <T>(name: string, work: Promise<T>) => within(name, work, stands)
+  const is = async (name: string, what: () => Promise<boolean>) => {
+    const ended = { yet: false }
+    const loop = async () => {
+      while (!ended.yet && !(await what())) await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    await step(name, loop()).finally(() => (ended.yet = true))
+  }
+  await step('the sign-in', signIn(run.page))
+  await step(
+    'the stand-ins',
+    run.electron.evaluate(({ dialog, session }) => {
+      const state: State = { boxes: [], response: 0, items: [] }
+      Object.assign(globalThis, { state })
+      dialog.showMessageBox = (async (window: Electron.BrowserWindow, options: Electron.MessageBoxOptions) => {
+        state.boxes.push({ message: options.message, url: window.webContents.getURL() })
+        // Keep Downloading, until the test quits.
+        return { response: state.response, checkboxChecked: false }
+      }) as typeof dialog.showMessageBox
+      session.fromPartition('persist:account').on('will-download', (_event, item) => {
+        const entry = { path: new URL(item.getURL()).pathname, state: item.getState() as string, received: 0 }
+        state.items.push(entry)
+        const look = () => Object.assign(entry, { state: item.getState(), received: item.getReceivedBytes() })
+        item.on('updated', look)
+        item.on('done', look)
+      })
+    }),
+  )
   const opened = run.electron.waitForEvent('window')
-  await run.page.evaluate(() => void window.open('/', '_blank'))
-  await (await opened).waitForSelector('h1')
-  await run.electron.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]!.webContents.downloadURL(url), `${origin}/api/slow`)
-  await until(async () => (await saved(run)).includes('/api/slow'), 'the download')
-  await run.page.waitForTimeout(500)
-  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
-  const boxes = () => run.electron.evaluate(() => (globalThis as unknown as { state: { boxes: unknown[] } }).state.boxes.length)
-  await until(async () => (await boxes()) === 1, 'the question')
+  await step('window.open() in the page', run.page.evaluate(() => void window.open('/', '_blank')))
+  await step('the second page', opened.then((page) => page.waitForSelector('h1')))
+  await step('the start of the download', run.electron.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0]!.webContents.downloadURL(url), `${origin}/api/slow`))
+  const state = () => run.electron.evaluate(() => (globalThis as unknown as { state: State }).state)
+  // Under way for certain: its first part is here, and the rest never comes.
+  await is('the first part of the download', async () => (await state()).items.some((i) => i.path === '/api/slow' && i.state === 'progressing' && i.received > 0))
+  await step('the closing of both', run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close())))
+  await is('the question', async () => (await state()).boxes.length > 0)
   const urls = () => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.webContents.getURL()))
-  await until(async () => (await urls()).join() === `${origin}/`, 'one window, at the server’s start page', 5_000).catch(async () => assert.deepEqual(await urls(), [`${origin}/`]))
-  await menu(run, ['Pages on This Computer', '本机页面'])
-  await until(async () => (await urls()).some((url) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(url)), 'this computer’s page', 60_000)
-  assert.equal((await enginePids(run.electron)).length, 1)
-  await run.electron.evaluate(() => void ((globalThis as unknown as { state: { response: number } }).state.response = 1))
+  await is('one window, at the server’s start page', async () => (await urls()).join() === `${origin}/`)
+  assert.equal((await state()).boxes.length, 1)
+  await step('this computer’s pages from the menu', menu(run, ['Pages on This Computer', '本机页面']))
+  await is('this computer’s page', async () => (await urls()).some((url) => /^http:\/\/127\.0\.0\.1:\d+\/s\//.test(url)))
+  assert.equal((await step('the engine’s process', enginePids(run.electron))).length, 1)
+  await step('the other answer', run.electron.evaluate(() => void ((globalThis as unknown as { state: State }).state.response = 1)))
   await quit(run)
 })
 

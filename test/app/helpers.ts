@@ -107,6 +107,38 @@ export async function standing(run: Run): Promise<string> {
   return `the main process does not answer\n${sample.stdout.split('\n').slice(0, 120).join('\n')}`
 }
 
+// The app as it stands, for a step that takes too long: whether it answers, and its
+// windows. The last are those Playwright knows, which are told without asking the app.
+export async function situation(run: Run): Promise<string> {
+  const known = `Playwright's pages: ${JSON.stringify(run.electron.windows().map((w) => w.url()))}`
+  const state = await standing(run)
+  if (state !== 'the main process answers') return `${state}\n${known}`
+  const windows = await run.electron.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map((w) => {
+      if (w.isDestroyed() || !w.webContents) return { id: w.id, gone: true }
+      const layers = w.contentView.children.flatMap((v) => (v as Electron.WebContentsView).webContents?.getURL() ?? [])
+      return { id: w.id, url: w.webContents.getURL(), layers, visible: w.isVisible(), loading: w.webContents.isLoading(), crashed: w.webContents.isCrashed() }
+    }),
+  )
+  return `${state}\nwindows: ${JSON.stringify(windows)}\n${known}`
+}
+
+// A step with a limit. An answer that never comes would otherwise use up the time of
+// the whole run, and nothing would say which one it was.
+export async function within<T>(step: string, work: Promise<T>, late: () => Promise<string>, limit = 45_000): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const over = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), limit)))
+  // One that fails after the limit is nobody's any more.
+  work.catch(() => {})
+  try {
+    const first = await Promise.race([work.then((value) => ({ value })), over])
+    if (first !== 'late') return first.value
+  } finally {
+    clearTimeout(timer)
+  }
+  assert.fail(`after ${limit / 1_000} s still waiting for: ${step}\n${await late()}`)
+}
+
 // The start screen over a window, when there is one. Not firstWindow(), which may
 // be the window beneath it, with no page yet.
 export const startScreen = (electron: ElectronApplication): Page | undefined => electron.windows().find((w) => w.url().endsWith('start.html') && !w.isClosed())
@@ -168,9 +200,18 @@ export function listening(at: number): Promise<boolean> {
 
 export async function until(what: () => Promise<boolean> | boolean, message: string, limit = 20_000): Promise<number> {
   const start = Date.now()
-  while (Date.now() - start < limit) {
-    if (await what()) return Date.now() - start
-    await new Promise((r) => setTimeout(r, 50))
+  let timer: NodeJS.Timeout | undefined
+  // Also a question that is never answered ends the wait.
+  const over = new Promise<'late'>((resolve) => (timer = setTimeout(() => resolve('late'), limit)))
+  try {
+    while (Date.now() - start < limit) {
+      const is = await Promise.race([what(), over])
+      if (is === 'late') assert.fail(`never happened: ${message} (nobody answered)`)
+      if (is) return Date.now() - start
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  } finally {
+    clearTimeout(timer)
   }
   assert.fail(`never happened: ${message}`)
 }

@@ -26,11 +26,15 @@ const ask = (port: number, path: string, { method = 'GET', host = `127.0.0.1:${p
     })
     req.on('error', reject).end()
   })
+// On this computer who listens answers at once. macOS gives no answer at all for
+// 127.0.0.2, and gives up only after 75 seconds.
 const listens = (host: string, port: number) =>
   new Promise<boolean>((resolve) => {
     const socket = connect({ host, port })
-    socket.once('connect', () => (socket.destroy(), resolve(true)))
-    socket.once('error', () => resolve(false))
+    const end = (is: boolean) => (clearTimeout(timer), socket.destroy(), resolve(is))
+    const timer = setTimeout(() => end(false), 3_000)
+    socket.once('connect', () => end(true))
+    socket.once('error', () => end(false))
   })
 
 async function open(t: TestContext, more: Partial<Parameters<typeof listenOnce>[0]> = {}) {
@@ -54,7 +58,10 @@ test('it listens on 127.0.0.1 alone, on a port of the system’s, another each t
   assert.notEqual(a.port, b.port)
   assert.equal(await listens('127.0.0.1', a.port), true)
   const others = Object.values(networkInterfaces()).flatMap((all) => (all ?? []).filter((one) => !one.internal && one.family === 'IPv4').map((one) => one.address))
-  for (const host of ['127.0.0.2', '::1', ...others]) assert.equal(await listens(host, a.port), false, host)
+  // One of a VPN may take any connection, also to a port where nobody can listen.
+  const takesAll = async (host: string) => others.includes(host) && (await listens(host, 1))
+  const heard = await Promise.all(['127.0.0.2', '::1', ...others].map(async (host) => ((await listens(host, a.port)) && !(await takesAll(host)) ? host : null)))
+  assert.deepEqual(heard.filter((host) => host !== null), [])
 })
 
 test('the answer is taken once, and the address with the code is not the one that stays in the browser', async (t) => {
