@@ -23,6 +23,9 @@ system's version at the top of its column, and "ok" or what happened.
 | Kill `petalbook-engine` while typing: the stopped view, Restart, the text is there | | Was wrong: the view took the keyboard in mid-word and a space pressed Restart. Now ok: it waits for a pause, all the text is there | |
 | Copy Report: no file path, page title or page text in it | | ok | |
 | Start the app a second time: the first window comes forward | | ok | |
+| A to-do whose time comes, with the window hidden: the system shows its name and its space, once also with two windows open; a click brings the window forward at its page. With the window in front, none | | | |
+| macOS, every window closed after a page of the account was open: the notice comes within about a minute of its time, and a click opens a window at the page; after signing out none come, and those shown are gone | | | |
+| Notices turned off for PetalBook in the system's settings, and with the switch in the preferences: none come | | | |
 | Chinese input (Pinyin), in the title, the body and search | | not tried (needs a language download) | |
 | Japanese input | | not tried (needs a language download) | |
 | Paste from a browser and from an office suite; paste and match style | | From Edge ok, with links, Chinese, Arabic and Cyrillic; office suite, and paste and match style, not tried | |
