@@ -1,0 +1,123 @@
+# Publishes a release to the address the app looks at (docs/updates.md). It starts
+# when a release is published on GitHub, and by hand to repeat that: choose the tag
+# under "Use workflow from". The environment "release" lets in tags v* only, and
+# nothing else reads its secrets. No package of npm runs here.
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+
+# One at a time for each channel; a run under way is never stopped.
+concurrency:
+  group: publish-${{ contains(github.ref_name, '-rc.') && 'beta' || 'stable' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: read
+      # For the private network: it takes this run's own proof, and no lasting secret.
+      id-token: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check that this is a version tag
+        run: '[[ "$GITHUB_REF" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "Start this from a tag like v1.2.3 or v1.2.3-rc.1"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main || { echo "$TAG is not on main"; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Check the settings
+        env:
+          UPDATES_KEY: ${{ secrets.UPDATES_KEY }}
+          UPLOAD_HOST: ${{ secrets.UPLOAD_HOST }}
+          UPLOAD_PORT: ${{ secrets.UPLOAD_PORT }}
+          UPLOAD_USER: ${{ secrets.UPLOAD_USER }}
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
+          UPLOAD_HOST_KEY: ${{ secrets.UPLOAD_HOST_KEY }}
+          TAILSCALE_CLIENT_ID: ${{ secrets.TAILSCALE_CLIENT_ID }}
+          TAILSCALE_AUDIENCE: ${{ secrets.TAILSCALE_AUDIENCE }}
+          TAILSCALE_TAG: ${{ secrets.TAILSCALE_TAG }}
+        run: node scripts/publish.ts settings
+      # Also the signed lists of earlier releases of the channel: the numbers go on
+      # from them if the server has lost its list.
+      - name: Fetch the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          IFS=$'\t' read -r draft prerelease < <(gh release view "$TAG" --json isDraft,isPrerelease --jq '[.isDraft, .isPrerelease] | @tsv')
+          [ "$draft" = false ] || { echo "The release $TAG is not published"; exit 1; }
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          mkdir "$RUNNER_TEMP/files" "$RUNNER_TEMP/earlier"
+          gh release download "$TAG" --dir "$RUNNER_TEMP/files" --pattern 'PetalBook-*' --pattern SHA256SUMS
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select((.draft | not) and .prerelease == $prerelease) | .assets[] | select(.name == \"updates.json\") | .id" > "$RUNNER_TEMP/lists"
+          while read -r id; do
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$id" > "$RUNNER_TEMP/earlier/$id.json"
+          done < "$RUNNER_TEMP/lists"
+      # The runner is a passing guest there, and its tag reaches one port of one host.
+      - name: Join the private network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_CLIENT_ID }}
+          audience: ${{ secrets.TAILSCALE_AUDIENCE }}
+          tags: ${{ secrets.TAILSCALE_TAG }}
+          use-cache: false
+          log-mode: quiet
+      - name: Sign, upload and read back
+        env:
+          TMPDIR: ${{ runner.temp }}
+          PRERELEASE: ${{ steps.release.outputs.prerelease }}
+          UPDATES_KEY: ${{ secrets.UPDATES_KEY }}
+          UPDATES_OLD_KEY: ${{ vars.UPDATES_OLD_KEY }}
+          UPLOAD_HOST: ${{ secrets.UPLOAD_HOST }}
+          UPLOAD_PORT: ${{ secrets.UPLOAD_PORT }}
+          UPLOAD_USER: ${{ secrets.UPLOAD_USER }}
+          UPLOAD_KEY: ${{ secrets.UPLOAD_KEY }}
+          UPLOAD_HOST_KEY: ${{ secrets.UPLOAD_HOST_KEY }}
+        run: node scripts/publish.ts --tag "$TAG" --prerelease "$PRERELEASE" --files "$RUNNER_TEMP/files" --earlier "$RUNNER_TEMP/earlier" --to sftp --out "$RUNNER_TEMP/updates.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: updates.json
+          path: ${{ runner.temp }}/updates.json
+          if-no-files-found: error
+
+  # Apart, so that the job with the keys cannot write to the repository.
+  attach:
+    name: Keep the list with the release
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: updates.json
+      - name: Attach the signed list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release download "$TAG" --pattern updates.json --output before.json 2> /dev/null && cmp -s before.json updates.json; then echo "there already"; exit 0; fi
+          gh release upload "$TAG" updates.json --clobber

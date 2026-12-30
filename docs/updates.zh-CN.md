@@ -25,6 +25,8 @@ Electron 的 `autoUpdater`（Squirrel.Mac）替换。我们自己的部分是列
 `build/updates.json` 写着地址和公钥，两者都编进应用。地址是 `null` 时，应用没有更新功能，
 发布检查也会拒绝发布：不能自行更新的版本会永远停在那里。
 
+- 地址下每个渠道有一个文件夹，由版本号决定构建使用哪一个：`1.2.0` 用 `<文件中的地址>/stable`，
+  `1.2.0-rc.1` 用 `…/beta`。下文的 `<地址>` 指这个文件夹。
 - 地址必须是 https，不跟随重定向。它与账号所在的服务器无关，页面和服务器都不能改变它。
 - 试验时，构建时的 `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
   代替该文件。它只接受本机地址，并把构建标记为开发版，发布检查会拒绝。
@@ -63,10 +65,11 @@ Electron 的 `autoUpdater`（Squirrel.Mac）替换。我们自己的部分是列
 - 安装包在 `<地址>/<name>`；名称只含字母、数字、`.`、`_` 和 `-`。
 - `serial` 每次发布列表都增大。比应用见过的更小的列表会被拒绝。序号既在应用的状态中，也在它保存的
   上一份列表中，丢失其中一个没有影响。
-- 版本号是三个数字。只接受高于当前版本的，安装前会再检查一次。
+- 版本号是三个数字，或它的候选版本（`1.2.0-rc.1`），候选版本低于 `1.2.0`。只接受高于当前版本的，
+  安装前会再检查一次。候选版本只提供给正在使用候选版本的应用。
 - `system`（可省略）是能运行的最低系统版本；更旧的系统会得到适合它的最新版本。
-- 旧版本留在列表中：在 Windows 和 macOS 上，退回要用当前版本的安装包。从列表中撤下的版本
-  不再提供；检查一读到新列表，就停止它的下载，已下载或已就绪的也丢弃（macOS 上就绪后除外，那时已交给系统）。
+- 列表包含最新版本和它的上一个版本，更旧的连同安装包一起移除。在 Windows 和 macOS 上，
+  退回要用当前版本的安装包。从列表中撤下的版本不再提供；检查一读到新列表，就停止它的下载，已下载或已就绪的也丢弃（macOS 上就绪后除外，那时已交给系统）。
 
 未覆盖的情况：控制地址或网络的人可以扣住新列表，这和离线看起来一样。上次成功检查的时间
 在下面的状态中。
@@ -201,16 +204,71 @@ interface UpdateState {
 在此之前由菜单承担：“帮助”（macOS 为应用菜单）中的“检查更新…”，以及适用时的“重启更新”、
 “下载更新”或“获取新版本”。只有用户点选“检查更新…”时才用对话框回答。
 
-## 发布之前
+## 发布的步骤
 
-1. 确定地址，写进 `build/updates.json`。`updates.json` 不得被缓存，服务器最好支持 `Range`。
-2. 在密钥今后存放的地方生成密钥，绝不放在构建服务器上，并另存一份：
-   `openssl genpkey -algorithm ed25519 -out updates-key.pem`。丢失后，已安装的应用再也无法更新。
-   `node scripts/updateList.ts key --key updates-key.pem` 输出公钥，写进 `build/updates.json`。
-3. macOS：Developer ID 证书、强化运行时和公证（目前 `electron-builder.json` 和 `scripts/sign.cjs` 是临时签名）。
-4. Windows：代码签名证书。没有也能更新，但智能应用控制和一些杀毒软件会拦截未签名的安装程序。
-5. 每次发布，把所有系统的安装包放在一个文件夹：
-   `node scripts/updateList.ts add --key updates-key.pem --version 1.1.0 --files <文件夹> --list <当前的 updates.json> --out updates.json`。
-   不带 `--list` 会开始一份新列表，只适合第一次。
-   先上传安装包，最后上传列表。`withdraw` 用同样的选项（不含 `--files`）撤下一个版本。
-6. 逐项完成[检查清单](checklist.zh-CN.md)中关于更新的部分。
+1. 在 main 上，`package.json` 的版本为 `1.2.0` 或 `1.2.0-rc.1`。推送标签 `v1.2.0` 或 `v1.2.0-rc.1`。
+2. `build.yml` 构建、测试并签名，在 GitHub 上生成**草稿**，附上安装包和 `SHA256SUMS`；候选版本标为
+   预发布。此时还没有人能看到它。
+3. 试用安装包，写好说明，按 **Publish**。只有这一步需要手动完成。
+4. `publish.yml` 自动开始。预发布进入 `beta`，正式发布进入 `stable`。它会
+   - 检查标签（在 main 上）、文件（各系统齐全，与 `SHA256SUMS` 一致）、版本高于该渠道现有的版本，以及
+     签名密钥是应用认识的；
+   - 上传安装包，并用应用自己的代码通过公开地址读回；
+   - 签好列表，以一次改名放到位。从这时起应用能看到新版本；
+   - 读回列表，只保留这个版本和上一个版本，其余删除，并把列表附到 GitHub 的发布上。
+
+**失败时**，列表被替换之前仍使用上一个版本，替换之后新版本已经可用。重新运行即可：
+Actions > Publish > Run workflow，在 “Use workflow from” 中选择该**标签**。已经正确的部分不会改动。
+已发布的版本不再更改，修复要用新版本。要停止有问题的版本，就发布更高的版本。
+（`updateList.ts withdraw` 可以从列表中撤下一个版本，但那份列表需要手动签名和上传。）
+
+如果服务器丢失了列表，序号会从附在各次发布上的列表接着增大。因此要保留这些附件，并且不要在仓库设置中开启
+“immutable releases”，因为列表是在发布之后附上的。
+
+不经过 GitHub，用本机地址发布到一个文件夹：
+`node scripts/publish.ts --tag v1.2.0 --prerelease false --files <文件夹> --to <文件夹>`，
+并设置 `UPDATES_KEY` 和 `PETALBOOK_UPDATES`（见脚本开头）。
+
+## 只需设置一次的内容
+
+1. **两把密钥**：一把日常使用，一把备用并离线保存。
+   `openssl genpkey -algorithm ed25519 -out updates-key.pem` 生成密钥，
+   `node scripts/updateList.ts key --key updates-key.pem` 输出公钥。两个公钥和地址都写进
+   `build/updates.json`。如果其中的密钥全部丢失，已安装的应用再也无法更新。
+2. **服务器**：[`deploy/updates/`](../deploy/updates/README.zh-CN.md)。
+3. **私有网络**（Tailscale）：给运行器的一个标签（tag）；一条访问规则，让该标签只能访问服务器的 ssh 端口；
+   一个用于 GitHub Actions 的联合身份（federated identity），权限为 `auth_keys` 和该标签，主体（subject）为本仓库的
+   环境 `release`。它代替长期有效的密钥。
+4. **GitHub**：环境 `release` 和 `signing`，都选择 “Selected branches and tags”，只添加标签规则 `v*`。
+   要在推送第一个标签之前建好：缺少的环境会由 GitHub 自动创建，而且没有这条规则。仓库还应有一条针对
+   `v*` 标签的规则，限定谁能创建、移动和删除它们。
+
+| 环境 `release` | 密钥 | |
+|---|---|---|
+| `UPDATES_KEY` | 是 | 日常私钥，整个 PEM 文件 |
+| `UPLOAD_HOST` | 是 | 服务器在私有网络中的名称或 IPv4 地址 |
+| `UPLOAD_PORT` | 是 | 仅在不是 22 时需要 |
+| `UPLOAD_USER` | 是 | `petalbook-upload` |
+| `UPLOAD_KEY` | 是 | 该账号的 ssh 私钥，不设口令 |
+| `UPLOAD_HOST_KEY` | 是 | 服务器 `ssh_host_ed25519_key.pub` 中的那一行 |
+| `TAILSCALE_CLIENT_ID`、`TAILSCALE_AUDIENCE` | 是 | 来自联合身份 |
+| `TAILSCALE_TAG` | 是 | `tag:…` |
+| `UPDATES_OLD_KEY` | 变量 | 仅在更换密钥期间：旧密钥的公钥 |
+
+名称也存为密钥，因为公开仓库的日志人人可读。工作流一开始就会说明缺少哪些。
+
+| 环境 `signing` | 密钥 | |
+|---|---|---|
+| `CSC_LINK`、`CSC_KEY_PASSWORD` | 是 | macOS：Developer ID Application 证书及其私钥（.p12 的 base64）和密码 |
+| `NOTARY_KEY`、`NOTARY_KEY_ID`、`NOTARY_ISSUER` | 是 | macOS：App Store Connect API 密钥（.p8 的文本）、它的 ID 和 issuer ID |
+| `AZURE_TENANT_ID`、`AZURE_CLIENT_ID`、`AZURE_CLIENT_SECRET` | 是 | Windows：访问 Azure Artifact Signing |
+| `WINDOWS_SIGN_ENDPOINT`、`WINDOWS_SIGN_ACCOUNT`、`WINDOWS_SIGN_PROFILE`、`WINDOWS_SIGN_PUBLISHER` | 变量 | Windows：地址、账户、证书配置和证书上的名称 |
+
+某个系统的密钥都没有时，它的安装包不签名，构建会说明；只有一部分时构建停止。**正式发布如果没有已签名的
+macOS 安装包，就会停止**，因为那样的应用无法自行更新。Windows 上没有证书也能更新，但智能应用控制和一些
+杀毒软件会拦截未签名的安装程序。
+
+**日常密钥被盗时**：生成一把新的。下一个版本的 `build/updates.json` 写入新密钥和备用密钥的公钥；发布它时，
+`UPDATES_KEY` 用备用密钥，`UPDATES_OLD_KEY` 用被盗密钥的公钥。之后换成新密钥，并删除 `UPDATES_OLD_KEY`。
+
+正式发布之前，逐项完成[检查清单](checklist.zh-CN.md)中关于更新的部分。

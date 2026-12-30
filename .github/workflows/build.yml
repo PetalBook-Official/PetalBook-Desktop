@@ -24,6 +24,8 @@ jobs:
           - { name: macOS x64, runner: macos-26-intel, os: mac, arch: x64, files: "out/*.dmg\nout/*.zip" }
           - { name: Windows x64, runner: windows-2025, os: win, arch: x64, files: 'out/*.exe' }
           - { name: Linux x64, runner: ubuntu-24.04, os: linux, arch: x64, files: "out/*.AppImage\nout/*.deb" }
+    # Its certificates are for version tags only.
+    environment: ${{ github.ref_type == 'tag' && 'signing' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +50,47 @@ jobs:
       - name: Check what the release is made from
         if: github.ref_type == 'tag'
         run: node scripts/releaseCheck.ts before
-      - run: npm run package -- --${{ matrix.os }} --${{ matrix.arch }}
+      # Signed when the environment has the certificates (docs/updates.md); a stable
+      # release for macOS stops here without them.
+      - name: Look for the certificates
+        id: signing
+        shell: bash
+        env: &certificates
+          CSC_LINK: ${{ matrix.os == 'mac' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'mac' && secrets.CSC_KEY_PASSWORD || '' }}
+          NOTARY_KEY: ${{ matrix.os == 'mac' && secrets.NOTARY_KEY || '' }}
+          NOTARY_KEY_ID: ${{ matrix.os == 'mac' && secrets.NOTARY_KEY_ID || '' }}
+          NOTARY_ISSUER: ${{ matrix.os == 'mac' && secrets.NOTARY_ISSUER || '' }}
+          AZURE_TENANT_ID: ${{ matrix.os == 'win' && secrets.AZURE_TENANT_ID || '' }}
+          AZURE_CLIENT_ID: ${{ matrix.os == 'win' && secrets.AZURE_CLIENT_ID || '' }}
+          AZURE_CLIENT_SECRET: ${{ matrix.os == 'win' && secrets.AZURE_CLIENT_SECRET || '' }}
+          WINDOWS_SIGN_ENDPOINT: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_ENDPOINT || '' }}
+          WINDOWS_SIGN_ACCOUNT: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_ACCOUNT || '' }}
+          WINDOWS_SIGN_PROFILE: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PROFILE || '' }}
+          WINDOWS_SIGN_PUBLISHER: ${{ matrix.os == 'win' && vars.WINDOWS_SIGN_PUBLISHER || '' }}
+        run: node scripts/signing.ts ${{ matrix.os }} "${{ github.ref_type == 'tag' && github.ref_name || '' }}"
+      - name: Package, signed
+        if: steps.signing.outputs.signed == 'true'
+        shell: bash
+        env: *certificates
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            export APPLE_API_KEY="$RUNNER_TEMP/notary.p8" APPLE_API_KEY_ID="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER"
+            trap 'rm -f "$APPLE_API_KEY"' EXIT
+            (umask 077 && printf '%s\n' "$NOTARY_KEY" > "$APPLE_API_KEY")
+          fi
+          npm run package:signed -- --${{ matrix.os }} --${{ matrix.arch }}
+      - name: Check Apple's approval
+        if: steps.signing.outputs.signed == 'true' && matrix.os == 'mac'
+        run: |
+          for app in out/mac*/PetalBook.app; do
+            codesign --verify --deep --strict "$app"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose "$app"
+          done
+      - name: Package
+        if: steps.signing.outputs.signed != 'true'
+        run: npm run package -- --${{ matrix.os }} --${{ matrix.arch }}
       - name: Check what was packaged
         if: github.ref_type == 'tag'
         run: node scripts/releaseCheck.ts after
@@ -96,4 +138,5 @@ jobs:
         working-directory: files
         run: |
           sha256sum PetalBook-* > SHA256SUMS
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "PetalBook $TAG" PetalBook-* SHA256SUMS
+          kind=(); [[ "$TAG" != *-rc.* ]] || kind=(--prerelease)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft "${kind[@]}" --verify-tag --title "PetalBook $TAG" PetalBook-* SHA256SUMS

@@ -29,6 +29,9 @@ can be added later without a change to the list's meaning for older apps.
 While its address is `null` the app has no updater, and the release check refuses
 to release it: a version that cannot update itself would stay behind for good.
 
+- The address holds a folder for each channel, and the version decides which one a
+  build looks at: `1.2.0` at `<address in the file>/stable`, `1.2.0-rc.1` at
+  `…/beta`. Below, `<address>` is that folder.
 - The address is https. Redirects are not followed. It has nothing to do with
   the server an account is on, and no page or server can change it.
 - For trials `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
@@ -73,11 +76,13 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 - `serial` grows with every list. A list with a smaller one than the app has seen
   is refused. The app knows the number from its own state and from the last list,
   which it keeps, so losing one of them does not matter.
-- A version is three numbers. Only one higher than the running one is taken, and
-  this is looked at again just before it is installed.
+- A version is three numbers, or a candidate for them (`1.2.0-rc.1`), which comes
+  before `1.2.0`. Only one higher than the running one is taken, and this is looked at
+  again just before it is installed. A candidate is offered to candidates only.
 - `system`, when given, is the oldest system version it runs on; an older system
   is offered the newest release that suits it.
-- Earlier releases stay in the list: the way back on Windows and macOS is the
+- The list names the newest release and the one before; older ones leave it with their
+  packages. The way back on Windows and macOS is the
   package of the version that runs. A release that is taken out is no longer
   offered; its download is ended, and one already downloaded or ready is dropped, as
   soon as a check has read the list (on macOS not once it is ready: the system has it
@@ -262,21 +267,85 @@ Until then the menu has it: Help (macOS: the app's menu) > Check for Updates…,
 and, when it applies, Restart to Update, Download Update or Get the New Version.
 Only this menu item, chosen by a person, answers with a message box.
 
-## Before a release
+## How a release goes out
 
-1. Decide the address and write it to `build/updates.json`. It must serve
-   `updates.json` uncached, and should answer `Range`.
-2. Make a key where it will stay, never on a build server, and keep a copy apart:
-   `openssl genpkey -algorithm ed25519 -out updates-key.pem`. Without it no installed
-   app can be updated again. `node scripts/updateList.ts key --key updates-key.pem`
-   prints the public half for `build/updates.json`.
-3. macOS: a Developer ID certificate, hardened runtime and notarization
-   (`electron-builder.json`, `scripts/sign.cjs` sign ad hoc today).
-4. Windows: a code signing certificate. Updating works without it, but Smart App
-   Control and some virus scanners stop unsigned installers.
-5. For each release, with the packages of all systems in one folder:
-   `node scripts/updateList.ts add --key updates-key.pem --version 1.1.0 --files <folder> --list <the current updates.json> --out updates.json`.
-   Without `--list` a new list is begun, which is right only for the very first.
-   Upload the packages first, the list last. `withdraw` with the same options (without
-   `--files`) takes a release out.
-6. Go through the update rows of [the checklist](checklist.md).
+1. On main: `package.json` has the version, `1.2.0` or `1.2.0-rc.1`. Push the tag
+   `v1.2.0` or `v1.2.0-rc.1`.
+2. `build.yml` builds, tests and signs, and makes a **draft** on GitHub with the
+   packages and `SHA256SUMS`; a candidate is marked as a pre-release. Nobody sees it yet.
+3. Try the packages, write the text, press **Publish**. This is the only step by hand.
+4. `publish.yml` starts by itself. A pre-release goes to `beta`, a release to `stable`.
+   It
+   - checks the tag (on main), the files (all systems, `SHA256SUMS`), that the version
+     is higher than the one in the channel, and that the signing key is one the app knows;
+   - uploads the packages and reads them back through the public address with the
+     app's own code;
+   - signs the list and puts it in place with one rename. From here the apps see it;
+   - reads the list back, removes all but this version and the one before, and attaches
+     the list to the release on GitHub.
+
+**When it fails**, the version before stays in use until the list is replaced, and all is
+well after it. Start it again: Actions > Publish > Run workflow, and choose the
+**tag** under "Use workflow from". What is right already is not touched. A version that
+is out is not changed: a repair is a new version. To stop a bad one, publish a higher
+version. (`updateList.ts withdraw` takes a release out of the list; that list has to be
+signed and uploaded by hand.)
+
+If the server has lost its list, the numbers go on from the lists attached to the
+releases. So keep these, and leave "immutable releases" off in the repository's
+settings, as the list is attached after publishing.
+
+The same without GitHub, into a folder, with an address of this computer:
+`node scripts/publish.ts --tag v1.2.0 --prerelease false --files <folder> --to <folder>`
+with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script).
+
+## What has to be set up once
+
+1. **Two keys**: one for every day and a spare one, which stays offline.
+   `openssl genpkey -algorithm ed25519 -out updates-key.pem` makes one;
+   `node scripts/updateList.ts key --key updates-key.pem` prints its public half.
+   Both public halves and the address go into `build/updates.json`. Without a key that
+   is in there no installed app can be updated again.
+2. **The server**: [`deploy/updates/`](../deploy/updates/README.md).
+3. **The private network** (Tailscale): a tag for the runner; an access rule that lets
+   this tag reach the server's ssh port and nothing else; a federated identity for
+   GitHub Actions with the scope `auth_keys` and this tag, for the subject of this
+   repository's environment `release`. It takes the place of a lasting secret.
+4. **GitHub**: the environments `release` and `signing`, both with "Selected branches and
+   tags" and only the tag rule `v*`. Make them before the first tag: GitHub makes one
+   that is missing by itself, without the rule. A rule for tags `v*` in the repository
+   should say who may make, move and delete them.
+
+| Environment `release` | Secret | |
+|---|---|---|
+| `UPDATES_KEY` | yes | the everyday private key, the whole PEM file |
+| `UPLOAD_HOST` | yes | the server's name or IPv4 address in the private network |
+| `UPLOAD_PORT` | yes | only if it is not 22 |
+| `UPLOAD_USER` | yes | `petalbook-upload` |
+| `UPLOAD_KEY` | yes | the private ssh key of the account, without a passphrase |
+| `UPLOAD_HOST_KEY` | yes | the line of the server's `ssh_host_ed25519_key.pub` |
+| `TAILSCALE_CLIENT_ID`, `TAILSCALE_AUDIENCE` | yes | of the federated identity |
+| `TAILSCALE_TAG` | yes | `tag:…` |
+| `UPDATES_OLD_KEY` | variable | only while a key is replaced: the public half of the old one |
+
+Names are secrets too because the logs of a public repository can be read by everyone.
+The workflow says at its start what is missing.
+
+| Environment `signing` | Secret | |
+|---|---|---|
+| `CSC_LINK`, `CSC_KEY_PASSWORD` | yes | macOS: the Developer ID Application certificate with its key, as .p12 in base64, and its password |
+| `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` | yes | macOS: the App Store Connect API key (the text of the .p8), its ID and the issuer's |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | yes | Windows: access to Azure Artifact Signing |
+| `WINDOWS_SIGN_ENDPOINT`, `WINDOWS_SIGN_ACCOUNT`, `WINDOWS_SIGN_PROFILE`, `WINDOWS_SIGN_PUBLISHER` | variable | Windows: address, account, certificate profile and the certificate's name |
+
+Without those of a system its packages are not signed and the build says so; with only a
+part of them it stops. **A stable release without a signed macOS package stops**, as
+that app could not update itself. Without a certificate updating works on Windows, but
+Smart App Control and some virus scanners stop unsigned installers.
+
+**The everyday key was stolen**: make a new one. The next version has the new and the
+spare one in `build/updates.json`; it is published with the spare one as `UPDATES_KEY`
+and the public half of the stolen one as `UPDATES_OLD_KEY`. Afterwards enter the new one
+and remove `UPDATES_OLD_KEY`.
+
+Before a stable release go through the update rows of [the checklist](checklist.md).
