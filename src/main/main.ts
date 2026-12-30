@@ -8,7 +8,7 @@ import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
 import { accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
@@ -24,6 +24,7 @@ import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
 import { enginePath } from './navigation.ts'
+import { Notices } from './notices.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { pageIn } from './providerSignIn.ts'
@@ -273,6 +274,7 @@ async function run(): Promise<void> {
           return dialog.showMessageBox(window, box).then(({ response }) => response === 0)
         },
         forget: () => {
+          notices.forget()
           downloads.forget('account')
           windows.forgetPages('account')
         },
@@ -769,6 +771,7 @@ async function run(): Promise<void> {
       return account ? [here, { id: 'account', kind: 'account', name: '', used: await account.isSignedIn() }] : [here]
     },
     openPlace: () => Promise.reject(new Error('no window')),
+    showNotice: () => {},
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
     mayPopupMenu: () => false,
@@ -787,6 +790,42 @@ async function run(): Promise<void> {
     if (process.platform === 'darwin') app.focus({ steal: true })
     windows.focus(window)
   }
+  const notices = new Notices({
+    show(notice, { clicked, gone }) {
+      if (!Notification.isSupported()) return { close: () => {} }
+      const shown = new Notification({ title: notice.title, body: notice.body })
+      shown.on('click', clicked)
+      shown.on('close', gone)
+      shown.show()
+      return { close: () => shown.close() }
+    },
+    inFront: (place) => {
+      const window = BrowserWindow.getFocusedWindow()
+      return window !== null && windows.placeOf(window.webContents)?.id === place
+    },
+    open(id, path) {
+      if (quitting) return
+      const place = id === 'local' ? local : account?.place
+      const url = place && enginePath(path, `${place.origin()}`)
+      if (!url) return
+      const window = windows.lastUsed(id)
+      if (!window) {
+        const opened = windows.open(url, place)
+        windows.showStart(opened, path)
+        return comeBack(opened)
+      }
+      comeBack(window)
+      // A file is a bare document, which hears nothing.
+      if (windows.file(window)) return void windows.show(url, window)
+      const { webContents } = window
+      const lead = () => !webContents.isDestroyed() && webContents.send(eventChannel, 'nav.open', { path })
+      if (webContents.isLoadingMainFrame()) webContents.once('did-finish-load', lead)
+      else lead()
+    },
+    isOpen: () => windows.list('account').length > 0,
+    ask: (path) => account?.read(path) ?? Promise.resolve(null),
+    words: (count) => (count === 1 ? s.noticeOne : s.noticeMany.replace('{count}', String(count))),
+  })
   const chooseFor = (window: BrowserWindow) => (isFull: boolean) => exportFolder(window, s, root, isFull)
   const ofPlace = (window: BrowserWindow, place = windows.placeOf(window.webContents)): Partial<BridgeHost> =>
     account && place?.id === 'account'
@@ -796,6 +835,7 @@ async function run(): Promise<void> {
           finishSignIn: () => account.finishSignIn(),
           external: (way) => account.external(way, pageIn(window, () => comeBack(window))),
           renewSession: () => account.renewSession(),
+          watchNotices: (on, unread) => notices.watch(on, unread),
           signOut: (keep, changes) => account.signOut(keep, changes, chooseFor(window)),
           ...(account.copies ? { copies: { ...account.copies, export: (space) => account.copies!.export(space, chooseFor(window)) } } : {}),
         }
@@ -811,6 +851,10 @@ async function run(): Promise<void> {
       if (place) windows.openFrom(url, place, window)
     },
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
+    showNotice: (notice) => {
+      const place = windows.placeOf(window.webContents)
+      if (place) notices.show(place.id, notice)
+    },
     setTitleBar: (bar) => windows.setTitleBar(window, bar),
     pageSize: () => {
       const zoom = window.webContents.getZoomFactor()

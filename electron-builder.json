@@ -49,7 +49,7 @@
     "category": "Office",
     "icon": "build/icons",
     "synopsis": "Notes kept in Git, on your own computer",
-    "maintainer": "PetalBook <nobody@petalbook.invalid>"
+    "maintainer": "PetalBook <support@petalbook.app>"
   },
   "toolsets": { "appimage": "1.0.3" },
   "deb": {

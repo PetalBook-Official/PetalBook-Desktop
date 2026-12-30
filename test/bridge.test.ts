@@ -18,6 +18,7 @@ function host() {
     openWindow: (url) => void done.push(['window', url]),
     setTitle: (title) => void done.push(['title', title]),
     setTheme: (mode) => void done.push(['theme', mode]),
+    showNotice: (notice) => void done.push(['notice', notice]),
     places: async () => [{ id: 'local', kind: 'local', name: '', used: true }],
     openPlace: async (id, path) => void done.push(['place', id, path]),
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
@@ -60,6 +61,23 @@ test('signing out is of the server’s windows alone, and takes nothing but whet
   assert.deepEqual(kept, [true, false])
   own.signOut = async () => assert.fail('/home/somebody/file')
   assert.deepEqual(await handleCall(own, of(true), 'account.signOut', { keep: true }), { ok: false, code: 'failed', message: 'The call failed.' })
+})
+
+test('a notice has a name, a text and an address of the interface; only the server’s windows say what the bell counts', async () => {
+  const of = (account: boolean): Sender => ({ ...good, calls: callsOf('linux', true, account ? 'account' : 'local') })
+  const notice = { id: 'a1', title: '交房租', body: '家', path: '/s/S/p/P' }
+  const { h, done } = host()
+  assert.equal((await handleCall(h, of(false), 'notify.show', notice)).ok, true)
+  assert.deepEqual(done, [['notice', notice]])
+  for (const wrong of [{ id: '' }, { title: '' }, { title: 1 }, { title: 'x'.repeat(401) }, { body: 'x'.repeat(401) }, { path: 'https://example.com' }, { path: '/api/logout' }, { more: 1 }])
+    assert.equal(await code('notify.show', { ...notice, ...wrong }), 'denied', JSON.stringify(wrong))
+  const watched: unknown[][] = []
+  const own: BridgeHost = { ...h, watchNotices: (...given) => void watched.push(given) }
+  assert.equal(await code('notify.watch', { on: true, unread: 0 }, of(false)), 'unsupported')
+  for (const wrong of [{}, { on: 1, unread: 0 }, { on: true, unread: -1 }, { on: true, unread: 1.5 }]) assert.equal(await code('notify.watch', wrong, of(true)), 'denied', JSON.stringify(wrong))
+  assert.equal((await handleCall(own, of(true), 'notify.watch', { on: true, unread: 3 })).ok, true)
+  assert.deepEqual(watched, [[true, 3]])
+  assert.ok(eventsOf('local').includes('nav.open'))
 })
 
 test('the sign-in is of the server’s windows alone, and is told no more than what became of it', async () => {

@@ -32,6 +32,7 @@ async function show() {
   $('text').hidden = !signedIn
   // As the web app: only a page that has settings listens.
   if (signedIn) petalbookShell.on('menu.command', (command) => (document.title = command.id))
+  if (signedIn) petalbookShell.on('nav.open', ({ path }) => history.pushState({}, '', path))
 }
 $('signin').addEventListener('submit', async (event) => {
   event.preventDefault()
@@ -89,7 +90,7 @@ interface Seen {
 
 function standIn(tls?: { key: Buffer; cert: Buffer }) {
   const seen: Seen[] = []
-  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined, apps: false, count: 0, token: '', access: '', person: 'person-a', revoked: [] as string[] }
+  const state = { text: 'Start.', session: randomBytes(12).toString('hex'), other: '', events: undefined as ServerResponse | undefined, away: false, ended: [] as string[], renewal: undefined as ServerResponse | undefined, apps: false, count: 0, token: '', access: '', person: 'person-a', unread: [] as object[], revoked: [] as string[] }
   const handle = (req: IncomingMessage, res: ServerResponse) => {
     // No network, as the app sees it.
     if (state.away) return void req.socket.destroy()
@@ -137,6 +138,8 @@ function standIn(tls?: { key: Buffer; cert: Buffer }) {
       }
       if (path.startsWith('/api/') && path !== '/api/html' && !signedIn) return void send(401, 'text/plain', 'sign in')
       if (path === '/api/session') return void send(200, 'application/json', '{}')
+      if (path === '/api/notifications/unread') return void json(200, { count: state.unread.length })
+      if (path.startsWith('/api/notifications?')) return void json(200, { items: state.unread })
       if (path === '/api/page') {
         if (req.method === 'PUT') state.text = body.toString()
         return void send(200, 'text/plain', state.text)
@@ -1449,5 +1452,64 @@ test('the folder of the kept spaces cannot be made: the app starts all the same'
   writeFileSync(join(own.data, 'account'), '')
   const run = await launch(own.dir, kept, started)
   assert.ok(await run.page.evaluate(() => document.body !== null))
+  await quit(run)
+})
+
+test('notices: a click leads the window there, and without a window the app finds them itself until the sign-out', async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const code = join(own.dir, 'first.cjs')
+  // What the system is asked to show, and a minute that is short.
+  writeFileSync(
+    code,
+    `const { Notification } = require('electron')
+     globalThis.notices = []
+     Notification.isSupported = () => true
+     Notification.prototype.show = function () { notices.push(this) }
+     Notification.prototype.close = function () { this.gone = true }
+     const real = setInterval
+     globalThis.setInterval = (fn, ms, ...more) => real(fn, ms === 60000 ? 200 : ms, ...more)`,
+  )
+  t.after(() => (server.state.unread = []))
+  const run = await launch(own.dir, folder, started, code, ['--without-window=stay'])
+  type Shown = { title: string; body: string; gone?: true; emit(name: string): void }
+  const shown = () => run.electron.evaluate(() => (globalThis as unknown as { notices: Shown[] }).notices.map((n) => ({ title: n.title, body: n.body, gone: n.gone === true })))
+  const click = (i: number) => run.electron.evaluate((_electron, i) => (globalThis as unknown as { notices: Shown[] }).notices[i]!.emit('click'), i)
+  const call = (page: Page, name: string, payload: object) => page.evaluate(([name, payload]) => (window as unknown as { petalbookShell: { call(name: string, payload: object): Promise<unknown> } }).petalbookShell.call(name, payload), [name, payload] as const)
+  await signIn(run.page)
+  // Not while somebody looks at the window.
+  await run.electron.evaluate(({ BrowserWindow }) => {
+    ;(globalThis as { looking?: unknown }).looking = BrowserWindow.getFocusedWindow
+    BrowserWindow.getFocusedWindow = () => null
+  })
+  const rent = { id: 'a', title: '交房租', body: '家', path: '/s/S/p/P' }
+  await call(run.page, 'notify.show', rent)
+  await call(run.page, 'notify.show', rent)
+  assert.deepEqual(await shown(), [{ title: '交房租', body: '家', gone: false }])
+  await click(0)
+  await until(() => new URL(run.page.url()).pathname === '/s/S/p/P', 'the page of the to-do')
+
+  // Its last window closes and the app goes on.
+  await call(run.page, 'notify.watch', { on: true, unread: 0 })
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
+  await until(async () => (await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)) === 0, 'no window')
+  server.state.unread = [{ id: 'n1', kind: 'todo', ref: 'S', at: '2026-12-22T09:00:00Z', payload: { title: '浇花', space: '家', page: 'Q' } }]
+  await until(async () => (await shown()).length === 2, 'the notice of the to-do')
+  assert.deepEqual((await shown())[1], { title: '浇花', body: '家', gone: false })
+  await click(1)
+  const opened = () => run.electron.windows().find((w) => /^http/.test(w.url()) && !w.isClosed())
+  await until(() => opened() !== undefined && new URL(opened()!.url()).pathname === '/s/S/p/Q', 'a window at the page')
+  await opened()!.locator('#text').waitFor()
+
+  // What is shown goes at the sign-out, and nothing is asked after it.
+  await call(opened()!, 'notify.watch', { on: true, unread: 1 })
+  await call(opened()!, 'notify.show', { ...rent, id: 'b' })
+  await call(opened()!, 'account.signOut', { keep: false })
+  assert.equal((await shown())[2]!.gone, true)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
+  const asked = () => server.seen.filter((s) => s.path.startsWith('/api/notifications')).length
+  const before = asked()
+  await new Promise((r) => setTimeout(r, 1_000))
+  assert.equal(asked(), before)
   await quit(run)
 })
