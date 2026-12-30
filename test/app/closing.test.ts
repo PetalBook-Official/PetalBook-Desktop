@@ -1,0 +1,293 @@
+// Closing, quitting and shutting down while a page is too busy to answer. Chromium waits
+// about a second for a page it asks whether it may close, and then closes it unheard.
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { test, type TestContext } from 'node:test'
+import type { Page } from 'playwright-core'
+import { editorText, newPage, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
+
+const times = [0, 400, 1_500, 4_000]
+
+// Answers every question of the app's with one button, and counts them.
+async function answer(run: Run, response: 0 | 1): Promise<void> {
+  await run.electron.evaluate(({ dialog }, response) => {
+    const seen = globalThis as { asked?: string[] }
+    seen.asked ??= []
+    dialog.showMessageBox = (async (_window: unknown, options: { buttons: string[] }) => {
+      seen.asked!.push(options.buttons.join('/'))
+      return { response, checkboxChecked: false }
+    }) as never
+  }, response)
+}
+const asked = (run: Run) => run.electron.evaluate(() => (globalThis as { asked?: string[] }).asked ?? [])
+
+async function another(run: Run, address: string): Promise<Page> {
+  const opened = run.electron.waitForEvent('window')
+  await run.page.evaluate((address) => void window.open(address, '_blank', 'noopener'), address)
+  const page = await opened
+  await page.locator('.ProseMirror').waitFor()
+  await until(() => run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().every((w) => w.isVisible())), 'the window in sight')
+  return page
+}
+
+// The page does nothing else for so long, from now or from the next key on: that key has
+// come to the page, but the page has kept it nowhere yet. Resolves once it has begun.
+async function busy(page: Page, ms: number, key?: string): Promise<number> {
+  if (ms === 0) {
+    if (key) await page.keyboard.press(key)
+    return Date.now()
+  }
+  const began = page.waitForEvent('console', { predicate: (m) => m.text() === 'busy', timeout: 20_000 })
+  await page.evaluate(
+    ({ ms, key }) => {
+      const block = () => {
+        console.log('busy')
+        for (const end = Date.now() + ms; Date.now() < end; );
+      }
+      if (key) addEventListener('input', () => queueMicrotask(block), { once: true })
+      else setTimeout(block, 20)
+    },
+    { ms, key },
+  )
+  if (key) void page.keyboard.press(key).catch(() => {})
+  await began
+  return Date.now()
+}
+
+const ways = {
+  'its button': (run: Run) =>
+    run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().toSorted((a, b) => b.id - a.id)[0]!.close()),
+  'the menu': (run: Run) =>
+    run.electron.evaluate(({ BrowserWindow, Menu }) => {
+      const window = BrowserWindow.getAllWindows().toSorted((a, b) => b.id - a.id)[0]!
+      const file = Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? [])
+      const item = file.find((i) => i.role?.toLowerCase() === 'close')!
+      ;(item.click as (...of: unknown[]) => void)({}, window, window.webContents)
+    }),
+}
+
+for (const [name, close] of Object.entries(ways)) {
+  test(`a window closed by ${name} while its page is busy: the text is not lost`, async (t) => {
+    const app = trial()
+    t.after(app.clean)
+    const run = await app.launch()
+    await skipWelcome(run.page)
+    await answer(run, 0)
+    const wrong: string[] = []
+    for (const ms of times) {
+      const address = await newPage(run.page, `Busy ${ms}`)
+      await run.page.goto(new URL('/', address).href)
+      const page = await another(run, address)
+      await type(page, ' Typed just before clos')
+      const since = await busy(page, ms, 'E')
+      const gone = page.waitForEvent('close', { timeout: 30_000 }).then(() => Date.now() - since)
+      await close(run)
+      const after = await gone
+      await run.page.goto(address)
+      await run.page.locator('.ProseMirror').waitFor()
+      await run.page.waitForTimeout(1_000)
+      const text = await editorText(run.page)
+      t.diagnostic(`busy for ${ms} ms: closed after ${after} ms, with ${JSON.stringify(text)}`)
+      if (after < ms) wrong.push(`busy for ${ms} ms, closed after ${after} ms`)
+      if (!text.includes('Typed just before closE')) wrong.push(`busy for ${ms} ms: ${JSON.stringify(text)}`)
+    }
+    assert.deepEqual(wrong, [])
+    assert.deepEqual(await asked(run), [])
+    await quit(run)
+  })
+}
+
+test('a window with nothing unsent closes at once, and one with a busy page when that answers', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  const address = await newPage(run.page, 'Nothing unsent')
+  for (const ms of [0, 0, 0, ...times]) {
+    const page = await another(run, address)
+    await busy(page, ms)
+    const took = await run.electron.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows().toSorted((a, b) => b.id - a.id)[0]!
+      const start = performance.now()
+      return new Promise<number>((resolve) => {
+        window.once('closed', () => resolve(Math.round(performance.now() - start)))
+        window.close()
+      })
+    })
+    t.diagnostic(`busy for ${ms} ms: closed in ${took} ms`)
+    assert.ok(took < ms + 1_000, `busy for ${ms} ms, closed in ${took} ms`)
+  }
+  assert.deepEqual(await asked(run), [])
+  await quit(run)
+})
+
+async function ended(t: TestContext, ms: number, how: (run: Run) => Promise<unknown>): Promise<{ took: number; text: string; asked: string[] }> {
+  const app = trial()
+  t.after(app.clean)
+  let run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  const address = await newPage(run.page, 'Ending')
+  await type(run.page, ' Typed just before the en')
+  const since = await busy(run.page, ms, 'D')
+  const questions = new Promise<string[]>((resolve) => {
+    let last: string[] = []
+    const look = () => asked(run).then((all) => ((last = all), setTimeout(look, 100)), () => resolve(last))
+    void look()
+  })
+  await how(run).catch(() => {})
+  await run.exited
+  const took = Date.now() - since
+  run = await app.launch()
+  await run.page.goto(new URL(new URL(address).pathname, run.page.url()).href)
+  await run.page.locator('.ProseMirror').waitFor()
+  await run.page.waitForTimeout(1_000)
+  const text = await editorText(run.page)
+  await quit(run)
+  t.diagnostic(`busy for ${ms} ms: ended after ${took} ms, with ${JSON.stringify(text)}`)
+  return { took, text, asked: await questions }
+}
+
+for (const ms of [1_500, 4_000])
+  test(`quitting while a page is busy for ${ms} ms: the text is not lost, and nobody is asked`, async (t) => {
+    const end = await ended(t, ms, (run) => run.electron.evaluate(({ app }) => app.quit()))
+    assert.ok(end.text.includes('Typed just before the enD'), end.text)
+    assert.ok(end.took >= ms, `${end.took} ms`)
+    assert.deepEqual(end.asked, [])
+  })
+
+test('the system shuts down while a page is busy: the text is not lost, and nobody is asked', async (t) => {
+  const end = await ended(t, 1_500, (run) => run.electron.evaluate(({ powerMonitor }) => void powerMonitor.emit('shutdown', { preventDefault: () => {} })))
+  assert.ok(end.text.includes('Typed just before the enD'), end.text)
+  assert.deepEqual(end.asked, [])
+})
+
+test('a page that never answers: asked about once, however often it is closed, and it can go', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  const address = await newPage(run.page, 'Never')
+  const page = await another(run, address)
+  await type(page, ' Unsen')
+  await busy(page, 120_000, 'T')
+  const close = () => ways['its button'](run)
+  const start = Date.now()
+  await close()
+  await page.waitForTimeout(500).catch(() => {})
+  // Pressed again meanwhile: it does not go by that either.
+  await close()
+  await until(async () => (await asked(run)).length > 0 || page.isClosed(), 'the question')
+  t.diagnostic(`asked after ${Date.now() - start} ms`)
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  assert.equal(page.isClosed(), false)
+  assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
+  // Quitting asks for all, and once.
+  await answer(run, 1)
+  const thrown = await uncaught(run)
+  const again = Date.now()
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+  t.diagnostic(`quit after ${Date.now() - again} ms`)
+  assert.deepEqual(thrown, [])
+})
+
+test('windows whose page cannot be asked close at once: still awaited, failed, or dead', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await answer(run, 0)
+  const server = createServer(() => {}).listen(0, '127.0.0.1')
+  t.after(() => (server.closeAllConnections(), server.close()))
+  await new Promise((resolve) => server.once('listening', resolve))
+  const silent = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
+  // Each in the place of a further window's page, whose window is the app's own.
+  const kinds: Record<string, (id: number) => Promise<unknown>> = {
+    'still awaited': (id) => run.electron.evaluate(({ BrowserWindow }, { id, silent }) => void BrowserWindow.fromId(id)!.loadURL(silent).catch(() => {}), { id, silent }),
+    'failed': (id) => run.electron.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)!.loadURL('http://127.0.0.1:1/').catch(() => {}), id),
+    'died': (id) => run.electron.evaluate(({ BrowserWindow }, id) => {
+      const contents = BrowserWindow.fromId(id)!.webContents
+      return new Promise<void>((resolve) => (contents.once('render-process-gone', () => resolve()), contents.forcefullyCrashRenderer()))
+    }, id),
+    'died while asked': (id) => run.electron.evaluate(({ BrowserWindow }, id) => {
+      const window = BrowserWindow.fromId(id)!
+      void window.webContents.executeJavaScript('for (;;);').catch(() => {})
+      setTimeout(() => window.webContents.forcefullyCrashRenderer(), 700)
+    }, id),
+  }
+  const address = await newPage(run.page, 'Others')
+  for (const [name, become] of Object.entries(kinds)) {
+    await another(run, address)
+    const id = await run.electron.evaluate(({ BrowserWindow }) => Math.max(...BrowserWindow.getAllWindows().map((w) => w.id)))
+    await become(id)
+    const took = await run.electron.evaluate(({ BrowserWindow }, id) => {
+      const window = BrowserWindow.fromId(id)!
+      const start = Date.now()
+      return new Promise<number>((resolve) => (window.once('closed', () => resolve(Date.now() - start)), window.close()))
+    }, id)
+    t.diagnostic(`${name}: closed in ${took} ms`)
+    assert.ok(took < 2_500, `${name}: ${took} ms`)
+  }
+  // The box about the one that died is another matter.
+  assert.equal((await asked(run)).filter((buttons) => buttons.startsWith('Keep Open')).length, 0)
+  await quit(run)
+})
+
+test('quitting with a dead page, a busy one and an idle one: all go, and nobody is asked', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  // The box of the dead page stays open.
+  await run.electron.evaluate(({ dialog }) => {
+    dialog.showMessageBox = ((_window: unknown, options: { buttons: string[] }) => (process.stderr.write(`asked: ${options.buttons.join('/')}\n`), new Promise(() => {}))) as never
+  })
+  let said = ''
+  run.electron.process().stderr?.on('data', (chunk) => (said += String(chunk)))
+  const address = await newPage(run.page, 'Several')
+  const page = await another(run, address)
+  await another(run, address)
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().toSorted((a, b) => b.id - a.id)[0]!.webContents.forcefullyCrashRenderer())
+  await busy(page, 1_500)
+  const start = Date.now()
+  await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
+  await run.exited
+  t.diagnostic(`quit after ${Date.now() - start} ms`)
+  assert.ok(!said.includes('Keep Open'), said)
+})
+
+test('quitting while a window that was closed is asked about: one question, not two', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const run = await app.launch()
+  await skipWelcome(run.page)
+  await run.electron.evaluate(({ dialog }) => {
+    const seen = globalThis as { asked?: string[]; answer?: (response: number) => void }
+    seen.asked = []
+    dialog.showMessageBox = ((_window: unknown, options: { buttons: string[] }) => {
+      seen.asked!.push(options.buttons.join('/'))
+      return new Promise((resolve) => (seen.answer = (response) => resolve({ response, checkboxChecked: false })))
+    }) as never
+  })
+  const page = await another(run, await newPage(run.page, 'Both'))
+  await page.evaluate(() => addEventListener('beforeunload', (e) => e.preventDefault()))
+  await ways['its button'](run)
+  await until(async () => (await asked(run)).length === 1, 'the question')
+  await run.electron.evaluate(({ app }) => app.quit())
+  // The other window goes; this one's question holds for the app as well.
+  await new Promise((resolve) => setTimeout(resolve, 7_000))
+  assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
+  await run.electron.evaluate(() => (globalThis as { answer?: (response: number) => void }).answer!(0))
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  assert.equal(page.isClosed(), false)
+  // The other way round.
+  await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close())
+  await until(async () => (await asked(run)).length === 2, 'the next question')
+  await run.electron.evaluate(({ app }) => app.quit())
+  await run.electron.evaluate(() => (globalThis as { answer?: (response: number) => void }).answer!(1)).catch(() => {})
+  await run.exited
+})

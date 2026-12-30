@@ -2,7 +2,7 @@
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
 import { accountArgument, copiesArgument, eventChannel, integratedArgument, twoPlacesArgument } from '../shared/bridge.ts'
-import { closeWindows } from './closing.ts'
+import { type Closable, closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
 import { classify, enginePath, fileName } from './navigation.ts'
 import { contextTemplate } from './menu.ts'
@@ -32,6 +32,14 @@ export function filledIn(contents: WebContents, expression: string): Promise<str
     look()
   })`)
 }
+
+// Asks a page as Chromium does before it closes, with the same event. The page may take
+// its time, and need not have been clicked for its refusal to count.
+const mayGo = `(() => {
+  const event = new Event('beforeunload', { cancelable: true })
+  dispatchEvent(event)
+  return !event.defaultPrevented
+})()`
 
 // Whose pages a window shows: this computer's, or those of a server.
 export interface Place {
@@ -80,8 +88,13 @@ export class Windows {
   private readonly all = new Set<BrowserWindow>()
   private readonly places = new Map<BrowserWindow, Place>()
   private readonly closing = new Set<BrowserWindow>()
-  // The last window, asked to close: the app decides whether it goes. Apart
-  // from closing, which lets the next close through.
+  // Of those, the ones whose page has let them go: the next close goes through.
+  private readonly going = new Set<BrowserWindow>()
+  // The questions that are open, each on its window.
+  private readonly questions = new Map<BrowserWindow, Promise<'keep' | 'quit'>>()
+  // All are being closed; true once they are.
+  private closingAll: Promise<boolean> | undefined
+  // The last window, asked to close: the app decides whether it goes.
   private readonly last = new Set<BrowserWindow>()
   // The pages that said they hold text the engine does not have yet.
   private readonly unsent = new Set<WebContents>()
@@ -392,9 +405,13 @@ export class Windows {
       if (reason !== 'clean-exit' && !this.closing.has(window)) void this.pageGone(window)
     })
 
+    // Something was typed after all.
+    contents.on('will-prevent-unload', () => this.going.delete(window))
     window.on('close', (event) => {
-      if (this.closing.has(window)) return
+      if (this.going.has(window)) return
       event.preventDefault()
+      // Pressed again while its page is still being asked.
+      if (this.closing.has(window)) return
       if (this.all.size > 1) return void this.closeOne(window)
       this.savePlaces()
       if (this.host.staysOpen) return void this.closeOne(window)
@@ -407,6 +424,7 @@ export class Windows {
       if (!this.closing.has(window)) this.lastPlace = place
       this.places.delete(window)
       this.closing.delete(window)
+      this.going.delete(window)
       this.last.delete(window)
       this.strips.delete(window)
       this.paths.delete(window)
@@ -431,24 +449,35 @@ export class Windows {
   // Closes every window, waiting for unsaved typing; false when the person
   // keeps them open.
   // pages: they are to be opened again.
-  async closeAll({ pages = false, ...options }: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
+  closeAll(options: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
+    return (this.closingAll = this.closeEach(options).finally(() => (this.closingAll = undefined)))
+  }
+
+  private async closeEach({ pages = false, ...options }: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
     this.withPages = pages
     this.savePlaces()
     this.frozen = true
     const windows = this.list()
     for (const w of windows) this.closing.add(w)
-    const closed = await closeWindows(windows, {
+    const closed = await closeWindows(windows.map((w) => this.closable(w)), {
       // On one that still holds: the others have gone.
       ask: async () => {
+        // One that was closed by itself just before may have its question open. The
+        // answer is for that window alone.
+        for (const [window, answer] of this.questions) {
+          if ((await answer) === 'keep') return 'keep'
+          if (!window.isDestroyed()) window.destroy()
+        }
         const holding = this.list()
         const current = this.current()
         const window = current && holding.includes(current) ? current : holding[0]
-        return window ? this.host.ask(window) : 'quit'
+        return window ? this.ask(window) : 'quit'
       },
       ...options,
     })
     if (!closed) {
       this.closing.clear()
+      this.going.clear()
       this.stays()
       this.frozen = false
       this.withPages = false
@@ -461,7 +490,56 @@ export class Windows {
     if (this.closing.size === 0) this.lastPlace = this.places.get(this.recent[0] ?? window) ?? this.lastPlace
     this.closing.add(window)
     this.host.closingOne(window)
-    if (!(await closeWindows([window], { ask: () => this.host.ask(window) }))) this.closing.delete(window)
+    const ask = async () => {
+      // All are being closed by now: that has a question of its own, and one answer.
+      if (this.closingAll) return (await this.closingAll) ? 'quit' : 'keep'
+      return this.closing.has(window) ? this.ask(window) : 'keep'
+    }
+    if (await closeWindows([this.closable(window)], { ask })) return
+    this.closing.delete(window)
+    this.going.delete(window)
+  }
+
+  private ask(window: BrowserWindow): Promise<'keep' | 'quit'> {
+    const answer = this.host.ask(window).finally(() => this.questions.delete(window))
+    this.questions.set(window, answer)
+    return answer
+  }
+
+  private closable(window: BrowserWindow): Closable {
+    return {
+      isDestroyed: () => window.isDestroyed(),
+      mayGo: () => this.mayGo(window),
+      close: () => {
+        this.going.add(window)
+        window.close()
+      },
+      destroy: () => window.destroy(),
+    }
+  }
+
+  // Without a page, or with a file, there is nothing to ask for.
+  private mayGo(window: BrowserWindow): Promise<boolean> {
+    const contents = window.webContents
+    if (contents.isCrashed() || contents.getURL() === '' || this.file(window) !== null) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      const answer = (may: boolean) => {
+        contents.off('render-process-gone', gone)
+        contents.off('did-navigate', moved)
+        resolve(may)
+      }
+      const gone = () => answer(true)
+      // The next page is asked.
+      const moved = () => answer(false)
+      contents.on('render-process-gone', gone)
+      contents.on('did-navigate', moved)
+      // At once: as the session ends, this process stands still right after.
+      try {
+        contents.mainFrame.executeJavaScript(mayGo).then((may) => answer(may !== false), gone)
+      } catch {
+        gone()
+      }
+    })
   }
 
   private async pageGone(window: BrowserWindow): Promise<void> {

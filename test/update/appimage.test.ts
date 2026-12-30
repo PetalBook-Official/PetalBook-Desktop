@@ -181,8 +181,16 @@ test('restart to update: the new version, the same pages, the text just typed', 
   const address = await newPage(page!, 'Updating')
   publish('0.1.1')
   await ready(page!, '0.1.1')
-  await type(page!, ' Typed just before the restart.')
-  await call(page!, 'update.restart').catch(() => {})
+  // The page is busy with the last key for longer than Chromium waits for it.
+  await page!.evaluate(() => {
+    addEventListener('input', () => {
+      if (!document.querySelector('.ProseMirror')!.textContent!.includes('before the restart.')) return
+      for (const end = Date.now() + 2_500; Date.now() < end; );
+    })
+  })
+  await type(page!, ' Typed just before the restart')
+  void page!.evaluate(() => (window as unknown as Shell).petalbookShell.call('update.restart')).catch(() => {})
+  void page!.keyboard.press('.').catch(() => {})
   await until(async () => readFileSync(app).equals(readFileSync(join(served, name('0.1.1')))), 'the new file', 60_000)
   ;[page] = await pages()
   assert.equal((await state(page!)).version, '0.1.1')

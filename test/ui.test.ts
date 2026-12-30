@@ -142,6 +142,7 @@ function fakeWindow(closesAfter: number) {
   let destroyed = false
   return {
     isDestroyed: () => destroyed,
+    mayGo: async () => true,
     close: () => void (++tries >= closesAfter && (destroyed = true)),
     destroy: () => void (destroyed = true),
     tries: () => tries,
@@ -191,6 +192,72 @@ test('the end of the session shortens the wait, asks nobody and answers an open 
   const other = fakeWindow(Infinity)
   assert.equal(await drive(clock, closeWindows([other], { ask: async () => assert.fail('asked'), clock, hurry: hurry.signal })), true)
   assert.equal(other.tries(), 30)
+})
+
+// A page that answers only from a time on, and then refuses for a while.
+function fakePage(clock: ManualClock, busyFor: number, refusesFor: number) {
+  let now = 0
+  let destroyed = false
+  let closed = 0
+  const wait = (ms: number) => new Promise<void>((resolve) => clock.setTimeout(resolve, ms))
+  const tick = () => clock.setTimeout(() => ((now += 100), tick()), 100)
+  tick()
+  return {
+    isDestroyed: () => destroyed,
+    mayGo: async () => {
+      if (now < busyFor) await wait(busyFor - now)
+      return now >= busyFor + refusesFor
+    },
+    close: () => void (closed++, (destroyed = true)),
+    destroy: () => void (destroyed = true),
+    closed: () => closed,
+    now: () => now,
+  }
+}
+
+test('a busy page is waited for, and never closed before it has answered', async () => {
+  for (const busy of [0, 400, 1_500, 4_000]) {
+    const clock = new ManualClock()
+    // It sends its text once it can, within what a page has for that.
+    const page = fakePage(clock, busy, 2_000)
+    assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock })), true)
+    assert.equal(page.closed(), 1)
+    assert.ok(page.now() >= busy + 2_000 && page.now() <= busy + 2_300, `${page.now()} ms`)
+  }
+})
+
+test('a page that never answers is asked about after 5 s, and what it says later changes nothing', async () => {
+  const clock = new ManualClock()
+  const page = fakePage(clock, 6_000, 0)
+  let asked = 0
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => (asked++, 'keep'), clock })), false)
+  assert.ok(page.now() >= 4_900 && page.now() <= 5_200, `${page.now()} ms`)
+  for (let i = 0; i < 30; i++) {
+    clock.advance(100)
+    await new Promise((r) => setImmediate(r))
+  }
+  assert.deepEqual([asked, page.closed(), page.isDestroyed()], [1, 0, false])
+})
+
+test('with no engine a page that refuses is asked about at once, but a busy one is heard first', async () => {
+  const clock = new ManualClock()
+  const page = fakePage(clock, 1_000, 0)
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock, deadline: 100 })), true)
+  assert.equal(page.closed(), 1)
+  const refusing = fakePage(clock, 0, Infinity)
+  const start = refusing.now()
+  assert.equal(await drive(clock, closeWindows([refusing], { ask: async () => 'quit', clock, deadline: 100 })), true)
+  assert.ok(refusing.now() - start <= 300)
+})
+
+test('at the end of the session a busy page has 3 s', async () => {
+  const hurry = new AbortController()
+  hurry.abort()
+  const clock = new ManualClock()
+  const page = fakePage(clock, Infinity, 0)
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock, hurry: hurry.signal })), true)
+  assert.ok(page.now() >= 2_900 && page.now() <= 3_200, `${page.now()} ms`)
+  assert.deepEqual([page.closed(), page.isDestroyed()], [0, true])
 })
 
 test('Zoom is in the Window menu on macOS only, where it does something', () => {
