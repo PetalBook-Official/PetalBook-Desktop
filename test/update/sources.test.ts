@@ -1,9 +1,10 @@
 // The two sources of an update, asked by Electron itself: ours, and the release on
-// GitHub, both stood in for by servers on this computer.
+// GitHub, both stood in for by servers on this computer. On every system: it installs
+// nothing and opens no window. Needs openssl.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
 import { createHash, generateKeyPairSync, type KeyObject, randomBytes } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders, type RequestListener, type Server } from 'node:http'
 import { createServer as createSecure } from 'node:https'
 import type { AddressInfo } from 'node:net'
@@ -15,7 +16,6 @@ import { build } from 'esbuild'
 import { publicHalf, signList } from '../../scripts/updateList.ts'
 import { appRoot } from '../app/helpers.ts'
 
-const skip = process.platform !== 'linux'
 const dir = mkdtempSync(join(tmpdir(), 'pb-src-'))
 const key = generateKeyPairSync('ed25519').privateKey
 const good = randomBytes(400_000)
@@ -70,10 +70,12 @@ function folderFor(t: TestContext): string {
 async function look(t: TestContext, address: string, second: object | null, limits: object = {}, folder = folderFor(t)) {
   const { DISPLAY: _x, WAYLAND_DISPLAY: _w, ...env } = process.env
   const electron = createRequire(import.meta.url)('electron') as unknown as string
-  const said = await new Promise<string>((resolve, reject) =>
-    execFile(electron, ['--ozone-platform=headless', '--disable-gpu', `--user-data-dir=${join(folder, 'electron')}`, join(dir, 'app.cjs')], { timeout: 60_000, env: { ...env, SOURCES: JSON.stringify({ folder: join(folder, 'updates'), address, second, keys: [publicHalf(key)], limits }) } }, (error, out) => (error ? reject(error) : resolve(out))),
+  // No page is loaded, so nothing needs the sandbox, which Ubuntu allows only installed programs.
+  const own = process.platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu', '--no-sandbox'] : []
+  await new Promise<void>((resolve, reject) =>
+    execFile(electron, [...own, `--user-data-dir=${join(folder, 'electron')}`, join(dir, 'app.cjs')], { timeout: 60_000, env: { ...env, SOURCES: JSON.stringify({ folder: join(folder, 'updates'), result: join(folder, 'result.json'), address, second, keys: [publicHalf(key)], limits }) } }, (error) => (error ? reject(error) : resolve())),
   )
-  const { state, log } = JSON.parse(/^RESULT (.*)$/m.exec(said)![1]!) as { state: { step: string; next: string | null; problem: string | null }; log: string[] }
+  const { state, log } = JSON.parse(readFileSync(join(folder, 'result.json'), 'utf8')) as { state: { step: string; next: string | null; problem: string | null }; log: string[] }
   const file = join(folder, 'updates', '1.1.0.AppImage')
   // Said in words: a failed comparison of the bytes themselves takes all the memory there is.
   return { step: state.step, problem: state.problem, log, package: !existsSync(file) ? 'none' : readFileSync(file).equals(good) ? 'the right one' : 'another', left: readdirSync(join(folder, 'updates')).filter((n) => n.includes('1.1.0')) }
@@ -89,19 +91,18 @@ const isNone = (found: Looked, problem: string) => {
 const paths = (served: Served) => served.seen.map((s) => s.path)
 
 before(async () => {
-  if (skip) return
   await build({ absWorkingDir: appRoot, entryPoints: ['test/update/sourcesApp.ts'], outfile: join(dir, 'app.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error', logOverride: { 'empty-import-meta': 'silent' }, define: { __UPDATES__: 'null' } })
 })
 after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
 
-test('ours works: the second is not asked', { skip }, async (t) => {
+test('ours works: the second is not asked', async (t) => {
   const { front, second } = await release(t)
   const own = await serve(t, { [ours.list]: list(1), [ours.package]: good })
   isReady(await look(t, own.origin, second))
   assert.deepEqual(paths(front), [])
 })
 
-test('ours is down: the same list and package from the release, with nothing about the person', { skip }, async (t) => {
+test('ours is down: the same list and package from the release, with nothing about the person', async (t) => {
   const own = await serve(t)
   own.server.close()
   const { front, store, second } = await release(t)
@@ -113,8 +114,10 @@ test('ours is down: the same list and package from the release, with nothing abo
   }
 })
 
-test('ours has a certificate nobody vouches for, answers an error, or leads elsewhere: the release', { skip }, async (t) => {
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '2', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', join(dir, 'tls.key'), '-out', join(dir, 'tls.pem')], { stdio: 'ignore' })
+test('ours has a certificate nobody vouches for, answers an error, or leads elsewhere: the release', async (t) => {
+  // With a file of its own, as each system's openssl has other defaults.
+  writeFileSync(join(dir, 'tls.cnf'), '[req]\ndistinguished_name = name\nx509_extensions = more\nprompt = no\n[name]\nCN = 127.0.0.1\n[more]\nsubjectAltName = IP:127.0.0.1\n')
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-config', join(dir, 'tls.cnf'), '-keyout', join(dir, 'tls.key'), '-out', join(dir, 'tls.pem')], { stdio: 'ignore' })
   const files = { [ours.list]: list(1), [ours.package]: good }
   const secure = await serve(t, files, { key: readFileSync(join(dir, 'tls.key'), 'utf8'), cert: readFileSync(join(dir, 'tls.pem'), 'utf8') })
   const elsewhere = await serve(t, files)
@@ -129,7 +132,7 @@ test('ours has a certificate nobody vouches for, answers an error, or leads else
   }
 })
 
-test('the package differs at ours: the right one from the release; differs at both: none', { skip }, async (t) => {
+test('the package differs at ours: the right one from the release; differs at both: none', async (t) => {
   const own = await serve(t, { [ours.list]: list(1), [ours.package]: bad })
   isReady(await look(t, own.origin, (await release(t)).second))
   const both = await look(t, own.origin, (await release(t, { package: bad })).second)
@@ -137,7 +140,7 @@ test('the package differs at ours: the right one from the release; differs at bo
   assert.deepEqual(both.left, [])
 })
 
-test('the list of the release obeys the rules of ours: an older one, one with another key, and one of beta', { skip }, async (t) => {
+test('the list of the release obeys the rules of ours: an older one, one with another key, and one of beta', async (t) => {
   const beta = signList({ v: 1, channel: 'beta', serial: 3, releases: [] }, key)
   for (const other of [list(1, generateKeyPairSync('ed25519').privateKey), beta, 'x'.repeat(100)]) {
     const own = await serve(t)
@@ -159,7 +162,7 @@ test('the list of the release obeys the rules of ours: an older one, one with an
   assert.deepEqual(paths(front), [github.latest, github.list])
 })
 
-test('the release leads to a foreign host, or away from https: nobody there is asked', { skip }, async (t) => {
+test('the release leads to a foreign host, or away from https: nobody there is asked', async (t) => {
   const own = await serve(t)
   const foreign = await serve(t, { '/list': list(1) })
   const { front, second } = await release(t)
@@ -173,7 +176,7 @@ test('the release leads to a foreign host, or away from https: nobody there is a
   assert.equal(allowed.step, 'ready')
 })
 
-test('a body without an end, and one that stands still, at ours and at the release', { skip, timeout: 120_000 }, async (t) => {
+test('a body without an end, and one that stands still, at ours and at the release', { timeout: 120_000 }, async (t) => {
   const endless: RequestListener = (_request, response) => {
     response.writeHead(200)
     const more = () => {

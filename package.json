@@ -23,6 +23,7 @@
     "build": "node scripts/build.ts",
     "test:app": "npm run electron && node scripts/build.ts --without-server && node --test --test-concurrency=1 --test-timeout=600000 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./test/app/failures.ts --test-reporter-destination=stdout \"test/app/*.test.ts\"",
     "test:update": "npm run electron && node --test --test-timeout=3600000 \"test/update/*.test.ts\"",
+    "test:sources": "npm run electron && node --test --test-timeout=600000 test/update/sources.test.ts",
     "start": "npm run electron && npm run build && electron .",
     "package": "npm run electron && npm run build && electron-builder --config electron-builder.json --publish never",
     "package:signed": "npm run electron && npm run build && electron-builder --config electron-builder.signed.cjs --publish never",
