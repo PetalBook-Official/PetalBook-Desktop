@@ -118,6 +118,19 @@ candidate. Besides:
   as before. The candidate installed again: signed in as before, with its texts.
 - macOS, unsigned packages: whether the system asks for the keychain after an update.
 
+## Send a copy (macOS)
+
+With a web app that has Share > Send a copy. `test/app/sending.test.ts` replaces the
+menu, so what the system shows is looked at by hand.
+
+| | macOS | | |
+|---|---|---|---|
+| Text, a link, an attachment, a Markdown export and a PDF each open the menu below what was pressed, also with the page zoomed, and each arrives whole in Mail and by AirDrop | | | |
+| The dialog is usable again while the menu is open and after it is dismissed; the app's own menu button works after it | | | |
+| The PDF against File > Print of the same page: paper size, margins, backgrounds, covers, code and diagrams; also zoomed | | | |
+| A space that lets nothing leave: the PDF, should one be asked for, holds only the sentence | | | |
+| Sign out after sending: `sending/` in the data folder has no `account-` folder left | | | |
+
 ## Updates
 
 What `npm run test:update` shows on Linux with the AppImage, by hand on the other

@@ -12,6 +12,7 @@ import { type AskingPage, ProviderSignIn } from './providerSignIn.ts'
 import type { OfServer } from './ofServer.ts'
 import { proxyOf } from './proxy.ts'
 import { configurePlace } from './session.ts'
+import { accountFile, fileOf } from './sending.ts'
 import { serverAt } from './server.ts'
 import { clearAnswers, type Ended, Endings, type Keys, type LeavingHost, resume, sessionCookie, Shut, signOut } from './signOut.ts'
 import { bridgeVersion } from '../shared/bridge.ts'
@@ -29,6 +30,9 @@ export interface Account {
   flush(): Promise<void>
   // What the server answers to the signed-in person; null when it does not.
   read(path: string): Promise<unknown>
+  // A file the page sends to another app: of the server, or below /device of the
+  // engine that keeps its spaces.
+  file(path: string, signal: AbortSignal): Promise<Response>
   // Before its first window: ends a sign-out the app was ended in. The server is
   // then told of those it has not heard of, and asked for a new session when the
   // page's is old; nothing waits for that.
@@ -237,6 +241,7 @@ export function accountPlace({ server, webRoot, lang, downloads, kept, spawn, ve
         return null
       }
     },
+    file: (path, signal) => accountFile(path, signal, () => fileOf(ses, `${server}${path}`, `desktop/${version} (os ${os})`, signal), engine),
     async start() {
       await resume(leaving)
       const unfinished = await engine?.unfinished()

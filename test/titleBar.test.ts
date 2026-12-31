@@ -52,8 +52,10 @@ test('Core v0.3.0 has no title row, so it keeps the system frame', () => {
 })
 
 test('what a window lists follows its frame and its system', () => {
-  for (const platform of systems) assert.deepEqual(callsOf(platform, false), common, platform)
-  assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
+  // Sending a copy to another app is macOS's alone.
+  const mac = [...common, 'share.open', 'share.open.pdf']
+  for (const platform of systems) assert.deepEqual(callsOf(platform, false), platform === 'darwin' ? mac : common, platform)
+  assert.deepEqual(callsOf('darwin', true), [...mac, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
   // The way to the other place is there only where there is one.

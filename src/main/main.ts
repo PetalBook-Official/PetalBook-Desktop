@@ -8,9 +8,10 @@ import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, ShareMenu, shell } from 'electron'
 import core from '../../core.json'
 import { type Account, accountPlace } from './account.ts'
+import { Refusal } from './accountEngine.ts'
 import { isApi } from './carrierRules.ts'
 import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
@@ -29,6 +30,7 @@ import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { ofServer } from './ofServer.ts'
 import { pageIn } from './providerSignIn.ts'
+import { type Asker, fileOf, maySend, Sending } from './sending.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { drawn, loaded, StartView } from './startView.ts'
@@ -222,6 +224,23 @@ async function run(): Promise<void> {
   })
   await downloads.prepare()
 
+  const sending = new Sending({
+    folder: join(root, 'sending'),
+    menu: (item) => new ShareMenu(item),
+    // As the system's print picks it: Letter where that is the paper, else A4.
+    paper: () => (['US', 'CA', 'MX', 'CL', 'CO', 'VE', 'CR', 'GT', 'NI', 'PA', 'PH', 'PR', 'SV', 'BZ'].includes(app.getLocaleCountryCode()) ? 'Letter' : 'A4'),
+  })
+  await sending.prepare()
+  // It may hold what is of the account, which is all on the server.
+  if (process.platform === 'darwin') {
+    try {
+      mkdirSync(join(root, 'sending'), { recursive: true, mode: 0o700 })
+      execFile('/usr/bin/tmutil', ['addexclusion', join(root, 'sending')], (error) => void (error && console.error('could not leave what is being sent out of the backup')))
+    } catch {
+      // Nothing is sent through what is there instead.
+    }
+  }
+
   const updates = await updating
   const noUpdates: UpdateState = { mode: 'off', step: 'none', version: app.getVersion(), next: null, progress: null, checkedAt: null, problem: null, metered: false, returnedFrom: null }
   const updateState = () => updates?.state() ?? noUpdates
@@ -279,6 +298,7 @@ async function run(): Promise<void> {
         changed: (user) => {
           fitMenu()
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
+          if (user === null) void sending.forget('account')
         },
         asks: () => {
           const window = windows.lastUsed('account')
@@ -289,6 +309,7 @@ async function run(): Promise<void> {
         forget: () => {
           notices.forget()
           downloads.forget('account')
+          void sending.forget('account')
           windows.forgetPages('account')
         },
       })
@@ -837,6 +858,7 @@ async function run(): Promise<void> {
     showNotice: () => {},
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
+    share: () => Promise.reject(new Error('no window')),
     mayPopupMenu: () => false,
     popupMenu: async () => {},
     downloadsState: () => downloads.icon(),
@@ -925,6 +947,18 @@ async function run(): Promise<void> {
       return { width: width / zoom, height: height / zoom }
     },
     mayPopupMenu: () => window.isFocused() && !menuOpen.has(window),
+    share: async (what) => {
+      const place = windows.placeOf(window.webContents)
+      if (!place || menuOpen.has(window)) throw new Refusal('denied')
+      const client = `desktop/${app.getVersion()} (os macos)`
+      const asker: Asker = {
+        place: place.id,
+        window: window as unknown as Asker['window'],
+        may: () => maySend(window, place, async () => (await account?.isSignedIn()) ?? false),
+        fetch: (path, signal) => (place.id === 'account' && account ? account.file(path, signal) : fileOf(place.session, `${place.origin()}${path}`, client, signal)),
+      }
+      await sending.send(asker, what)
+    },
     popupMenu: ({ x, y }) =>
       new Promise((resolve) => {
         const menu = Menu.getApplicationMenu()

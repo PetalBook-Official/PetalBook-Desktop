@@ -22,6 +22,7 @@ function host() {
     places: async () => [{ id: 'local', kind: 'local', name: '', used: true }],
     openPlace: async (id, path) => void done.push(['place', id, path]),
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
+    share: async (what) => void done.push(['share', what]),
     pageSize: () => ({ width: 960, height: 640 }),
     mayPopupMenu: () => true,
     popupMenu: async (at) => void done.push(['menu', at]),

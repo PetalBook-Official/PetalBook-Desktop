@@ -8,6 +8,7 @@ import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
 import type { Notice } from './notices.ts'
 import { givenAgain, givenExternal } from './providerSignIn.ts'
+import { givenShare, type Share } from './sending.ts'
 import type { TitleBar } from './titleBar.ts'
 
 export interface Sender {
@@ -90,6 +91,8 @@ export interface BridgeHost {
   mayRestartToUpdate(): boolean
   restartToUpdate(): void
   // The rest is of the calling window; lengths are CSS px of its page.
+  // Resolves when the system's menu is open. Rejects with a Refusal.
+  share(what: Share): Promise<void>
   setTitleBar(bar: TitleBar): void
   pageSize(): { width: number; height: number }
   // Whether the window is in front and its menu closed.
@@ -282,6 +285,14 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     // A px more, for a zoomed page's lengths are not whole.
     const inside = within(x, page.width) && within(y, page.height) && within(width, page.width - x + 1) && within(height, page.height - y + 1)
     host.showDownloads(inside ? { x, y, width, height } : null)
+  },
+  'share.open': async (host, payload) => {
+    const share = givenShare(payload)
+    if (!share) throw new Denied('The payload is not what share.open takes.')
+    await host.share(share)
+  },
+  'share.open.pdf': () => {
+    throw new Denied('This is not called.')
   },
   'update.state': (host, payload) => {
     nothing(payload)
