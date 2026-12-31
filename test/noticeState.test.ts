@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type TestContext, test } from 'node:test'
+import { mock, type TestContext, test } from 'node:test'
 import { NoticeState } from '../src/main/noticeState.ts'
 
 function make(t: TestContext, platform: NodeJS.Platform = 'darwin', supported = true) {
@@ -65,4 +65,57 @@ test('where the system has no notices it is off', (t) => {
   const { told, open } = make(t, 'linux', false)
   assert.equal(open().state(), 'off')
   assert.deepEqual(told, [])
+})
+
+test('a result that could not be written is written at the next notice', (t) => {
+  const { file, told } = make(t)
+  writeFileSync(file, '')
+  const under = join(file, 'notices.json')
+  const state = new NoticeState({ file: under, platform: 'darwin', supported: () => true, changed: (s) => told.push(s) })
+  state.took(false)
+  rmSync(file)
+  state.took(false)
+  assert.deepEqual(JSON.parse(readFileSync(under, 'utf8')), { v: 1, state: 'off' })
+  assert.deepEqual(told, ['off'])
+})
+
+// There 'show' comes as soon as the call was taken, and 'failed' may follow it.
+test('Windows counts a notice as shown once it has not failed for a moment', (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(() => mock.timers.reset())
+  const { told, open } = make(t, 'win32')
+  const state = open()
+  state.took(true)
+  assert.equal(state.state(), 'unknown')
+  mock.timers.tick(1999)
+  assert.deepEqual(told, [])
+  mock.timers.tick(1)
+  assert.equal(state.state(), 'on')
+  state.took(false)
+  // Each refused one: show, then failed. Off throughout.
+  for (let i = 0; i < 3; i++) {
+    state.took(true)
+    mock.timers.tick(100)
+    state.took(false)
+    mock.timers.tick(5000)
+  }
+  assert.deepEqual(told, ['on', 'off'])
+  // The moment is counted from the newest one.
+  state.took(true)
+  mock.timers.tick(1500)
+  state.took(true)
+  mock.timers.tick(1500)
+  assert.equal(state.state(), 'off')
+  mock.timers.tick(500)
+  assert.equal(state.state(), 'on')
+})
+
+test('waiting for that moment does not keep the app alive', (t) => {
+  const { open } = make(t, 'win32')
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
+  const before = timers()
+  const state = open()
+  state.took(true)
+  assert.equal(timers(), before)
+  state.took(false)
 })

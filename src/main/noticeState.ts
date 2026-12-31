@@ -5,6 +5,9 @@ import { writeWhole } from './wholeFile.ts'
 
 export type State = 'on' | 'off' | 'unknown'
 
+// Without 'failed' for so long, a notice of Windows was shown.
+const settled = 2000
+
 export interface NoticeStateHost {
   file: string
   platform: NodeJS.Platform
@@ -17,6 +20,9 @@ export interface NoticeStateHost {
 export class NoticeState {
   private readonly host: NoticeStateHost
   private last: State
+  private saved = true
+  // Windows says 'show' as soon as it has taken a notice, and 'failed' only then.
+  private waiting: NodeJS.Timeout | undefined
 
   constructor(host: NoticeStateHost) {
     this.host = host
@@ -29,16 +35,24 @@ export class NoticeState {
 
   // shown: the system said that it showed one, else that it could not.
   took(shown: boolean): void {
+    clearTimeout(this.waiting)
+    if (shown && this.host.platform === 'win32') this.waiting = setTimeout(() => this.keep(true), settled).unref()
+    else this.keep(shown)
+  }
+
+  private keep(shown: boolean): void {
     // On Linux 'shown' only says that the desktop's service took it, also where
     // it shows nothing of the app.
     const next: State = !shown ? 'off' : this.host.platform === 'linux' ? 'unknown' : 'on'
-    if (next === this.last) return
+    if (next === this.last && this.saved) return
     const before = this.state()
     this.last = next
     try {
       writeWhole(this.host.file, JSON.stringify({ v: 1, state: next }))
+      this.saved = true
     } catch {
-      // Known until the app ends.
+      // Known until the app ends, and written at the next notice.
+      this.saved = false
     }
     if (this.state() !== before) this.host.changed(this.state())
   }
