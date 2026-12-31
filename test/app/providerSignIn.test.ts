@@ -361,7 +361,10 @@ test('the last window goes while the browser is out, and the app stays: the sign
   assert.deepEqual(await inSight(electron), [])
   await electron.evaluate(({ app }) => void app.emit('activate', {}, false))
   await shows(electron, isAt('/'))
-  const again = electron.windows().find((w) => isAt('/')(w.url()))!
+  // Playwright may hear of the window a little after the app has it.
+  const shown = () => electron.windows().find((w) => isAt('/')(w.url()))
+  await until(() => shown() !== undefined, 'the new window')
+  const again = shown()!
   await again.waitForFunction(() => document.getElementById('who')?.textContent === 'nobody')
   const next = go(again, { provider: 'acme' })
   await answers(await nth(2))
