@@ -24,6 +24,8 @@ export interface Account {
   place: Place
   // Resolves when no write is on its way to the server.
   idle(limit: number): Promise<void>
+  // Whether the server owes a page an answer.
+  isAwaited(): boolean
   flush(): Promise<void>
   // What the server answers to the signed-in person; null when it does not.
   read(path: string): Promise<unknown>
@@ -225,6 +227,7 @@ export function accountPlace({ server, webRoot, lang, downloads, kept, spawn, ve
   return {
     place: { id: 'account', session: ses, origin: () => server, keepsSpaces: engine !== null },
     idle: carrier.idle,
+    isAwaited: carrier.isAwaited,
     flush,
     async read(path) {
       try {

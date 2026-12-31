@@ -39,6 +39,8 @@ function fetchHeaders(type: string | undefined): [mode: string, dest: string] {
 export interface Carrier {
   // Resolves when no write is on its way to the server.
   idle(limit: number): Promise<void>
+  // Whether the server owes a page an answer.
+  isAwaited(): boolean
   // No answer to a request made until now sets a cookie any more.
   seal(): void
 }
@@ -72,6 +74,7 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
   if (!files.has('index.html')) throw new Error(`${name}: ${webRoot} holds no interface`)
   const requests = new Requests()
   const writes = new Set<Promise<unknown>>()
+  let awaited = 0
 
   // Those made before the last sign-out, the carrier's own among them: the
   // server renews the cookie of a session now and then, and such an answer may
@@ -259,6 +262,7 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
     if (makesSession(request.method, request.url) && signs.refuses()) return Response.json({ error: 'signin_expired' }, { status: 409, headers: { 'petalbook-api': '1', 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
     const sent = forward(request, asked)
     if (!reading.has(request.method)) underWay(sent)
+    awaited++
     try {
       const answered = await sent
       reached(true)
@@ -267,6 +271,8 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
       if (!asked?.signal.aborted) reached(false)
       // A page that cannot be had leaves the one that is there.
       return page ? new Response(null, { status: 204 }) : Response.error()
+    } finally {
+      awaited--
     }
   }
 
@@ -318,6 +324,7 @@ export function carry(ses: Session, { origin, webRoot, signs, device, reached }:
     async idle(limit) {
       for (let waited = 0; writes.size + seen.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
     },
+    isAwaited: () => awaited > 0,
     seal() {
       for (const id of open) sealed.add(id)
     },

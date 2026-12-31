@@ -22,9 +22,9 @@ const skip = process.platform !== 'linux'
 const dir = mkdtempSync(join(tmpdir(), 'pb-ai-'))
 const { privateKey } = generateKeyPairSync('ed25519')
 const served = join(dir, 'served')
-const data = join(dir, 'data')
+let data = join(dir, 'data')
 const home = join(dir, 'home')
-const app = join(dir, 'My PetalBook.AppImage')
+let app = join(dir, 'My PetalBook.AppImage')
 const list: List = { v: 1, channel: 'stable', serial: 0, releases: [] }
 const requests: { url: string; headers: IncomingHttpHeaders }[] = []
 const http = createServer((request, response) => {
@@ -46,7 +46,7 @@ const builder = (version: string, args: string[]) =>
 // with what change does to it.
 const unpacked = join(dir, 'out', 'linux-unpacked')
 function pack(version: string, change?: (unpacked: string) => void): void {
-  if (!existsSync(unpacked)) builder(version, ['dir'])
+  if (!existsSync(unpacked)) builder('0.1.0', ['dir'])
   const own = join(dir, 'unpacked')
   rmSync(own, { recursive: true, force: true })
   cpSync(unpacked, own, { recursive: true, verbatimSymlinks: true })
@@ -137,23 +137,25 @@ async function quit(): Promise<void> {
   await gone()
 }
 
+// Starts out of sight, and not in earnest.
+const instead = (does: string) => (unpacked: string) => {
+  const engine = join(unpacked, 'resources', 'engine', 'petalbook-engine')
+  renameSync(engine, `${engine}-real`)
+  writeFileSync(engine, `#!/bin/sh\ncase "$*" in */updates/trial*) exec "$0-real" "$@";; esac\n${does}\n`, { mode: 0o755 })
+}
+const broken = instead(`echo 'error: broken' >&2\nexit 1`)
+let address = ''
+
 before(async () => {
   if (skip) return
   for (const d of [served, home]) mkdirSync(d)
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
-  const address = `http://localhost:${(http.address() as AddressInfo).port}`
+  address = `http://localhost:${(http.address() as AddressInfo).port}`
   await bundle({ server: null, out: join(appRoot, 'dist'), updates: { address, keys: [publicHalf(privateKey)], trial: true } })
   pack('0.1.0')
   copyFileSync(join(served, name('0.1.0')), app)
   chmodSync(app, 0o755)
   pack('0.1.1')
-  // Starts out of sight, and not in earnest.
-  const instead = (does: string) => (unpacked: string) => {
-    const engine = join(unpacked, 'resources', 'engine', 'petalbook-engine')
-    renameSync(engine, `${engine}-real`)
-    writeFileSync(engine, `#!/bin/sh\ncase "$*" in */updates/trial*) exec "$0-real" "$@";; esac\n${does}\n`, { mode: 0o755 })
-  }
-  const broken = instead(`echo 'error: broken' >&2\nexit 1`)
   pack('0.1.2', broken)
   pack('0.1.3')
   // Not even out of sight.
@@ -167,8 +169,10 @@ before(async () => {
 after(async () => {
   await running?.close().catch(() => {})
   for (const pid of pids()) process.kill(pid, 'SIGKILL')
-  http.closeAllConnections()
-  http.close()
+  for (const server of [http, front]) {
+    server.closeAllConnections()
+    server.close()
+  }
   await new Promise((resolve) => setTimeout(resolve, 1_000))
   rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })
@@ -317,4 +321,158 @@ test('no way back into a folder that cannot be written: the app says so, and tak
   start()
   const [repaired] = await pages()
   assert.equal((await state(repaired!)).version, '0.1.7')
+})
+
+// The same app with an account, whose pages are in front: nobody asks for this
+// computer's pages. Its server is away, does not answer, or knows one person.
+let server: 'away' | 'silent' | 'there' = 'away'
+const front = createServer((request, response) => {
+  if (server === 'away') return void request.socket.destroy()
+  if (server === 'silent') return
+  const path = request.url!.replace(/\?.*/, '')
+  const session = { 'set-cookie': 'petalbook_session=one; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax' }
+  const say = (status: number, value: object, headers = {}) => response.writeHead(status, { 'content-type': 'application/json', 'petalbook-api': '1', ...headers }).end(JSON.stringify(value))
+  request.resume()
+  if (path === '/api/app/signin') return void say(200, { secret: 'pbs_1', attempt: 'a' })
+  if (path === '/api/login') return void say(200, {}, session)
+  if (path === '/api/app/signin/finish') return void say(200, { device: { id: 'device' }, access_token: 'pba_1', refresh_token: 'pbr_1', expires_in: 3_600, token_type: 'Bearer' })
+  if (path === '/api/session') return void say(200, { mode: 'accounts', user: request.headers.cookie?.includes('petalbook_session=one') ? { id: 'person' } : null, setup: false, hold: null, methods: { password: true }, token: null, defaultLanguage: 'en-US' })
+  if (path === '/api/logout' || path === '/oauth/revoke') return void say(200, {}, { 'set-cookie': 'petalbook_session=; Path=/; Max-Age=0' })
+  say(404, { error: 'not_found' })
+})
+
+// Its one page, once there is something on it.
+async function accountPage(): Promise<Page> {
+  const at = `http://127.0.0.1:${(front.address() as AddressInfo).port}/`
+  let found: Page | undefined
+  await until(
+    async () => {
+      await running?.close().catch(() => {})
+      running = await chromium.connectOverCDP(`http://127.0.0.1:${debugging}`, { timeout: 5_000 }).catch(() => undefined)
+      found = running?.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith(at))
+      return found !== undefined
+    },
+    'the page of the account',
+    90_000,
+  )
+  return found!
+}
+const isDrawn = (page: Page) => page.waitForSelector('#root > :not([aria-busy="true"])', { state: 'attached' })
+async function leave(): Promise<void> {
+  await (await accountPage()).close().catch(() => {})
+  await gone()
+}
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const trialNow = () => [record().trial?.version, record().trial?.starts]
+// The engine of this computer's pages.
+const engines = () =>
+  readdirSync('/proc').filter((n) => {
+    try {
+      return /^\d+$/.test(n) && readFileSync(`/proc/${n}/cmdline`, 'utf8').includes(`serve\0--data\0${data}\0`)
+    } catch {
+      return false
+    }
+  })
+
+test('with an account: its page alone does not prove a version whose engine does not start', { skip, timeout: 3_600_000 }, async () => {
+  if (pids().length > 0) await quit()
+  await new Promise<void>((resolve) => front.listen(0, '127.0.0.1', resolve))
+  await bundle({ server: `http://127.0.0.1:${(front.address() as AddressInfo).port}`, build: 'release', out: join(appRoot, 'dist'), updates: { address, keys: [publicHalf(privateKey)], trial: true } })
+  rmSync(unpacked, { recursive: true, force: true })
+  list.releases = []
+  data = join(dir, 'data-account')
+  app = join(dir, 'With an account.AppImage')
+  pack('0.2.0')
+  copyFileSync(join(served, name('0.2.0')), app)
+  chmodSync(app, 0o755)
+  pack('0.2.1', broken)
+  // Its interface draws nothing.
+  pack('0.2.2', (unpacked) => writeFileSync(join(unpacked, 'resources', 'web', 'index.html'), '<!doctype html><title>PetalBook</title><div id="root"></div>'))
+  pack('0.2.3')
+
+  start()
+  let page = await accountPage()
+  await isDrawn(page)
+  // An ordinary start needs no engine for it.
+  await wait(3_000)
+  assert.deepEqual(engines(), [])
+  publish('0.2.1')
+  await ready(page, '0.2.1')
+  await leave()
+
+  start()
+  page = await accountPage()
+  await isDrawn(page)
+  // Longer than a version needs to be there to have started.
+  await wait(20_000)
+  assert.deepEqual(trialNow(), ['0.2.1', 1])
+  // The person sees nothing of it.
+  assert.equal((await state(page)).version, '0.2.1')
+  await leave()
+  assert.deepEqual(trialNow(), ['0.2.1', 1])
+  start()
+  await until(() => readFileSync(app).equals(readFileSync(join(served, name('0.2.0')))), 'the file of before', 90_000)
+  page = await accountPage()
+  assert.deepEqual([(await state(page)).version, (await state(page)).returnedFrom], ['0.2.0', '0.2.1'])
+})
+
+test('with an account: a version whose page stays empty gives way', { skip, timeout: 900_000 }, async () => {
+  publish('0.2.2')
+  await ready(await accountPage(), '0.2.2')
+  await leave()
+  start()
+  await accountPage()
+  await wait(70_000)
+  assert.deepEqual(trialNow(), ['0.2.2', 1])
+  await leave()
+  assert.deepEqual(trialNow(), ['0.2.2', 1])
+  start()
+  await until(() => readFileSync(app).equals(readFileSync(join(served, name('0.2.0')))), 'the file of before', 150_000)
+  assert.equal((await state(await accountPage())).returnedFrom, '0.2.2')
+})
+
+test('with an account: quitting, signing out and a server that does not answer are no failures; then it has started', { skip, timeout: 900_000 }, async () => {
+  publish('0.2.3')
+  await ready(await accountPage(), '0.2.3')
+  await leave()
+
+  // The page waits for the server, and shows only that.
+  server = 'silent'
+  start()
+  await accountPage()
+  await wait(70_000)
+  assert.deepEqual(trialNow(), ['0.2.3', 1])
+  await leave()
+  assert.deepEqual(trialNow(), ['0.2.3', 0])
+
+  server = 'away'
+  front.closeAllConnections()
+  start()
+  await isDrawn(await accountPage())
+  await leave()
+  assert.deepEqual(trialNow(), ['0.2.3', 0])
+
+  server = 'there'
+  start()
+  const page = await accountPage()
+  await isDrawn(page)
+  const shell = (name: string, value?: object) => page.evaluate(([name, value]) => (window as any).petalbookShell.call(name, value), [name, value] as const)
+  await shell('account.signIn', {})
+  await page.evaluate(() => fetch('/api/login', { method: 'POST', body: '{}' }))
+  await shell('signin.finish')
+  await shell('account.signOut', { keep: false })
+  await until(() => record().trial === undefined, 'the trial over', 60_000)
+  assert.equal(record().returnedFrom, undefined)
+  // It took this computer's engine, which is not the person's use of its pages.
+  assert.equal(engines().length, 1)
+  const places = (await (await accountPage()).evaluate(() => (window as any).petalbookShell.call('places.list'))) as { id: string; used: boolean }[]
+  assert.equal(places.find((p) => p.id === 'local')!.used, false)
+  await leave()
+  assert.deepEqual(engines(), [])
+
+  start()
+  await isDrawn(await accountPage())
+  await wait(3_000)
+  assert.deepEqual(engines(), [])
+  await leave()
 })

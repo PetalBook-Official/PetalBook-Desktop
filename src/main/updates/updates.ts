@@ -155,11 +155,16 @@ export class Updates {
     await this.fetching
   }
 
+  // Whether the running version still has to show that it starts.
+  onTrial(): boolean {
+    return this.record.trial?.version === this.o.running
+  }
+
   // The page of this start has come. A version on trial has started once it has
   // been there for a while.
   started(): void {
     this.failedStart = false
-    if (this.record.trial?.version !== this.o.running) return
+    if (!this.onTrial()) return
     this.unsure()
     this.sure = this.clock.setTimeout(() => this.keep(), periods.sure)
   }
@@ -258,7 +263,7 @@ export class Updates {
 
   // Whether the running version is on trial and its way back still needed.
   private proving(): boolean {
-    return this.record.trial?.version === this.o.running && (this.sure !== undefined || mayGoBack(this.record))
+    return this.onTrial() && (this.sure !== undefined || mayGoBack(this.record))
   }
 
   // Whether the package of the offer is on its way.

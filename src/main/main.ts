@@ -10,7 +10,7 @@ import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
-import { accountPlace } from './account.ts'
+import { type Account, accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
 import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
@@ -38,7 +38,9 @@ import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import { relaunch } from './updates/here.ts'
+import { prove } from './updates/proof.ts'
 import { makeUpdates } from './updates/service.ts'
+import type { Updates } from './updates/updates.ts'
 import { type Place, Windows } from './windows.ts'
 
 // Node makes the global one when it is first read. A client of the debugger that
@@ -554,7 +556,7 @@ async function run(): Promise<void> {
       crashView.drop()
       if (quitting) return
       if (!smokeTest && localShown()) windows.restore(local)
-      updates?.started()
+      if (accountCame) updates?.started()
     } catch (error) {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
@@ -566,13 +568,18 @@ async function run(): Promise<void> {
   }
 
   async function giveWay(mode: CrashMode): Promise<void> {
+    if (quitting) return
     quitting = true
-    if (!(await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 }))) {
+    // The account's pages have a server to send to; this computer's have none now.
+    const sending = account !== null && windows.list('account').length > 0
+    if (!(await windows.closeAll({ hurry: hurry.signal, pages: true, ...(sending ? {} : { deadline: 100 }) }))) {
       // The window that was kept says it, with Restart: another failure asks again.
       quitting = false
       windows.stays()
       return showStopped(mode)
     }
+    await account?.idle(2_000)
+    await account?.flush().catch(() => {})
     await Promise.all([engine.stop(), account?.stop()])
     flushPages()
     finished = true
@@ -581,6 +588,8 @@ async function run(): Promise<void> {
     app.quit()
   }
 
+  // An engine that only proved a new version leaves its database, too.
+  const wasUsed = () => settings.local ?? existsSync(join(root, 'local.db'))
   function usedLocal(): void {
     if (settings.local) return
     settings.local = true
@@ -666,6 +675,41 @@ async function run(): Promise<void> {
       void startView.enter(() => url, '#root > *').catch(() => startView.drop())
     } else void windows.show(url, opened)
     if (!smokeTest) windows.restore(server)
+  }
+
+  // A version on trial that starts with the account in front: its page needs no engine, and
+  // nobody may ask for this computer's pages in this run. So the engine is started for the
+  // trial alone, and stays until the app ends: stopping it could meet somebody who opens
+  // these pages just then.
+  let accountCame = true
+  function proveVersion(updates: Updates, account: Account): void {
+    accountCame = false
+    // Not the page the browser shows for one that could not be loaded, nor the bars the web
+    // draws while it waits for its first answer.
+    const look = `location.origin === ${JSON.stringify(account.place.origin())} && document.querySelector('h1, #root > :not([aria-busy="true"])') !== null`
+    const open = () => windows.list('account').filter((w) => !w.isDestroyed())
+    void prove({
+      drawn: async () => (await Promise.all(open().map(({ webContents }) => (webContents.isCrashed() ? false : webContents.executeJavaScript(look).catch(() => false))))).includes(true),
+      excused: () => open().length === 0 || account.isAwaited(),
+      engine: async () => {
+        if (settings.local === undefined && !wasUsed()) {
+          settings.local = false
+          save()
+        }
+        const ready = await engine.start()
+        engineVersion = ready.version
+        await enterUrl(ready)
+      },
+      leaving: () => quitting,
+      over: () => finished,
+      came: () => (accountCame = true),
+      started: () => updates.started(),
+      failed: (reason) => {
+        lastReason = reason
+        // As when the engine stops: not in the middle of a word.
+        if (updates.failed()) void typing.paused().then(() => giveWay('startFailed'))
+      },
+    })
   }
 
   // Another window on the place of the one in use.
@@ -786,7 +830,7 @@ async function run(): Promise<void> {
       save()
     },
     places: async () => {
-      const here = { id: 'local' as const, kind: 'local' as const, name: '', used: settings.local === true || existsSync(join(root, 'local.db')) }
+      const here = { id: 'local' as const, kind: 'local' as const, name: '', used: wasUsed() }
       return account ? [here, { id: 'account', kind: 'account', name: '', used: await account.isSignedIn() }] : [here]
     },
     openPlace: () => Promise.reject(new Error('no window')),
@@ -1076,11 +1120,14 @@ async function run(): Promise<void> {
   // The server's window never waits for the engine.
   if (account && !smokeTest) {
     const inAccount = settings.lastPlace !== 'local'
-    if (inAccount) updates?.started()
     // Also with this computer's pages in front: a sign-out may have to be ended.
     await account.start()
     started = true
-    if (inAccount) return showAccount(account.place)
+    if (inAccount) {
+      showAccount(account.place)
+      if (updates?.onTrial()) proveVersion(updates, account)
+      return
+    }
   }
   started = true
   await openLocal()

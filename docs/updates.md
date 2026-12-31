@@ -187,11 +187,22 @@ its `ok` and `late` (only the time ran out), and in the Windows installer
   is left out. It does not count when the new file is missing or has changed.
 - **A version that fails to start twice is replaced by the one before, and is not
   offered again** (a later one is). A start is counted before anything else of the
-  app runs, and counts as a success once the page has been there for 10 seconds.
-  Quitting earlier counts as neither. An engine that ends within these 10 seconds is
-  a failed start, and Restart in the window that says so is the next one. When the
-  second start fails while the app can still say so (the engine does not start or
-  does not stay), it goes back at once; otherwise at the third start.
+  app runs, and counts as a success 10 seconds after the version has shown what it
+  needs:
+  - With this computer's pages in front: the engine has started and the page is there.
+  - With the account in front: its page is there, and not only the grey bars it shows until
+    then. It is also there without a network and with nobody signed in. And then the engine of this computer's pages has
+    started and answered, although nobody asked for these pages. Only a version on trial
+    starts it for that, no ordinary start does, and it stays until the app ends.
+
+  Quitting earlier counts as neither, and so does a page that is still waiting for a
+  server that does not answer; signing out changes nothing. An engine that does not start,
+  or a page of the account that has not come after 60 seconds, is a failed start; with the
+  account in front nothing is said of the engine then. An engine that ends within the 10
+  seconds is a failed start too, and Restart in the window that says so is the next one.
+  When the second start fails while the app can still say so (the engine does not start or
+  does not stay, or the account's page does not come), it goes back at once; otherwise at the
+  third start.
 - Going back is tried twice, also when the app cannot replace itself at that moment
   (its folder has become read-only). After that the version starts as it is and says
   what is wrong.
