@@ -12,16 +12,32 @@ import { ManualClock } from './clock.ts'
 
 test('the language follows the first Chinese or English system language', () => {
   assert.equal(pickLanguage(['zh-CN', 'en-US']), 'zh')
-  assert.equal(pickLanguage(['zh-Hant-TW']), 'zh')
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW', 'zh-Hant-HK', 'zh-Hant-US', 'zh_TW.UTF-8', 'zh_HK']) assert.equal(pickLanguage([tag, 'en-US']), 'zh-TW', tag)
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-HK', 'zh-Hans-TW', 'zh_CN.UTF-8']) assert.equal(pickLanguage([tag, 'en-US']), 'zh', tag)
   assert.equal(pickLanguage(['en-GB', 'zh-CN']), 'en')
   assert.equal(pickLanguage(['fr-FR', 'zh-Hans-CN']), 'zh')
   assert.equal(pickLanguage(['fr-FR']), 'en')
   assert.equal(pickLanguage([]), 'en')
 })
 
-test('both tables have the same keys and no empty string', () => {
-  assert.deepEqual(Object.keys(strings.zh).sort(), Object.keys(strings.en).sort())
+test('all tables have the same keys and places, and no empty string', () => {
+  const places = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort()
+  for (const lang of ['zh', 'zh-TW'] as const) {
+    assert.deepEqual(Object.keys(strings[lang]).sort(), Object.keys(strings.en).sort(), lang)
+    for (const key of Object.keys(strings.en) as (keyof typeof strings.en)[]) {
+      // English says "1 download", where Chinese has the number put in.
+      if (key !== 'unfinishedOne') assert.deepEqual(places(strings[lang][key]), places(strings.en[key]), `${lang} ${key}`)
+    }
+  }
   for (const table of Object.values(strings)) for (const [key, value] of Object.entries(table)) assert.notEqual(value, '', key)
+})
+
+test('no Traditional Chinese text has a Simplified character, or a word of the mainland', () => {
+  const simplified = /[这个为开关闭页载网络设备储录图标签账号显请选择删应读写无们说话时间级统试误仅]/
+  for (const [key, value] of Object.entries(strings['zh-TW'])) {
+    assert.doesNotMatch(value, simplified, key)
+    assert.doesNotMatch(value, /文件|視窗口|保存|打開|設置|菜單|程序|退出|登錄|訪達/, key)
+  }
 })
 
 // What a person reads when the app starts or stops.
@@ -352,11 +368,11 @@ test('what interrupts typing waits for a pause, but not for ever', async () => {
   assert.equal(shown, true)
 })
 
-test('the installer: words for both languages, and its copy goes with the app', () => {
+test('the installer: words for every language, and its copy goes with the app', () => {
   const { nsis } = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { nsis: { installerLanguages: string[] } }
-  assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN'])
+  assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN', 'zh_TW'])
   const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
-  for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
+  for (const language of [1033, 2052, 1028]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
   // Not when a new version replaces the app, which may have to come back from it.
   assert.match(script, /macro customUnInstall\n\s*\$\{ifNot\} \$\{isUpdated\}/)
   // The copy, its folder once it is empty and what was downloaded of new versions;

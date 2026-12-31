@@ -226,7 +226,7 @@ its `ok` and `late` (only the time ran out), and in the Windows installer
   needs:
   - With this computer's pages in front: the engine has started and the page is there.
   - With the account in front: its page is there, and not only the grey bars it shows until
-    then. It is also there without a network and with nobody signed in. And then the engine of this computer's pages has
+    then, or what it says above them meanwhile (that the app was updated, that loading takes long). It is also there without a network and with nobody signed in. And then the engine of this computer's pages has
     started and answered, although nobody asked for these pages. Only a version on trial
     starts it for that, no ordinary start does, and it stays until the app ends.
 

@@ -46,11 +46,6 @@ test('a build says for each place whether its interface is one’s own', async (
   assert.deepEqual(await drawn({ ownWeb: true, ownEngine: true }, null), [false, false])
 })
 
-test('Core v0.3.0 has no title row, so it keeps the system frame', () => {
-  const { core } = readPins()
-  if (core.core === 'v0.3.0') assert.equal(core.titleBar, false)
-})
-
 test('what a window lists follows its frame and its system', () => {
   for (const platform of systems) assert.deepEqual(callsOf(platform, false), common, platform)
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])

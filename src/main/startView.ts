@@ -5,7 +5,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Layer } from './layer.ts'
-import type { Lang, Strings } from './strings.ts'
+import { tagOf, type Lang, type Strings } from './strings.ts'
 import { filledIn } from './windows.ts'
 
 export interface StartHost {
@@ -129,7 +129,7 @@ export class StartView {
       const s = this.host.strings
       if (action === 'info')
         return {
-          lang: this.host.lang === 'zh' ? 'zh-CN' : 'en',
+          lang: tagOf[this.host.lang],
           mode: cover.mode,
           again: cover.again,
           strip: this.host.stripHeight(cover.window),

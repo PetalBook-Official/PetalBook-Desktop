@@ -6,14 +6,15 @@ The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
 **状态：本机页面在 Linux 和 Windows 11（虚拟机）上跑过。** 应用启动后先显示官方服务器的登录页；不登录也能
-使用本机页面，引擎在本机运行，可以同时开多个窗口。`core.json` 目前固定的 Core v0.3.0 的界面还不能通过应用登录，
-要等下一个 Core 发布。macOS 的安装包还没有在真机上检查过，也没有签名。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
+使用本机页面，引擎在本机运行，可以同时开多个窗口。`core.json` 目前固定的是 Core 的预发布版 v0.4.0-rc.4（供应用的
+测试版使用），它的界面会通过应用登录；用这个发布连接真实服务器还没有试过。macOS 的安装包还没有在真机上检查过，也没有签名。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
 
 **Status: this computer's pages have run on Linux and on Windows 11 (a virtual
 machine).** The app opens on the sign-in to the official server; without an account
 this computer's pages can be used all the same, with the engine running here and as many
-windows as are wanted. The interface of Core v0.3.0, which `core.json` pins now, does not
-know the sign-in through the app yet; that takes the next Core release. The macOS packages
+windows as are wanted. `core.json` now pins Core v0.4.0-rc.4, a pre-release for the apps'
+test builds, whose interface signs in through the app; that has not been tried against a real
+server with this release. The macOS packages
 have not yet been checked by hand, and nothing is signed. Updating itself is written and waits for an address and a key
 ([`docs/updates.md`](docs/updates.md)).
 
@@ -180,21 +181,17 @@ the interface you built (`npm ci` and `npm run build` in `web` of Core's `main` 
 PETALBOOK_DEV_SERVER=http://petalbook.example:8090 PETALBOOK_DEV_WEB=/path/to/PetalBook-Core/web/dist npm run start:dev
 ```
 
-每次启动都会重新复制这个目录。不写 `PETALBOOK_DEV_WEB` 时使用 `core.json` 固定的界面；Core v0.3.0 的
-界面还不会通过应用登录，用它无法登录服务器，所以在固定下一个 Core 之前需要写上。
+每次启动都会重新复制这个目录。不写 `PETALBOOK_DEV_WEB` 时使用 `core.json` 固定的界面，只有要试用你自己构建的
+界面时才需要写。
 The folder is copied anew at each start. Without `PETALBOOK_DEV_WEB` the interface
-that `core.json` pins is used; that of Core v0.3.0 does not know the sign-in through
-the app and cannot sign in to a server, so the folder is needed until a newer Core is
-pinned.
+that `core.json` pins is used; name a folder only to try an interface you built.
 
-本机页面的界面在引擎里，不受 `PETALBOOK_DEV_WEB` 影响：固定的引擎显示的是 Core v0.3.0 的旧界面，侧栏
-没有“登录”。要让本机页面也用你构建的界面，或试用保留在这台电脑上的空间，再用 `PETALBOOK_DEV_ENGINE`
-写上你自己构建的引擎。在 Core 中运行 `make release-engine`，得到 `petalbook-engine`（含界面）和 `web/dist`；
+本机页面的界面在引擎里，不受 `PETALBOOK_DEV_WEB` 影响。要让本机页面也用你构建的界面，再用
+`PETALBOOK_DEV_ENGINE` 写上你自己构建的引擎（固定的引擎已经能把空间保留在这台电脑上）。在 Core 中运行 `make release-engine`，得到 `petalbook-engine`（含界面）和 `web/dist`；
 只用 `go build` 构建的引擎没有界面。
 The interface of this computer's pages is in the engine, and `PETALBOOK_DEV_WEB` does not
-change it: the pinned engine shows the older one of Core v0.3.0, with no Sign In in the
-sidebar. For your interface there too, and to try the spaces kept on this computer, name
-an engine you built in `PETALBOOK_DEV_ENGINE`. `make release-engine` in Core makes
+change it. For your interface there too, name an engine you built in `PETALBOOK_DEV_ENGINE`
+(the pinned engine already keeps spaces on this computer). `make release-engine` in Core makes
 `petalbook-engine`, with the interface in it, and `web/dist`; an engine of `go build`
 alone has none.
 
@@ -202,10 +199,9 @@ alone has none.
 PETALBOOK_DEV_SERVER=http://petalbook.example:8090 PETALBOOK_DEV_WEB=/path/to/PetalBook-Core/web/dist PETALBOOK_DEV_ENGINE=/path/to/PetalBook-Core/petalbook-engine npm run start:dev
 ```
 
-使用你自己的界面时，窗口没有系统标题栏，与将来的安装包一样；在命令末尾加 `-- --system-title-bar` 可以
+窗口没有系统标题栏（固定的界面和你自己的界面都是如此）；在命令末尾加 `-- --system-title-bar` 可以
 恢复系统标题栏。
-With an interface of your own the window has no title bar of the system's, as the packaged
-app will have none; `-- --system-title-bar` at the end of the command brings it back.
+The window has no title bar of the system's, with the pinned interface as with your own; `-- --system-title-bar` at the end of the command brings it back.
 
 要带自己名称和图标的安装包，用 `npm run package:dev -- --mac --arm64`（Intel 用 `--x64`），
 同样写上这两个变量，结果在 `out/dev/`。地址也可以写进 `build/dev-server.json`（照 `build/dev-server.example.json`；
@@ -268,21 +264,12 @@ this is rarely met.
 
 ## 已知限制 / Known limits
 
-- `core.json` 固定的 Core 版本还不认识外壳（网页端不读 `window.petalbookShell`）：刚打完字就退出
-  要等约两秒，让网页把草稿发给引擎。The pinned Core's web app does not know the
-  shell yet: quitting right after typing takes about two seconds while the page
-  sends its draft.
-- 同样因为这一点，菜单里的“设置…”在已打开的窗口里暂时没有反应，要等固定下一个 Core 发布；
-  macOS 上没有任何窗口时，它会新开一个设置页。For the same reason Settings… in
-  the menu does nothing in an open window until a newer Core release is pinned;
-  on macOS with no window open it opens one on the settings.
-- Windows 上还不能通过 ssh 同步（引擎传给 ssh 的 `NUL` 它打不开），要等 Core 修复；https 不受影响。
-  On Windows, syncing over ssh does not work until Core is fixed (the engine
-  names `NUL` to an ssh that cannot open it); https is not affected.
-- 第一个空间的名字可能是英文的（“My notes”），中文系统也一样，要等下一个 Core 版本。
-  The first space may be named in English until the next Core release.
-- 网页端仍会显示管理入口（设计 §6.5 要求在应用里隐藏，需要 Core 改）。The web app
-  still shows the administration entries, which §6.5 wants hidden (Core's side).
+- 刚打完字就退出要等约两秒（Linux 上的测试量到 1.8 秒）。Quitting right after typing takes about two
+  seconds (1.8 s in the tests on Linux).
+- 账号页面中，管理员的用户菜单里仍有“管理”入口（设计 §6.5 要求在应用里隐藏，需要 Core 改）；服务器会拒绝
+  应用的管理请求。In the account's pages an administrator's user menu still has the way to
+  the administration, which §6.5 wants hidden (Core's side); the server refuses the
+  app's requests there.
 - AppImage 没有自带 git（设计 §6.6），留到 S3。The AppImage carries no git yet
   (§6.6); S3.
 - 拼写检查只在 macOS 上开启：其他系统上 Chromium 要从第三方下载词典。Spell

@@ -12,7 +12,7 @@
     { "from": "licences", "to": "licences" }
   ],
   "artifactName": "PetalBook-${version}-${os}-${arch}.${ext}",
-  "electronLanguages": ["en", "en_GB", "en-US", "en-GB", "zh_CN", "zh-CN"],
+  "electronLanguages": ["en", "en_GB", "en-US", "en-GB", "zh_CN", "zh-CN", "zh_TW", "zh-TW"],
   "publish": null,
   "electronFuses": {
     "runAsNode": false,
@@ -41,7 +41,7 @@
     "oneClick": false,
     "perMachine": false,
     "allowToChangeInstallationDirectory": true,
-    "installerLanguages": ["en_US", "zh_CN"]
+    "installerLanguages": ["en_US", "zh_CN", "zh_TW"]
   },
   "linux": {
     "target": ["AppImage", "deb"],
@@ -54,7 +54,7 @@
   },
   "toolsets": { "appimage": "1.0.3" },
   "deb": {
-    "desktop": { "entry": { "Actions": "new-window;" }, "desktopActions": { "new-window": { "Name": "New Window", "Name[zh_CN]": "新建窗口", "Exec": "/opt/PetalBook/petalbook --new-window" } } },
+    "desktop": { "entry": { "Actions": "new-window;" }, "desktopActions": { "new-window": { "Name": "New Window", "Name[zh_CN]": "新建窗口", "Name[zh_TW]": "新增視窗", "Name[zh_HK]": "新增視窗", "Exec": "/opt/PetalBook/petalbook --new-window" } } },
     "depends": ["git", "libgtk-3-0", "libnotify4", "libnss3", "libxss1", "libxtst6", "xdg-utils", "libatspi2.0-0", "libuuid1", "libsecret-1-0"]
   }
 }
