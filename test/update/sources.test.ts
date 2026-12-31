@@ -75,16 +75,16 @@ async function look(t: TestContext, address: string, second: object | null, limi
   )
   const { state, log } = JSON.parse(/^RESULT (.*)$/m.exec(said)![1]!) as { state: { step: string; next: string | null; problem: string | null }; log: string[] }
   const file = join(folder, 'updates', '1.1.0.AppImage')
-  return { step: state.step, problem: state.problem, log, package: existsSync(file) ? readFileSync(file) : null, left: readdirSync(join(folder, 'updates')).filter((n) => n.includes('1.1.0')) }
+  // Said in words: a failed comparison of the bytes themselves takes all the memory there is.
+  return { step: state.step, problem: state.problem, log, package: !existsSync(file) ? 'none' : readFileSync(file).equals(good) ? 'the right one' : 'another', left: readdirSync(join(folder, 'updates')).filter((n) => n.includes('1.1.0')) }
 }
 type Looked = Awaited<ReturnType<typeof look>>
 
 const isReady = (found: Looked) => {
-  assert.deepEqual([found.step, found.problem], ['ready', null], found.log.join('\n'))
-  assert.ok(found.package!.equals(good))
+  assert.deepEqual([found.step, found.problem, found.package], ['ready', null, 'the right one'], found.log.join('\n'))
 }
 const isNone = (found: Looked, problem: string) => {
-  assert.deepEqual([found.step, found.problem, found.package], ['none', problem, null], found.log.join('\n'))
+  assert.deepEqual([found.step, found.problem, found.package], ['none', problem, 'none'], found.log.join('\n'))
 }
 const paths = (served: Served) => served.seen.map((s) => s.path)
 
