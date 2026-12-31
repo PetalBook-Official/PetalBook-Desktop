@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { after, before, test } from 'node:test'
-import { appRoot, args, enginePids, port, type Run, skipWelcome, trial, until } from './helpers.ts'
+import { appRoot, args, enginePids, newPage, port, type Run, skipWelcome, trial, until } from './helpers.ts'
 
 const app = trial()
 let run: Run
@@ -57,6 +57,36 @@ test('the menu’s Settings tells the page to open them', async () => {
   const got = () => run.page.evaluate(() => (window as unknown as { got: unknown[] }).got)
   await until(async () => (await got()).length > 0, 'the command')
   assert.deepEqual(await got(), [{ id: 'preferences' }])
+})
+
+// The system's dialog is replaced: none is opened.
+test('the menu’s Print… prints a document page, and nothing else', async () => {
+  const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.enabled)
+  const click = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.click())
+  const printed = () => run.electron.evaluate(() => (globalThis as { printed?: string[] }).printed ?? [])
+  await run.electron.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0]!
+    const printed: string[] = []
+    Object.assign(globalThis, { printed })
+    window.webContents.print = () => void printed.push(window.webContents.getURL())
+    // No window has the focus without a display.
+    BrowserWindow.getFocusedWindow = () => window
+    window.emit('focus')
+  })
+  assert.equal(await item(), false)
+  await click()
+  await newPage(run.page, 'On paper')
+  await until(item, 'the item on')
+  await click()
+  assert.deepEqual(await printed(), [run.page.url()])
+  // Without a load, as the page goes about: home has nothing to print.
+  await run.page.evaluate((path) => {
+    history.pushState({}, '', path)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, home)
+  await until(async () => !(await item()), 'the item off')
+  await click()
+  assert.equal((await printed()).length, 1)
 })
 
 test('the window is sandboxed, with context isolation and no Node', async () => {

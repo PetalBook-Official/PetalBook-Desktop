@@ -39,3 +39,10 @@ export function fileName(url: string, origin: string | null): string | null {
     return name
   }
 }
+
+// isDocument says whether an address shows a page of notes, which may be
+// printed: in its space, as its print view, or shared.
+export function isDocument(url: string, origin: string | null): boolean {
+  if (origin === null || !url.startsWith(`${origin}/`)) return false
+  return /^(\/o\/[^/]+)?\/(s\/[^/]+\/p\/[^/]+(\/print)?|shared\/[^/]+\/[^/]+|l\/[^/]+)\/?$/.test(new URL(url).pathname)
+}

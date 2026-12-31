@@ -24,7 +24,7 @@ import { exportFolder } from './exportFolder.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
-import { enginePath } from './navigation.ts'
+import { enginePath, isDocument } from './navigation.ts'
 import { Notices, systemShow } from './notices.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
@@ -1009,6 +1009,13 @@ async function run(): Promise<void> {
     return window && window !== startView.current() && !crashView.covers(window) ? window : undefined
   }
   const history = () => uncovered()?.webContents.navigationHistory
+  // Whether the window shows a document page, with nothing of the shell's over it.
+  const printable = (window: BrowserWindow | undefined) => {
+    if (!window || window.isDestroyed() || window === startView.current() || crashView.covers(window)) return false
+    const contents = window.webContents as Electron.WebContents | null
+    const place = contents && !contents.isDestroyed() ? windows.placeOf(contents) : undefined
+    return Boolean(contents && place && isDocument(contents.getURL(), place.origin()))
+  }
   app.setAboutPanelOptions({ applicationName: 'PetalBook', applicationVersion: app.getVersion() })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -1026,6 +1033,12 @@ async function run(): Promise<void> {
           saveFile: () => {
             const window = uncovered()
             if (window) windows.saveFile(window)
+          },
+          // As the page's own window.print() would: with its print styles, which
+          // keep off the paper what may not leave.
+          print: () => {
+            const window = uncovered()
+            if (window && printable(window)) window.webContents.print()
           },
           find: () => {
             const window = uncovered()
@@ -1084,6 +1097,7 @@ async function run(): Promise<void> {
 
   const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
   const settingsItem = Menu.getApplicationMenu()?.getMenuItemById('settings')
+  const printItem = Menu.getApplicationMenu()?.getMenuItemById('print')
   // The pages that take the menu's commands.
   const listening = new WeakSet<Electron.WebContents>()
   const fitMenu = () => {
@@ -1091,6 +1105,7 @@ async function run(): Promise<void> {
     if (saveFile) saveFile.enabled = windows.file(window) !== null
     // (A window on its way out may have no contents any more.)
     const contents = window?.isDestroyed() ? null : (window?.webContents as Electron.WebContents | null | undefined)
+    if (printItem) printItem.enabled = printable(window)
     const place = windows.startPlace()
     if (settingsItem)
       settingsItem.enabled = settingsWork({
@@ -1105,6 +1120,8 @@ async function run(): Promise<void> {
     // Once it is no longer one of the app's.
     window.on('closed', () => setImmediate(fitMenu))
     window.webContents.on('did-navigate', fitMenu)
+    // The page goes about without loading.
+    window.webContents.on('did-navigate-in-page', fitMenu)
   })
   ipcMain.on(commandsChannel, (event, listens: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame || !windows.owns(event.sender)) return
