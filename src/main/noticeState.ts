@@ -20,13 +20,17 @@ export interface NoticeStateHost {
 export class NoticeState {
   private readonly host: NoticeStateHost
   private last: State
+  // While nothing is known: one has failed (macOS).
+  private failed: boolean
   private saved = true
   // Windows says 'show' as soon as it has taken a notice, and 'failed' only then.
   private waiting: NodeJS.Timeout | undefined
 
   constructor(host: NoticeStateHost) {
     this.host = host
-    this.last = read(host.file)
+    const kept = read(host.file)
+    this.last = kept.state
+    this.failed = kept.failed
   }
 
   state(): State {
@@ -43,12 +47,16 @@ export class NoticeState {
   private keep(shown: boolean): void {
     // On Linux 'shown' only says that the desktop's service took it, also where
     // it shows nothing of the app.
-    const next: State = !shown ? 'off' : this.host.platform === 'linux' ? 'unknown' : 'on'
-    if (next === this.last && this.saved) return
+    const taken: State = this.host.platform === 'linux' ? 'unknown' : 'on'
+    // The first notice makes macOS ask the person, and may fail while they are asked.
+    const first = !shown && this.host.platform === 'darwin' && this.last === 'unknown' && !this.failed
+    const next: State = shown ? taken : first ? 'unknown' : 'off'
+    if (next === this.last && !first && this.saved) return
     const before = this.state()
     this.last = next
+    this.failed = first
     try {
-      writeWhole(this.host.file, JSON.stringify({ v: 1, state: next }))
+      writeWhole(this.host.file, JSON.stringify({ v: 1, state: next, ...(first ? { failed: true } : {}) }))
       this.saved = true
     } catch {
       // Known until the app ends, and written at the next notice.
@@ -58,11 +66,12 @@ export class NoticeState {
   }
 }
 
-function read(file: string): State {
+function read(file: string): { state: State; failed: boolean } {
   try {
-    const { v, state } = JSON.parse(readFileSync(file, 'utf8'))
-    return v === 1 && (state === 'on' || state === 'off') ? state : 'unknown'
+    const { v, state, failed } = JSON.parse(readFileSync(file, 'utf8'))
+    if (v === 1 && (state === 'on' || state === 'off')) return { state, failed: false }
+    return { state: 'unknown', failed: v === 1 && failed === true }
   } catch {
-    return 'unknown'
+    return { state: 'unknown', failed: false }
   }
 }

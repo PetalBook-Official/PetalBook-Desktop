@@ -24,7 +24,7 @@ test('unknown before any notice, then as the last one went; told only as it chan
 })
 
 test('it is there after a restart; a damaged or missing file is unknown', (t) => {
-  const { file, told, open } = make(t)
+  const { file, told, open } = make(t, 'win32')
   open().took(false)
   assert.equal(open().state(), 'off')
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { v: 1, state: 'off' })
@@ -41,7 +41,7 @@ test('it is there after a restart; a damaged or missing file is unknown', (t) =>
 test('a result that cannot be kept is still answered and told', (t) => {
   const { file, told, open } = make(t)
   writeFileSync(file, '')
-  const state = new NoticeState({ file: join(file, 'under-a-file'), platform: 'darwin', supported: () => true, changed: (s) => told.push(s) })
+  const state = new NoticeState({ file: join(file, 'under-a-file'), platform: 'win32', supported: () => true, changed: (s) => told.push(s) })
   state.took(false)
   assert.equal(state.state(), 'off')
   assert.deepEqual(told, ['off'])
@@ -118,4 +118,29 @@ test('waiting for that moment does not keep the app alive', (t) => {
   state.took(true)
   assert.equal(timers(), before)
   state.took(false)
+})
+
+// Its first notice makes macOS ask the person, and fails while they are asked.
+test('on macOS the first notice that fails says nothing, also after a restart; the second does', (t) => {
+  const { file, told, open } = make(t)
+  open().took(false)
+  assert.equal(open().state(), 'unknown')
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { v: 1, state: 'unknown', failed: true })
+  assert.deepEqual(told, [])
+  const state = open()
+  state.took(false)
+  assert.equal(state.state(), 'off')
+  state.took(true)
+  // Known to have worked: the next failure counts at once.
+  state.took(false)
+  assert.deepEqual(told, ['off', 'on', 'off'])
+})
+
+test('on macOS a first notice that fails and then one that is shown say on alone', (t) => {
+  const { told, open } = make(t)
+  const state = open()
+  state.took(false)
+  state.took(true)
+  assert.equal(open().state(), 'on')
+  assert.deepEqual(told, ['on'])
 })

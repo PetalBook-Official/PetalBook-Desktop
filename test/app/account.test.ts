@@ -1633,6 +1633,11 @@ test('notices: a click leads the window there, and without a window the app find
     ;(window as unknown as { petalbookShell: { on(n: string, h: (p: unknown) => void): void } }).petalbookShell.on('notices.stateChanged', (p) => said.push(p))
   })
   assert.deepEqual(await state(run.page), { state: 'unknown' })
+  // While macOS asks the person, the first may fail: that says nothing yet.
+  if (process.platform === 'darwin') {
+    await happens('failed')
+    assert.deepEqual(await state(run.page), { state: 'unknown' })
+  }
   await happens('failed')
   assert.deepEqual(await state(run.page), { state: 'off' })
   await happens('show')
