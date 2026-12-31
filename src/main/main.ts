@@ -25,7 +25,7 @@ import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
 import { enginePath } from './navigation.ts'
-import { Notices } from './notices.ts'
+import { Notices, systemShow } from './notices.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { ofServer } from './ofServer.ts'
@@ -876,13 +876,9 @@ async function run(): Promise<void> {
     windows.focus(window)
   }
   const notices = new Notices({
-    show(notice, { clicked, gone }) {
+    show(notice, on) {
       if (!Notification.isSupported()) return { close: () => {} }
-      const shown = new Notification({ title: notice.title, body: notice.body })
-      shown.on('click', clicked)
-      shown.on('close', gone)
-      shown.show()
-      return { close: () => shown.close() }
+      return systemShow(new Notification({ title: notice.title, body: notice.body }), on)
     },
     inFront: (place) => {
       const window = BrowserWindow.getFocusedWindow()

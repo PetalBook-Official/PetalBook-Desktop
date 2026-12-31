@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, mock, test } from 'node:test'
-import { type Notice, Notices, noticesOf, often } from '../src/main/notices.ts'
+import { type Notice, Notices, noticesOf, often, systemShow } from '../src/main/notices.ts'
 
 const words = (n: number) => `${n} new`
 const todo = (id: string, title: string, more: object = {}) => ({ id, kind: 'todo', ref: 'S', at: '2026-12-22T09:00:00Z', payload: { title, space: 'Home', page: 'P', ...more } })
@@ -101,4 +101,20 @@ test('an answer that comes after the sign-out shows nothing', async () => {
   notices.forget()
   await looking
   assert.deepEqual(state.shown, [])
+})
+
+// Also where the system has notices of the app off, or has not been asked: it shows none and says 'failed'.
+test('a notice the system refuses is gone, as one that is closed', () => {
+  for (const event of ['failed', 'close']) {
+    const heard = new Map<string, (...of: unknown[]) => void>()
+    const done: string[] = []
+    const { close } = systemShow(
+      { on: (name: string, listener: () => void) => heard.set(name, listener), show: () => done.push('show'), close: () => done.push('close') },
+      { clicked: () => done.push('clicked'), gone: () => done.push('gone') },
+    )
+    heard.get(event)?.({}, 'Notifications are not allowed for this application')
+    heard.get('click')?.()
+    close()
+    assert.deepEqual(done, ['show', 'gone', 'clicked', 'close'], event)
+  }
 })

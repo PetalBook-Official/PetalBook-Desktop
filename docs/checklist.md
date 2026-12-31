@@ -26,7 +26,7 @@ system's version at the top of its column, and "ok" or what happened.
 | Start the app a second time: the first window comes forward | | ok | |
 | A to-do whose time comes, with the window hidden: the system shows its name and its space, once also with two windows open; a click brings the window forward at its page. With the window in front, none | | | |
 | macOS, every window closed after a page of the account was open: the notice comes within about a minute of its time, and a click opens a window at the page; after signing out none come, and those shown are gone | | | |
-| Notices turned off for PetalBook in the system's settings, and with the switch in the preferences: none come | | | |
+| Notices turned off for PetalBook in the system's settings, and with the switch in the preferences: none come. In the first case the switch in the preferences still shows them on; allowed again, the next one comes. The same on macOS with a build the system gives no notices to (unsigned): none come, and the app goes on | | | |
 | Chinese input (Pinyin), in the title, the body and search | | not tried (needs a language download) | |
 | Japanese input | | not tried (needs a language download) | |
 | Paste from a browser and from an office suite; paste and match style | | From Edge ok, with links, Chinese, Arabic and Cyrillic; office suite, and paste and match style, not tried | |
