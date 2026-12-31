@@ -11,6 +11,7 @@ import { test, type TestContext } from 'node:test'
 import type { Page } from 'playwright-core'
 import { bundle } from '../../scripts/bundle.ts'
 import { publicHalf } from '../../scripts/updateList.ts'
+import { unsentChannel } from '../../src/shared/bridge.ts'
 import { appRoot, editorText, enginePids, isStored, listening, newPage, port, quit, type Run, skipWelcome, trial, type, uncaught, until } from './helpers.ts'
 
 const times = [0, 400, 1_500, 4_000]
@@ -20,9 +21,9 @@ async function answer(run: Run, response: 0 | 1): Promise<void> {
   await run.electron.evaluate(({ dialog }, response) => {
     const seen = globalThis as { asked?: string[]; message?: string }
     seen.asked ??= []
-    dialog.showMessageBox = (async (_window: unknown, options: { buttons: string[]; message: string }) => {
+    dialog.showMessageBox = (async (_window: unknown, options: { buttons: string[]; message: string; detail: string }) => {
       seen.asked!.push(options.buttons.join('/'))
-      seen.message = options.message
+      seen.message = `${options.message} ${options.detail}`
       return { response, checkboxChecked: false }
     }) as never
   }, response)
@@ -63,6 +64,18 @@ async function busy(page: Page, ms: number, key?: string): Promise<number> {
   return Date.now()
 }
 
+// From now on: waits until this page last said that it holds text the engine does not have,
+// or that all is saved, which it says only after the other.
+async function hearing(run: Run, page: Page): Promise<(unsent: boolean) => Promise<number>> {
+  await run.electron.evaluate(({ ipcMain }, [channel, url]) => {
+    ipcMain.on(channel!, (event, unsent: boolean) => {
+      if (event.sender.getURL() === url) Object.assign(globalThis, { said: unsent })
+    })
+  }, [unsentChannel, page.url()])
+  return (unsent) =>
+    until(() => run.electron.evaluate((_electron, unsent) => (globalThis as { said?: boolean }).said === unsent, unsent), `the page says ${unsent ? 'that it holds text' : 'that all is saved'}`)
+}
+
 const ways = {
   'its button': (run: Run) =>
     run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().toSorted((a, b) => b.id - a.id)[0]!.close()),
@@ -76,7 +89,10 @@ const ways = {
 }
 
 for (const [name, close] of Object.entries(ways)) {
-  test(`a window closed by ${name} while its page is busy: the text is not lost`, async (t) => {
+  // macOS carries out the item itself, for the window with the keyboard. A run nobody sees
+  // has none, and the item's click does nothing: docs/checklist.md has it.
+  const skip = name === 'the menu' && process.platform === 'darwin'
+  test(`a window closed by ${name} while its page is busy: the text is not lost`, { skip }, async (t) => {
     const app = trial()
     t.after(app.clean)
     const run = await app.launch()
@@ -180,7 +196,11 @@ test('a page that never answers: asked about once, however often it is closed, a
   await answer(run, 0)
   const address = await newPage(run.page, 'Never')
   const page = await another(run, address)
+  // No draft gets through, or the page may have none left to tell of.
+  await page.route('**/draft', () => {})
+  const says = await hearing(run, page)
   await type(page, ' Unsen')
+  await says(true)
   await busy(page, 120_000, 'T')
   const close = () => ways['its button'](run)
   const start = Date.now()
@@ -194,7 +214,7 @@ test('a page that never answers: asked about once, however often it is closed, a
   assert.equal(page.isClosed(), false)
   assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
   // It had told of its text.
-  assert.equal(await lastMessage(run), 'This page has changes that are not saved yet.')
+  assert.equal(await lastMessage(run), 'This page has changes that are not saved yet. Text being typed is kept on this computer and offered when the page is opened again.')
   // Quitting asks for all, and once.
   await answer(run, 1)
   const thrown = await uncaught(run)
@@ -302,18 +322,27 @@ test('quitting while a window that was closed is asked about: one question, not 
   await run.exited
 })
 
-test('a page that never answers and told of no text: the question says only that', async (t) => {
+test('a page that never answers and told of no text, though a letter was typed: the question says only that, and what may be lost', async (t) => {
   const app = trial()
   t.after(app.clean)
   const run = await app.launch()
   await skipWelcome(run.page)
-  await answer(run, 1)
+  await answer(run, 0)
   const page = await another(run, await newPage(run.page, 'Silent'))
-  await busy(page, 120_000)
+  const says = await hearing(run, page)
+  await type(page, ' Save')
+  await says(false)
+  // The page is busy before it can tell of this one.
+  await busy(page, 120_000, 'D')
+  await ways['its button'](run)
+  await until(async () => (await asked(run)).length > 0, 'the question')
+  assert.equal(await lastMessage(run), 'This window is not responding. What was typed last may not be saved yet.')
+  // Kept open, and only then let go.
+  assert.equal(page.isClosed(), false)
+  await answer(run, 1)
   await ways['its button'](run)
   await until(() => page.isClosed(), 'the window gone')
-  assert.deepEqual(await asked(run), ['Keep Open/Close Anyway'])
-  assert.equal(await lastMessage(run), 'This window is not responding.')
+  assert.deepEqual(await asked(run), ['Keep Open/Close Anyway', 'Keep Open/Close Anyway'])
   await quit(run)
 })
 
