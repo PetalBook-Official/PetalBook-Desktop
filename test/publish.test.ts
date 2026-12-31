@@ -14,7 +14,7 @@ import { downloads, expectedFiles, infoFile, publish, type PublishOptions, publi
 import { Folder, Sftp, type Target } from '../scripts/publishTarget.ts'
 import { signingFor } from '../scripts/signing.ts'
 import { publicHalf, signList } from '../scripts/updateList.ts'
-import { channelAddress } from '../scripts/updateSource.ts'
+import { sourceFor } from '../scripts/updateSource.ts'
 import type { Installer } from '../src/main/updates/install.ts'
 import { type Channel, type List, maxSerial, readList } from '../src/main/updates/list.ts'
 import { Updates } from '../src/main/updates/updates.ts'
@@ -262,9 +262,9 @@ test('beta and stable: the version and GitHub must agree, and each has its own l
   const list = readList(readFileSync(join(beta, 'updates.json'), 'utf8'), [publicHalf(key)], 'beta')
   assert.deepEqual([list.serial, list.releases.map((r) => r.version)], [3, ['1.1.0-rc.10', '1.1.0-rc.2']])
   const source = { address: 'https://updates.example/desktop', keys: [], trial: false }
-  assert.equal(channelAddress(source, '1.1.0-rc.1'), 'https://updates.example/desktop/beta')
-  assert.equal(channelAddress(source, '1.1.0'), 'https://updates.example/desktop/stable')
-  assert.equal(channelAddress({ ...source, trial: true }, '1.1.0'), source.address)
+  assert.equal(sourceFor(source, '1.1.0-rc.1').address, 'https://updates.example/desktop/beta')
+  assert.equal(sourceFor(source, '1.1.0').address, 'https://updates.example/desktop/stable')
+  assert.equal(sourceFor({ ...source, trial: true }, '1.1.0').address, source.address)
 })
 
 test('the list was lost on the server, or an older one put back: the numbers go on', async (t) => {
@@ -410,7 +410,7 @@ test("the desktop's own updater takes what was published", async (t) => {
   // address its build has.
   mkdirSync(join(p.web, 'beta'))
   const everywhere = (version: string) => publishRelease({ version, prerelease: version.includes('-'), files: release(p.dir, version), place: (channel) => ({ target: new Folder(join(p.web, channel)), address: `${p.address}/${channel}` }), key, keys: [publicHalf(key)], knownTo: () => [publicHalf(key)], macSystem: '13.0', pause: 0, say: (line) => void p.said.push(line) })
-  const own = (version: string) => channelAddress({ address: p.address, keys: [], trial: false }, version)
+  const own = (version: string) => sourceFor({ address: p.address, keys: [], trial: false }, version).address
   await everywhere('1.2.0-rc.1')
   await everywhere('1.2.0-rc.2')
   assert.deepEqual(await look('1.2.0-rc.1', own('1.2.0-rc.1')), ['ready', '1.2.0-rc.2', null])
