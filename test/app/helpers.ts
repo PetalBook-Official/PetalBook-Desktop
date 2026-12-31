@@ -41,6 +41,9 @@ export function args(data: string): string[] {
 
 // at: the folder of the app, for one built otherwise.
 export function trial(at = appRoot): Trial {
+  // `npm run build` makes the app for the real server, which a test must never ask.
+  const { origin } = JSON.parse(readFileSync(join(appRoot, 'build', 'server.json'), 'utf8')) as { origin: string }
+  if (readFileSync(join(at, 'dist', 'main.cjs'), 'utf8').includes(origin)) throw new Error('dist/ holds the app for the real server: build it with node scripts/build.ts --without-server')
   const dir = mkdtempSync(join(tmpdir(), 'pb-app-'))
   const data = join(dir, 'data')
   const home = join(dir, 'home')

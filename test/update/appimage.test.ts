@@ -167,6 +167,7 @@ before(async () => {
 }, { timeout: 3_600_000 })
 
 after(async () => {
+  if (skip) return rmSync(dir, { recursive: true, force: true })
   await running?.close().catch(() => {})
   for (const pid of pids()) process.kill(pid, 'SIGKILL')
   for (const server of [http, front]) {
