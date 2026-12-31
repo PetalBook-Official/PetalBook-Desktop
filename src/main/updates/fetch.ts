@@ -55,8 +55,8 @@ const sizeOf = (file: string) => stat(file).then((s) => s.size, () => 0)
 
 // Brings a package to `file`, where it only ever is whole and with its hash.
 // What has arrived stays in <file>.part for the next try, at whatever source.
-// elsewhere: it can be had there, so a server that stays very slow is given up.
-export async function fetchPackage(fetch: Fetch, url: string, want: Package, file: string, stop: AbortSignal, progress: (part: number) => void, elsewhere = false): Promise<void> {
+// limited: a server that stays very slow is given up, as there is another one.
+export async function fetchPackage(fetch: Fetch, url: string, want: Package, file: string, stop: AbortSignal, progress: (part: number) => void, limited = false): Promise<void> {
   if ((await sizeOf(file)) === want.size && (await isWhole({ file, sha512: want.sha512 }))) return
   await rm(file, { force: true })
   const part = `${file}.part`
@@ -69,19 +69,19 @@ export async function fetchPackage(fetch: Fetch, url: string, want: Package, fil
   if (from < want.size) {
     const { bavail, bsize } = await statfs(dirname(file))
     if (bavail * bsize < want.size - from) throw Object.assign(new Error('the disk is full'), { code: 'ENOSPC' })
-    await receive(fetch, url, want, part, from, stop, progress, elsewhere)
+    await receive(fetch, url, want, part, from, stop, progress, limited)
   }
   if ((await sizeOf(part)) !== want.size) throw new Offline('the download ended early')
   if ((await hashFile(part)) !== want.sha512) {
     await rm(part)
     // What was there before may be what is wrong.
-    if (resumed) return fetchPackage(fetch, url, want, file, stop, progress, elsewhere)
+    if (resumed) return fetchPackage(fetch, url, want, file, stop, progress, limited)
     throw new Refused('the package is not the one of the list')
   }
   await rename(part, file)
 }
 
-async function receive(fetch: Fetch, url: string, want: Package, part: string, from: number, stop: AbortSignal, progress: (part: number) => void, elsewhere: boolean): Promise<void> {
+async function receive(fetch: Fetch, url: string, want: Package, part: string, from: number, stop: AbortSignal, progress: (part: number) => void, limited: boolean): Promise<void> {
   const quiet = new AbortController()
   let timer: NodeJS.Timeout | undefined
   const heard = () => {
@@ -95,7 +95,7 @@ async function receive(fetch: Fetch, url: string, want: Package, part: string, f
   const pace = setInterval(() => {
     slow = lately < bytes ? slow + 1 : 0
     lately = 0
-    if (elsewhere && slow >= times) quiet.abort(new Error('the server stayed very slow'))
+    if (limited && slow >= times) quiet.abort(new Error('the server stayed very slow'))
   }, every)
   try {
     const signal = AbortSignal.any([stop, quiet.signal])

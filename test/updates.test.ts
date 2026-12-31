@@ -350,11 +350,42 @@ test('a source that stays very slow: the second goes on where it stopped; one th
   // Neither when there is nowhere else to go: it takes as long as it takes.
   within(t, { slow: { every: 20, times: 3, bytes: 1_000_000 } })
   assert.equal((await updater(folderFor(t), ours.address).look()).step, 'ready')
-  // Nor at the second itself.
+  // The second is given up as well. The next look begins with ours, and with what is there.
   ours.files.set('new.exe', drip(next, 15_000, 50))
   github.files.set(at, drip(next, 15_000, 50))
-  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  const both = updater(folderFor(t), ours.address, { second })
+  const given = await both.look()
+  assert.deepEqual([given.step, given.problem], ['none', 'offline'])
+  assert.deepEqual(both.clock.pending(), [periods.retry])
   assert.equal(github.seen.length, 2)
+  ours.files.set('new.exe', next)
+  assert.equal((await both.look()).step, 'ready')
+  assert.match(ours.seen.at(-1)!.range!, /^bytes=[1-9]\d*-$/)
+  assert.equal(github.seen.length, 2)
+})
+
+test('a package that is wrong at both is fetched from each once a day, or when there is a new list', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  const list = ours.files.get('updates.json')!
+  ours.files.set('new.exe', Buffer.alloc(next.length))
+  github.files.set(at, Buffer.alloc(next.length))
+  let now = 1_000_000
+  const a = updater(folderFor(t), ours.address, { second, now: () => now })
+  const asked = () => [ours, github].map((s) => s.seen.filter((x) => x.path.endsWith('new.exe')).length)
+  for (let n = 0; n < 4; n++) {
+    const { step, problem } = await a.look()
+    assert.deepEqual([step, problem, ...asked()], ['none', 'refused', 1, 1])
+    now += 60 * 60_000
+  }
+  now += 24 * 60 * 60_000
+  await a.look()
+  assert.deepEqual(asked(), [2, 2])
+  // The same package under a new number: it may have been put right.
+  ours.publish(2, [['1.1.0', [pack('new.exe', next)]]])
+  assert.notDeepEqual(ours.files.get('updates.json'), list)
+  ours.files.set('new.exe', next)
+  assert.equal((await a.look()).step, 'ready')
+  assert.deepEqual(asked(), [3, 2])
 })
 
 test('what the second goes on with was wrong already: all of it once more from there', async (t) => {

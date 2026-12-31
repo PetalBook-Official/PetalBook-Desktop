@@ -12,6 +12,8 @@ import { countFailure, failedTwice, hashFile, isWhole, type Kept, loadRecord, ma
 
 const minute = 60_000
 export const periods = { first: minute / 2, usual: 240 * minute, retry: 10 * minute, sure: 10_000 }
+// How long a package that was wrong at a source is not fetched there again, for one list.
+const wrongFor = 24 * 60 * minute
 // Trial starts that failed before a version is left out.
 const maxTrials = 2
 
@@ -105,6 +107,8 @@ export class Updates {
   private failures = 0
   private packageFailures = 0
   private told = ''
+  // When a package was refused, by source, list and package.
+  private readonly refused = new Map<string, number>()
   private failedStart = false
 
   constructor(options: UpdatesOptions) {
@@ -329,9 +333,17 @@ export class Updates {
   }
 
   private fetchFile(getting: Getting, version: string, want: Package, file: string, stop: AbortSignal, progress: (part: number) => void): Promise<void> {
-    return this.fromEither(stop, (source, failed) => {
+    const now = (this.o.now ?? Date.now)()
+    return this.fromEither(stop, async (source, failed) => {
       getting.away = failed instanceof Offline
-      return fetchPackage(source.fetch, source.package(version, want.name), want, file, stop, progress, !failed && Boolean(this.o.second))
+      const which = [source.list, this.list?.serial, want.sha512].join(' ')
+      if (Math.abs(now - (this.refused.get(which) ?? -Infinity)) < wrongFor) throw new Refused('the package was wrong here already and is not fetched again yet')
+      try {
+        await fetchPackage(source.fetch, source.package(version, want.name), want, file, stop, progress, Boolean(this.o.second))
+      } catch (error) {
+        if (error instanceof Refused) this.refused.set(which, now)
+        throw error
+      }
     }).finally(() => (getting.away = false))
   }
 
