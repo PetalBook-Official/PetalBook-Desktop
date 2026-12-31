@@ -153,6 +153,7 @@ on and a busy host: its times are upper bounds. What is empty was not tried.
 | Installed for all users: the menu has only Get the New Version | | ok. Fixed: in a folder with Chinese letters on an English system it took itself for an installation of this user, and the restart asked for an administrator |
 | Run from the disk image, and an ad hoc signed build: only Get the New Version | | does not apply |
 | A list changed after signing, an older list, a package with other bytes: refused, the running version goes on | | ok; the package is deleted |
+| Once there are two stable releases on GitHub: install the older one, name `updates.petalbook.app` as 127.0.0.1 in the hosts file, Check for Updates…: the newer one comes from GitHub all the same; without the entry the next check asks our server again | | |
 | Start the app while it runs, its window minimized: the window comes to the front, with one engine | | ok |
 | Uninstall: `petalbook-desktop-updater` and `%LOCALAPPDATA%\PetalBook\updates` are gone, the pages are kept | | ok |
 | Note what SmartScreen, Smart App Control and Defender say to the unsigned installer when the app runs it | | nothing at all, and no UAC prompt: the file does not carry the mark of a download. Opened by hand with that mark: the SmartScreen words at the top of this page. Smart App Control was only evaluating; with it on this is not tried |

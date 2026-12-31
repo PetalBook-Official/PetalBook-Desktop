@@ -32,8 +32,9 @@ to release it: a version that cannot update itself would stay behind for good.
 - The address holds a folder for each channel, and the version decides which one a
   build looks at: `1.2.0` at `<address in the file>/stable`, `1.2.0-rc.1` at
   `…/beta`. Below, `<address>` is that folder.
-- The address is https. Redirects are not followed. It has nothing to do with
+- The address is https. Redirects are not followed, except those of GitHub (below). It has nothing to do with
   the server an account is on, and no page or server can change it.
+- `second` is the releases page of the repository on GitHub, for when our address fails (below, "When our server fails").
 - For trials `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
   at build time replaces the file. It takes this computer's own address only and
   marks the build as a development build, which a release refuses.
@@ -87,6 +88,36 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
   offered; its download is ended, and one already downloaded or ready is dropped, as
   soon as a check has read the list (on macOS not once it is ready: the system has it
   then).
+
+### When our server fails
+
+Then the same list and the same packages are taken from the release on GitHub:
+
+| | Address |
+|---|---|
+| The list | `<second>/latest/download/updates-stable.json` |
+| A package | `<second>/download/v<version>/<name>` |
+
+- Ours is asked first every time, for the list and for each package. GitHub is asked only
+  when ours cannot be reached, answers with an error or a redirect, has a certificate
+  that is not valid, gives a list or a package that is refused, sends nothing for a
+  minute, or stays below 16 KB/s for ten minutes on end. GitHub is slow in mainland
+  China (0.05 to 0.17 MB/s measured), so an address of ours that is only somewhat slow is
+  kept. An error of this computer, such as a full disk, is no reason.
+- **Where a file comes from proves nothing.** The list from GitHub needs the same signature
+  and channel and a number that is not lower than the one seen, a package the same size and hash.
+- A download goes on at GitHub where it stopped, and the hash of the whole decides; if it
+  is wrong, all of it is fetched once more. When a later check reaches our list again
+  while a package is still on its way from GitHub because ours was away or too slow, the download
+  goes back to ours.
+- GitHub leads on to another host for files. Only `github.com` and its hosts for the
+  files of releases are asked (`scripts/updateSource.ts`), only over https; a redirect to
+  any other is not followed. They get the same few headers as our server, no cookie and
+  nothing about the person. If GitHub moves its files to a new host, installed apps have no
+  second source until their next update.
+- **`beta` has no second source.** `latest` on GitHub is never a pre-release, and the
+  newest pre-release can be found only through GitHub's API, which limits requests.
+- The person is told nothing of it. If both fail, the app says what was wrong with ours.
 
 Not covered: someone who controls the address or the network can withhold a new
 list, which looks the same as being offline. The time of the last check that
@@ -304,7 +335,12 @@ Only this menu item, chosen by a person, answers with a message box.
    - reads the list and these addresses back and removes all but this version and the
      one before.
 
-   At the end the signed lists are attached to the release on GitHub.
+   At the end the signed lists are attached to the release on GitHub, the one of `stable`
+   also to the newest release, where the apps look when our server fails. The packages
+   are there since the draft, so no list is there without them. Until then, and after a
+   run that failed, the newest release has no list, and the apps have no second source.
+   Do not delete the release of the version before or of a withdrawn one: its packages,
+   or the list without it, are taken from there. Leave the newest version as GitHub's "Latest".
 
 **When it fails**, the version before stays in use until the list is replaced, and all is
 well after it. Start it again: Actions > Publish > Run workflow, and choose the

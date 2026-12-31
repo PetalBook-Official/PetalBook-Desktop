@@ -170,7 +170,9 @@ jobs:
           echo "::warning::The release is out, but the website was not renewed: $why"
           printf '**The release is out, but the website was not renewed:** %s. Start "Publish" of PetalBook-Site by hand, mode "release".\n' "$why" >> "$GITHUB_STEP_SUMMARY"
 
-  # Apart, so that the job with the keys cannot write to the repository.
+  # Apart, so that the job with the keys cannot write to the repository. Installed apps
+  # read the stable list at releases/latest/download when our server fails, so it is on the
+  # newest release too when this run was for another one. The packages are there since the draft.
   attach:
     name: Keep the list with the release
     needs: publish
@@ -188,8 +190,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          mkdir before
-          gh release download "$TAG" --pattern 'updates-*.json' --dir before 2> /dev/null || true
-          for file in updates-*.json; do
-            if cmp -s "before/$file" "$file"; then echo "$file: there already"; else gh release upload "$TAG" "$file" --clobber; fi
-          done
+          attach() {
+            local before; before=$(mktemp -d)
+            gh release download "$1" --pattern "$2" --dir "$before" 2> /dev/null || true
+            if cmp -s "$before/$2" "$2"; then echo "$1, $2: there already"; else gh release upload "$1" "$2" --clobber; fi
+          }
+          for file in updates-*.json; do attach "$TAG" "$file"; done
+          if [ -f updates-stable.json ]; then
+            latest=$(gh release view --json tagName --jq .tagName)
+            [ "$latest" = "$TAG" ] || attach "$latest" updates-stable.json
+          fi

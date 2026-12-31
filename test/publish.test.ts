@@ -376,7 +376,12 @@ test('the workflows: the build is proved before the key is used, and no name of 
   const [verified, signed] = [publishing.indexOf('gh attestation verify'), publishing.indexOf('node scripts/publish.ts --tag')]
   assert.ok(verified > 0 && verified < signed)
   for (const part of ['--repo "$GH_REPO"', '--signer-workflow "$GH_REPO/.github/workflows/build.yml"', '--source-ref "$GITHUB_REF"', '--source-digest "$GITHUB_SHA"']) assert.ok(publishing.includes(part), part)
+  // The list comes to the release after the packages are read back, and where the app looks.
+  const attach = publishing.slice(publishing.indexOf('\n  attach:'))
+  assert.match(attach, /\n    needs: publish\n/)
+  assert.ok(attach.includes('attach "$latest" updates-stable.json'))
   const build = read('build.yml')
+  assert.match(build, /gh release create .*--draft.* PetalBook-\*/)
   assert.ok(build.indexOf('actions/attest') > 0 && build.indexOf('actions/attest') < build.indexOf('gh release create'))
   for (const text of [publishing, build]) {
     let depth = -1
