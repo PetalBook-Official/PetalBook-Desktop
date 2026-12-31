@@ -684,9 +684,12 @@ async function run(): Promise<void> {
   let accountCame = true
   function proveVersion(updates: Updates, account: Account): void {
     accountCame = false
-    // Not the page the browser shows for one that could not be loaded, nor the bars the web
-    // draws while it waits for its first answer, which are without a word.
-    const look = `location.origin === ${JSON.stringify(account.place.origin())} && Boolean(document.getElementById('root')?.innerText.trim())`
+    // Not the page the browser shows for one that could not be loaded, nor what the web
+    // draws while it waits for its first answer: bars without a word, and above them what
+    // it says in passing, as that the app was updated (a toast), that there is no
+    // connection or that loading takes long (.pb-connection), or a notice. A status by
+    // itself can be a whole page, as that of a space that is off.
+    const look = `location.origin === ${JSON.stringify(account.place.origin())} && [...document.querySelectorAll('#root :is([data-sonner-toaster], .pb-connection, [data-notice-row])')].reduce((text, said) => text.replace(said.innerText, ''), document.getElementById('root')?.innerText ?? '').trim() !== ''`
     const open = () => windows.list('account').filter((w) => !w.isDestroyed())
     void prove({
       drawn: async () => (await Promise.all(open().map(({ webContents }) => (webContents.isCrashed() ? false : webContents.executeJavaScript(look).catch(() => false))))).includes(true),

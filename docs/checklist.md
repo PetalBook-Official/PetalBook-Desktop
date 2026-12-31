@@ -30,7 +30,7 @@ system's version at the top of its column, and "ok" or what happened.
 | Chinese input (Pinyin), in the title, the body and search | | not tried (needs a language download) | |
 | Japanese input | | not tried (needs a language download) | |
 | Paste from a browser and from an office suite; paste and match style | | From Edge ok, with links, Chinese, Arabic and Cyrillic; office suite, and paste and match style, not tried | |
-| Select across blocks; drag a block | | Dragging works only when the handle is pressed within 0.3 s of reaching it; after that the handle goes away (Core). Selecting across blocks not tried | |
+| Select across blocks; drag a block | | Dragging works only when the handle is pressed within 0.3 s of reaching it; after that the handle goes away (Core; changed in Core v0.4.0-rc.4, not tried again). Selecting across blocks not tried | |
 | Upload a picture by the button and by dropping it; download an attachment | | ok, .png, .txt and .zip. Fixed: the save dialog's title was the engine's address, and an opened .txt could not be saved (File > Save File As) | |
 | Turn Wi-Fi off during a large download from a server: "Connection lost" or "Waiting for the network"; on again, Resume finishes it and the file is whole | | | |
 | Download to another disk (a stick, a network folder): "Saving…" when it takes a while, the file is whole, nothing else is left beside it; a full one says that it could not save | | | |
@@ -47,7 +47,7 @@ system's version at the top of its column, and "ok" or what happened.
 | A window near the right or bottom edge, and on a second screen: the new one is wholly on that screen | | | |
 | Right click on a link of a page: Open in New Window; on a link to another site it is not offered | | | |
 | Two windows, quit, start again: both come back where they were, also one maximized and one on a second screen; Cmd/Ctrl+N does nothing else in the page | | | |
-| Sync a space with a repository over https, and over ssh | | https: reaching the server and its refusals ok, a whole sync not tried. **ssh fails**: "Can't open user config file NUL" (Core) | |
+| Sync a space with a repository over https, and over ssh | | https: reaching the server and its refusals ok, a whole sync not tried. **ssh failed**: "Can't open user config file NUL" (fixed in Core v0.4.0-rc.4, not tried again) | |
 | Shut the computer down with the app open and everything saved: it is not held up, and Windows does not list PetalBook as holding it up | | ok, off after 10 s, not listed | |
 | The same just after typing: at the next start the text is there | | ok; Windows shows "This app is preventing shutdown" for under a second. A forced shutdown (ordered from another session) lost the line being typed; now it is there, 2 of 2 | |
 | Kill `petalbook-engine` while typing, Quit in the stopped view, then Keep Open: the stopped view is still there, and Restart works | | ok | |
@@ -67,13 +67,9 @@ pages in `%LOCALAPPDATA%\PetalBook`; the uninstaller says so.
 
 ## The integrated title row
 
-With a Core release whose web draws the row (`titleBar` in `core.json` is `true`),
-and in a development app with an interface of your own: the server's pages have the row
-with `PETALBOOK_DEV_WEB`, this computer's with `PETALBOOK_DEV_ENGINE`, as their interface
-is the one in the engine. Else every window has the system's frame, and these rows do not
-apply. From the sources, `--system-title-bar` turns the row off, and
-`npx electron . --integrated-title-bar` turns it on with the pinned engine; with an older
-web such a window cannot be moved.
+With a Core release whose web draws the row (`titleBar` in `core.json` is `true`, as it
+is for the pinned v0.4.0-rc.4), and in a development app with an interface of your own.
+From the sources, `--system-title-bar` turns the row off.
 
 | Check | macOS | Windows 11 | Linux (two distributions) |
 |---|---|---|---|
@@ -233,7 +229,7 @@ on Linux `npm test` and `test/app/providerSignIn.test.ts` cover what a stand-in 
 | No default browser (Linux: `xdg-mime` names none): the page says that it did not work, at once | does not apply | |
 | Linux, on X11 and Wayland, installed and as an AppImage: the browser comes to the front, and afterwards the app does | does not apply | does not apply |
 
-With an engine that keeps spaces (`PETALBOOK_DEV_ENGINE`), and a space kept on this computer:
+With a space kept on this computer (the pinned engine keeps them; a build with a server):
 
 - With the network off: write, quit, start, read and write again. With the network back,
   the server has the text once.

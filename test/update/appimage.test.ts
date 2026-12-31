@@ -437,11 +437,15 @@ test('with an account: quitting, signing out and a server that does not answer a
   await ready(await accountPage(), '0.2.3')
   await leave()
 
-  // The page waits for the server, and shows only that.
+  // The page waits for the server. After some seconds it says so, which is not the page:
+  // longer than a version needs to be there to have started passes. (Later the web shows
+  // the sign-in page without the server's answer, and that would be.)
   server = 'silent'
   start()
-  await accountPage()
-  await wait(70_000)
+  await (await accountPage()).waitForSelector('[data-connection="loading"]')
+  await wait(14_000)
+  // The engine of this computer's pages is started as soon as the page counts as there.
+  assert.deepEqual(engines(), [])
   assert.deepEqual(trialNow(), ['0.2.3', 1])
   await leave()
   assert.deepEqual(trialNow(), ['0.2.3', 0])

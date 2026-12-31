@@ -1,15 +1,15 @@
 {
-  "core": "v0.3.0",
-  "release": "https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v0.3.0",
-  "titleBar": false,
-  "accountEngine": false,
+  "core": "v0.4.0-rc.4",
+  "release": "https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v0.4.0-rc.4",
+  "titleBar": true,
+  "accountEngine": true,
   "sha256": {
-    "petalbook-engine-v0.3.0-darwin-amd64.tar.gz": "8d56030807cd56a5312291d1f93c67375069b052ac5ea46f53c054f313d41f2f",
-    "petalbook-engine-v0.3.0-darwin-arm64.tar.gz": "4c4ea27252ea720e3263e0a8e9d9bb1ec78895696c1c46ab64e296f97aa9cd2b",
-    "petalbook-engine-v0.3.0-linux-amd64.tar.gz": "a4aa03557edc4e40d87e230e1c8edaa35912e1cdc3c43b9fb15328b469051c7c",
-    "petalbook-engine-v0.3.0-linux-arm64.tar.gz": "1a216b7f697f0b692be5addaf854505e7aed82aa352a2a79979b0beec45d9c96",
-    "petalbook-engine-v0.3.0-windows-amd64.tar.gz": "7bfc631a8d37e3f8cc11824455fe4d4868fca036f192043b3ef4a85d257334ff",
-    "petalbook-engine-v0.3.0-windows-arm64.tar.gz": "3a3161a14a428be8a4fde19a3ef0d5acf18c1d819c5672d04d8084a1fc0b70b7",
-    "petalbook-web-v0.3.0.tar.gz": "610c93419c0718bf4d8940fef18252c180023f095727fd7e13efa4591cd2eb58"
+    "petalbook-engine-v0.4.0-rc.4-darwin-amd64.tar.gz": "f8d00b1660a065d35ea4b643e645f67912753cf99503e0c112aa02c3cdd7e9f9",
+    "petalbook-engine-v0.4.0-rc.4-darwin-arm64.tar.gz": "56245438389eac808b1a4bff9fd420f389cb5ee86b636c044ff8bae90e12ddca",
+    "petalbook-engine-v0.4.0-rc.4-linux-amd64.tar.gz": "df08419d8bc394d96340c73e0f5a2aec264ba772934f25c3b30d5f7be1f9a24a",
+    "petalbook-engine-v0.4.0-rc.4-linux-arm64.tar.gz": "8bb44cbeaf87e13de6910f0c98062f07c3aa92c1fdaec5a243e9879e3f65103d",
+    "petalbook-engine-v0.4.0-rc.4-windows-amd64.tar.gz": "015d9bb13f24608c6081b4120e2929bad1eee79b8d0e31cd00b23907e2097273",
+    "petalbook-engine-v0.4.0-rc.4-windows-arm64.tar.gz": "bbd839dc003fdc2fb0afe2b435421643a898bbef27005ef9308646ec565707be",
+    "petalbook-web-official-v0.4.0-rc.4.tar.gz": "df980977239a30fe617fe5b89881852d29eb555a9aff53064ce74faea6cc5c43"
   }
 }

@@ -1,6 +1,6 @@
 // A window without a title bar of its own: what the shell does for the page's
-// row. The page's part is Core's; the calls are made here by hand, so the
-// pinned engine need not have it.
+// row. The page's part is Core's; the calls are made here by hand, whichever
+// engine is pinned.
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import type { Page } from 'playwright-core'
