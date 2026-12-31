@@ -2147,7 +2147,8 @@ for (const left of [1, 0]) {
     assert.deepEqual(await inMain(run, (f) => f.boxes.map((b) => b.message)), ['2 downloads are not finished.', '1 download is not finished.'])
     await run.electron.evaluate(() => void (globalThis as unknown as { f: Fakes }).f.boxes.shift())
     await answerBox(run, 0)
-    assert.equal(parts().length, 1)
+    // The file of the one that was forgotten goes a moment later on Windows, which holds it while it is being closed.
+    await until(() => parts().length === 1, 'its file gone')
   })
 }
 
