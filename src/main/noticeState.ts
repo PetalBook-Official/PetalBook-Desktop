@@ -52,11 +52,22 @@ export class NoticeState {
     const first = !shown && this.host.platform === 'darwin' && this.last === 'unknown' && !this.failed
     const next: State = shown ? taken : first ? 'unknown' : 'off'
     if (next === this.last && !first && this.saved) return
+    this.set(next, first)
+  }
+
+  // The app came to the front: the person may have been to the system's settings,
+  // which the app cannot read, so off is not known any more.
+  cameBack(): void {
+    if (this.last === 'off') this.set('unknown', true)
+  }
+
+  // failed: of an unknown one, see above.
+  private set(next: State, failed: boolean): void {
     const before = this.state()
     this.last = next
-    this.failed = first
+    this.failed = failed
     try {
-      writeWhole(this.host.file, JSON.stringify({ v: 1, state: next, ...(first ? { failed: true } : {}) }))
+      writeWhole(this.host.file, JSON.stringify({ v: 1, state: next, ...(failed ? { failed: true } : {}) }))
       this.saved = true
     } catch {
       // Known until the app ends, and written at the next notice.

@@ -886,6 +886,18 @@ async function run(): Promise<void> {
       for (const { webContents } of windows.list()) if (!webContents.isDestroyed()) webContents.send(eventChannel, noticesStateEvent, { state })
     },
   })
+  // Whether the app has not been in front since the last focus. Between two
+  // windows of its own none has it for a moment.
+  let away = true
+  app.on('browser-window-blur', () => {
+    setTimeout(() => {
+      if (BrowserWindow.getFocusedWindow() === null) away = true
+    }, 200).unref()
+  })
+  app.on('browser-window-focus', () => {
+    if (away) noticeState.cameBack()
+    away = false
+  })
   const notices = new Notices({
     show(notice, on) {
       if (!Notification.isSupported()) return { close: () => {} }

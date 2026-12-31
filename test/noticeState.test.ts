@@ -144,3 +144,32 @@ test('on macOS a first notice that fails and then one that is shown say on alone
   assert.equal(open().state(), 'on')
   assert.deepEqual(told, ['on'])
 })
+
+// The person may have turned them on in the system's settings meanwhile, which nothing says.
+test('off is unknown once the app comes to the front again, until the next notice', (t) => {
+  const { file, told, open } = make(t)
+  const state = open()
+  state.cameBack()
+  assert.deepEqual(told, [])
+  state.took(true)
+  state.cameBack()
+  assert.equal(state.state(), 'on')
+  state.took(false)
+  state.cameBack()
+  state.cameBack()
+  assert.equal(state.state(), 'unknown')
+  assert.deepEqual(told, ['on', 'off', 'unknown'])
+  // Not macOS's first question any more: the next failure counts, also after a restart.
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { v: 1, state: 'unknown', failed: true })
+  const again = open()
+  again.took(false)
+  assert.equal(again.state(), 'off')
+})
+
+test('where the system has no notices it stays off as the app comes to the front', (t) => {
+  const { told, open } = make(t, 'linux', false)
+  const state = open()
+  state.cameBack()
+  assert.equal(state.state(), 'off')
+  assert.deepEqual(told, [])
+})

@@ -1646,6 +1646,14 @@ test('notices: a click leads the window there, and without a window the app find
   await until(async () => (await said()).length === 2, 'both changes')
   assert.deepEqual(await said(), [{ state: 'off' }, { state: shownState }])
   await happens('failed')
+  // Back from elsewhere, perhaps from the system's settings: no longer known.
+  await run.electron.evaluate(async ({ app, BrowserWindow }) => {
+    const [window] = BrowserWindow.getAllWindows()
+    app.emit('browser-window-blur', {}, window)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    app.emit('browser-window-focus', {}, window)
+  })
+  await until(async () => ((await state(run.page)) as { state: string }).state === 'unknown', 'the state is not known again')
   await click(0)
   await until(() => new URL(run.page.url()).pathname === '/s/S/p/P', 'the page of the to-do')
 
@@ -1667,7 +1675,7 @@ test('notices: a click leads the window there, and without a window the app find
   await call(opened()!, 'account.signOut', { keep: false })
   assert.equal((await shown())[2]!.gone, true)
   // It is this computer's, not the account's.
-  assert.equal(JSON.parse(readFileSync(join(own.dir, 'data', 'notices.json'), 'utf8')).state, 'off')
+  assert.equal(JSON.parse(readFileSync(join(own.dir, 'data', 'notices.json'), 'utf8')).state, 'unknown')
   await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
   const asked = () => server.seen.filter((s) => s.path.startsWith('/api/notifications')).length
   const before = asked()
