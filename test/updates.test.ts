@@ -11,13 +11,14 @@ import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { bundle, developmentMark } from '../scripts/bundle.ts'
 import { packagesIn, publicHalf, signList, withoutRelease, withRelease } from '../scripts/updateList.ts'
-import { updateSource } from '../scripts/updateSource.ts'
+import { sourceFor, updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
 import { archHere, type Channel, choose, compareVersions, isVersion, type List, maxSerial, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
+import { limits } from '../src/main/updates/fetch.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
 import type { UpdateState } from '../src/shared/updates.ts'
 import { ManualClock } from './clock.ts'
@@ -297,6 +298,159 @@ test('an interrupted download goes on where it stopped, also in the next run', a
   writeFileSync(join(third, 'list-stable.json'), readFileSync(join(dir, 'list-stable.json')))
   s.files.set('new.exe', (_request, response) => void response.end(next))
   assert.equal((await updater(third, s.address).look()).step, 'ready')
+})
+
+// The release on GitHub beside our server, with this version's package.
+async function twoSources(t: TestContext, version = '1.1.0') {
+  const [ours, github] = [await server(t), await server(t)]
+  const at = `o/r/releases/download/v${version}/new.exe`
+  const names = [['1.1.0', [pack('new.exe', next)]]] as [string, Package[]][]
+  ours.publish(1, names)
+  ours.files.set('new.exe', next)
+  github.publish(1, names)
+  github.files.set('o/r/releases/latest/download/updates-stable.json', github.files.get('updates.json')!)
+  github.files.set(at, next)
+  return { ours, github, at, second: { address: `${github.address}/o/r/releases`, fetch } }
+}
+
+// Gives a little of what is left again and again.
+const drip =
+  (data: Buffer, each: number, every: number): Answer =>
+  (request, response) => {
+    let from = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? '')?.[1] ?? 0)
+    response.writeHead(from ? 206 : 200, { 'content-length': data.length - from, ...(from ? { 'content-range': `bytes ${from}-${data.length - 1}/${data.length}` } : {}) })
+    const timer = setInterval(() => {
+      response.write(data.subarray(from, (from += each)))
+      if (from >= data.length) response.end()
+    }, every)
+    response.on('close', () => clearInterval(timer))
+  }
+
+function within(t: TestContext, over: Partial<typeof limits>): void {
+  const before = { ...limits }
+  Object.assign(limits, over)
+  t.after(() => Object.assign(limits, before))
+}
+
+test('a source that stays very slow: the second goes on where it stopped; one that is only a bit slow is kept', async (t) => {
+  within(t, { slow: { every: 100, times: 4, bytes: 1_000 } })
+  const { ours, github, at, second } = await twoSources(t)
+  ours.files.set('new.exe', drip(next, 100, 30))
+  const slow = updater(folderFor(t), ours.address, { second })
+  assert.equal((await slow.look()).step, 'ready')
+  const asked = github.seen.filter((s) => s.path === at)
+  assert.equal(asked.length, 1)
+  assert.match(asked[0]!.range!, /^bytes=[1-9]\d*-$/)
+  assert.deepEqual(github.seen.map((s) => s.path), [at])
+
+  ours.files.set('new.exe', drip(next, 15_000, 50))
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.equal(github.seen.length, 1)
+
+  // Neither when there is nowhere else to go: it takes as long as it takes.
+  within(t, { slow: { every: 20, times: 3, bytes: 1_000_000 } })
+  assert.equal((await updater(folderFor(t), ours.address).look()).step, 'ready')
+  // The second is given up as well. The next look begins with ours, and with what is there.
+  ours.files.set('new.exe', drip(next, 15_000, 50))
+  github.files.set(at, drip(next, 15_000, 50))
+  const both = updater(folderFor(t), ours.address, { second })
+  const given = await both.look()
+  assert.deepEqual([given.step, given.problem], ['none', 'offline'])
+  assert.deepEqual(both.clock.pending(), [periods.retry])
+  assert.equal(github.seen.length, 2)
+  ours.files.set('new.exe', next)
+  assert.equal((await both.look()).step, 'ready')
+  assert.match(ours.seen.at(-1)!.range!, /^bytes=[1-9]\d*-$/)
+  assert.equal(github.seen.length, 2)
+})
+
+test('a package that is wrong at both is fetched from each once a day, or when there is a new list', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  const list = ours.files.get('updates.json')!
+  ours.files.set('new.exe', Buffer.alloc(next.length))
+  github.files.set(at, Buffer.alloc(next.length))
+  let now = 1_000_000
+  const a = updater(folderFor(t), ours.address, { second, now: () => now })
+  const asked = () => [ours, github].map((s) => s.seen.filter((x) => x.path.endsWith('new.exe')).length)
+  for (let n = 0; n < 4; n++) {
+    const { step, problem } = await a.look()
+    assert.deepEqual([step, problem, ...asked()], ['none', 'refused', 1, 1])
+    now += 60 * 60_000
+  }
+  now += 24 * 60 * 60_000
+  await a.look()
+  assert.deepEqual(asked(), [2, 2])
+  // The same package under a new number: it may have been put right.
+  ours.publish(2, [['1.1.0', [pack('new.exe', next)]]])
+  assert.notDeepEqual(ours.files.get('updates.json'), list)
+  ours.files.set('new.exe', next)
+  assert.equal((await a.look()).step, 'ready')
+  assert.deepEqual(asked(), [3, 2])
+})
+
+test('what the second goes on with was wrong already: all of it once more from there', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  ours.files.set('new.exe', broken(Buffer.alloc(next.length), 120_000))
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.deepEqual(github.seen, [{ path: at, range: 'bytes=120000-' }, { path: at, range: undefined }])
+})
+
+test('the next look goes back to ours, unless ours has another package', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  const hangs: Answer = (_request, response) => void response.writeHead(200, { 'content-length': next.length }).write(next.subarray(0, 5_000))
+  const until = async (is: () => boolean) => {
+    for (const end = Date.now() + 5_000; !is(); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end)
+  }
+  ours.files.delete('new.exe')
+  github.files.set(at, hangs)
+  const a = updater(folderFor(t), ours.address, { second })
+  await a.updates.check()
+  await until(() => (a.updates.state().progress ?? 0) > 0)
+  // The list of ours fails too: what comes from the second goes on.
+  const list = ours.files.get('updates.json')!
+  ours.files.delete('updates.json')
+  await a.updates.check()
+  assert.equal(github.seen.filter((s) => s.path === at).length, 1)
+  assert.equal(a.updates.state().step, 'downloading')
+  ours.files.set('updates.json', list).set('new.exe', next)
+  assert.equal((await a.look()).step, 'ready')
+  assert.deepEqual(ours.seen.at(-1), { path: 'new.exe', range: 'bytes=5000-' })
+  assert.equal(github.seen.filter((s) => s.path === at).length, 1)
+  assert.equal(a.updates.state().problem, null)
+
+  ours.files.set('new.exe', Buffer.alloc(next.length))
+  const b = updater(folderFor(t), ours.address, { second })
+  await b.updates.check()
+  await until(() => github.seen.filter((s) => s.path === at).length === 2)
+  const asked = () => ours.seen.filter((s) => s.path === 'new.exe').length
+  const before = asked()
+  await b.updates.check()
+  assert.equal(asked(), before)
+  await b.updates.end(() => false)
+})
+
+test('an error of this computer is no reason to ask the second; leaving is none either', async (t) => {
+  const { ours, github, second } = await twoSources(t)
+  const dir = folderFor(t)
+  const { updates } = updater(dir, ours.address, { second })
+  mkdirSync(join(dir, '1.1.0.exe.part'))
+  await updates.check()
+  await updates.settled()
+  assert.equal(updates.state().problem, 'failed')
+  ours.files.set('new.exe', () => {})
+  const other = updater(folderFor(t), ours.address, { second })
+  await other.updates.check()
+  await other.updates.end(() => false)
+  await other.updates.settled()
+  assert.deepEqual(github.seen, [])
+})
+
+test('the way back comes from the release of its own version', async (t) => {
+  const { ours, github, second } = await twoSources(t)
+  ours.publish(1, [['1.1.0', [pack('new.exe', next)]], ['1.0.0', [pack('old.exe', old)]]])
+  github.files.set('o/r/releases/download/v1.0.0/old.exe', old)
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.deepEqual(github.seen.map((s) => s.path), ['o/r/releases/download/v1.0.0/old.exe'])
 })
 
 test('leaving in the middle of a download ends it, and installs nothing', async (t) => {
@@ -1065,7 +1219,7 @@ test('where updates come from: https, or this computer for a development build',
   const from = (value: unknown) => (writeFileSync(file, JSON.stringify(value)), updateSource({}, file))
   assert.equal(updateSource({}, fileURLToPath(new URL('../build/updates.json', import.meta.url)))?.trial ?? null, null)
   assert.equal(from({ address: null, keys: [] }), null)
-  assert.deepEqual(from({ address: 'https://updates.example/desktop', keys }), { address: 'https://updates.example/desktop', keys, trial: false })
+  assert.deepEqual(from({ address: 'https://updates.example/desktop', keys }), { address: 'https://updates.example/desktop', keys, second: null, trial: false })
   for (const address of ['http://updates.example', 'http://localhost:1', 'https://localhost', 'https://u:p@updates.example', 'https://updates.example/', 'https://updates.example/?a', 'x'])
     assert.throws(() => from({ address, keys }), address)
   assert.throws(() => from({ address: 'https://updates.example', keys: [] }), /no key/)
@@ -1073,6 +1227,23 @@ test('where updates come from: https, or this computer for a development build',
   const trial = (address: string) => updateSource({ PETALBOOK_UPDATES: JSON.stringify({ address, keys }) }, file)
   assert.equal(trial('http://localhost:8000')?.trial, true)
   assert.throws(() => trial('https://updates.example'), /this computer only/)
+
+  // The second one: releases of a repository on GitHub, which may lead to GitHub's hosts for files.
+  const address = 'https://updates.example/desktop'
+  const releases = 'https://github.com/owner/some.name/releases'
+  const both = from({ address, keys, second: releases })!
+  assert.equal(both.second!.address, releases)
+  assert.ok(both.second!.origins.includes('https://github.com') && both.second!.origins.includes('https://release-assets.githubusercontent.com'))
+  assert.ok(both.second!.origins.every((origin) => new URL(origin).origin === origin && /^https:\/\/([a-z-]+\.githubusercontent|github)\.com$/.test(origin)))
+  for (const second of ['http://github.com/o/r/releases', 'https://github.com.example/o/r/releases', 'https://github.com/o/r', `${releases}/`, 'https://github.com/../r/releases', 7]) assert.throws(() => from({ address, keys, second }), /second/, String(second))
+  // Only a version has it: nobody can say where the newest candidate is.
+  assert.deepEqual(sourceFor(both, '1.1.0'), { ...both, address: `${address}/stable` })
+  assert.deepEqual(sourceFor(both, '1.1.0-rc.1'), { ...both, address: `${address}/beta`, second: null })
+  const trialBoth = (second: string) => updateSource({ PETALBOOK_UPDATES: JSON.stringify({ address: 'http://localhost:8000', keys, second }) }, file)
+  assert.deepEqual(trialBoth('http://localhost:8001/o/r/releases')!.second, { address: 'http://localhost:8001/o/r/releases', origins: ['http://localhost:8001'] })
+  assert.throws(() => trialBoth(releases), /this computer only/)
+  // What the repository has.
+  assert.equal(JSON.parse(readFileSync(new URL('../build/updates.json', import.meta.url), 'utf8')).second, 'https://github.com/PetalBook-Official/PetalBook-Desktop/releases')
 
   await bundle({ server: null, out: join(dir, 'trial'), updates: trial('http://localhost:8000') })
   assert.ok(readFileSync(join(dir, 'trial', 'main.cjs'), 'utf8').includes(developmentMark))

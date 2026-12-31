@@ -117,6 +117,7 @@ npm start            # run unpackaged, for the server in build/server.json
 npm run check        # TypeScript
 npm test             # unit tests, with a fake engine
 npm run test:app     # the running app with the real engine
+npm run test:sources # the two sources of updates, on every system
 npm run test:update  # Linux: packaged AppImages that update themselves
 npm run package -- --linux          # or --mac dmg:universal, --mac zip:arm64, --win --x64
 npm run smoke        # check the packaged app of this system

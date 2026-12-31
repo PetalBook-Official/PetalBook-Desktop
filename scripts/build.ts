@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util'
 import { bundle, type Build } from './bundle.ts'
 import { readPins } from './pins.ts'
 import { devServer, serverFor } from './server.ts'
-import { channelAddress, type UpdateSource, updateSource } from './updateSource.ts'
+import { sourceFor, type UpdateSource, updateSource } from './updateSource.ts'
 import { isOfficial } from './web.ts'
 
 const { values } = parseArgs({ options: { dev: { type: 'boolean', default: false }, 'without-server': { type: 'boolean', default: false } } })
@@ -23,7 +23,7 @@ try {
   updates = updateSource(process.env, new URL('../build/updates.json', import.meta.url))
   if (values.dev) server = devServer(process.env, new URL('../build/dev-server.json', import.meta.url))
   else if (!values['without-server']) ({ server, build } = serverFor(version, process.env, new URL('../build/server.json', import.meta.url), updates?.trial))
-  if (updates) updates = { ...updates, address: channelAddress(updates, version) }
+  if (updates) updates = sourceFor(updates, version)
   // The development app is another app, which the releases would replace.
   if (build === 'development' && !updates?.trial) updates = null
   const web = fileURLToPath(new URL('../vendor-bin/web', import.meta.url))

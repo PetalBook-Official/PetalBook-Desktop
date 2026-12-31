@@ -31,7 +31,7 @@ export async function bundle({ server, out, build: kind = 'development', keepsSp
     target: 'node24',
     // loopback.ts reads import.meta.dirname only when run from the sources, where there is no __dirname.
     logOverride: { 'empty-import-meta': 'silent' },
-    define: { __SERVER__: JSON.stringify(server), __BUILD__: JSON.stringify(kind), __TRIAL__: JSON.stringify(updates?.trial === true), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, keys: updates.keys }) },
+    define: { __SERVER__: JSON.stringify(server), __BUILD__: JSON.stringify(kind), __TRIAL__: JSON.stringify(updates?.trial === true), __KEEPS_SPACES__: JSON.stringify(server !== null && keepsSpaces), __OWN_WEB__: JSON.stringify(server !== null && ownWeb), __OWN_ENGINE__: JSON.stringify(server !== null && ownEngine), __UPDATES__: JSON.stringify(updates && { address: updates.address, second: updates.second ?? null, keys: updates.keys }) },
     // So that nothing of the other build stays behind, not even a name.
     minifySyntax: true,
     ...(kind !== 'development' && server !== null && !updates?.trial ? {} : { banner: { js: `// ${developmentMark}` } }),

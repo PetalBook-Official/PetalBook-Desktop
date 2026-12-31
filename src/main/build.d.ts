@@ -13,4 +13,4 @@ declare const __KEEPS_SPACES__: boolean
 declare const __OWN_WEB__: boolean
 declare const __OWN_ENGINE__: boolean
 // And where updates come from (build/updates.json); null: this build has none.
-declare const __UPDATES__: { address: string; keys: string[] } | null
+declare const __UPDATES__: { address: string; second?: { address: string; origins: string[] } | null; keys: string[] } | null

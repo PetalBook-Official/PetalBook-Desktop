@@ -84,6 +84,8 @@ interface PlaceOptions {
   // highest also when the server has lost its list.
   earlier?: string[]
   say?: (line: string) => void
+  // The new list is in place; what comes after may still fail.
+  signed?: (text: string) => void
   fetch?: Fetch
   // Between two tries at the public address, in ms.
   pause?: number
@@ -255,6 +257,7 @@ class Place {
       await target.put(file, listName)
       this.say(`list: number ${this.believed(text).list.serial} is in use`)
     }
+    this.o.signed?.(text)
     await this.readBack('the list', async () => {
       if ((await fetchList(this.request, `${address}/${listName}`, this.never)) !== text) throw new Error('it is another one')
     })
@@ -509,27 +512,29 @@ async function main(): Promise<void> {
     knownTo: (before: string) => (JSON.parse(execFileSync('git', ['show', `v${before}:build/updates.json`], { cwd: root, encoding: 'utf8', env: { PATH: env['PATH'] } })) as { keys: string[] }).keys,
     newKey: env['UPDATES_NEW_KEY_FOR'] === version,
   }
+  const keep = (channel: Channel, text: string) => {
+    if (!values.out) return
+    mkdirSync(values.out, { recursive: true })
+    writeFileSync(join(values.out, `updates-${channel}.json`), text)
+  }
   try {
-    let signed = new Map<Channel, string>()
     if (values.withdraw) {
+      let done = false
       for (const channel of ['stable', 'beta'] as const) {
         if (channel === 'stable' && isCandidate(version)) continue
         try {
-          const text = await withdraw({ ...common, ...common.place(channel), channel })
-          if (text) signed.set(channel, text)
+          // Kept at once: GitHub is to stop offering it too, whatever fails afterwards.
+          if (await withdraw({ ...common, ...common.place(channel), channel, signed: (text) => keep(channel, text) })) done = true
         } catch (error) {
           // Taken out of the other channel all the same; a candidate had only this one.
-          if (!(error instanceof NothingBefore) || signed.size === 0) throw error
+          if (!(error instanceof NothingBefore) || !done) throw error
           console.log(`::warning::${channel} still offers it: ${error.message}`)
         }
       }
     } else {
       if (!['true', 'false'].includes(need('prerelease'))) throw new Error('--prerelease is true or false')
-      signed = await publishRelease({ ...common, prerelease: values.prerelease === 'true', files: need('files'), macSystem: config.mac.minimumSystemVersion })
-    }
-    if (values.out) {
-      mkdirSync(values.out, { recursive: true })
-      for (const [channel, text] of signed) writeFileSync(join(values.out, `updates-${channel}.json`), text)
+      const signed = await publishRelease({ ...common, prerelease: values.prerelease === 'true', files: need('files'), macSystem: config.mac.minimumSystemVersion })
+      for (const [channel, text] of signed) keep(channel, text)
     }
   } finally {
     for (const sftp of open) sftp.close()
