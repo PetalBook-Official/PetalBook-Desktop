@@ -652,6 +652,11 @@ test('a version for another server: that one gets nothing of the one before, and
   await run.page.evaluate(() => (localStorage.setItem('unsent', 'text'), history.pushState({}, '', '/s/only-there')))
   const { token, session } = one.state
   await quit(run)
+  // As an update leaves it: the page each window was on.
+  const saved = JSON.parse(readFileSync(join(own.data, 'app.json'), 'utf8'))
+  assert.deepEqual(saved.windows.map((w: { account?: boolean }) => w.account), [true])
+  saved.windows[0].path = '/s/only-there'
+  writeFileSync(join(own.data, 'app.json'), JSON.stringify(saved))
 
   one.seen.length = 0
   run = await launch(own.dir, apps[1], started, first)
@@ -676,6 +681,53 @@ test('a version for another server: that one gets nothing of the one before, and
   await run.page.locator('#text').waitFor()
   assert.equal((await onDevice(run)).text, 'text')
   assert.deepEqual(one.state.revoked, [])
+  await quit(run)
+})
+
+test('a sign-out that a server has not heard of waits for a version for it, and another server hears nothing of it', { skip: process.platform !== 'linux' }, async (t) => {
+  const own = trial()
+  t.after(own.clean)
+  const first = keyStore(own.dir)
+  const [one, two] = [standIn(), standIn()]
+  t.after(() => (one.close(), two.close()))
+  two.state.person = 'person-b'
+  const at = [await one.listen(), await two.listen()] as const
+  for (const { state } of [one, two]) state.apps = true
+  const apps = [await devApp(join(own.dir, 'one'), at[0]), await devApp(join(own.dir, 'two'), at[1])] as const
+  const notes = at.map((origin) => onServer(own.data, origin).endings) as [string, string]
+
+  let run = await launch(own.dir, apps[0], started, first)
+  await signIn(run.page)
+  const { token, session } = one.state
+  one.state.away = true
+  assert.equal(await leave(run.page, { keep: false }), 'out')
+  await quit(run)
+  const note = readFileSync(notes[0], 'utf8')
+  one.state.away = false
+  one.seen.length = 0
+
+  // The other one has a sign-out of its own that it has not heard of, for a while.
+  run = await launch(own.dir, apps[1], started, first)
+  await signIn(run.page)
+  const other = two.state.token
+  two.state.away = true
+  assert.equal(await leave(run.page, { keep: false }), 'out')
+  assert.equal(readFileSync(notes[0], 'utf8'), note)
+  await quit(run)
+  two.state.away = false
+  run = await launch(own.dir, apps[1], started, first)
+  await until(() => two.state.revoked.length > 0, 'its own sign-out told')
+  await until(() => !existsSync(notes[1]), 'its note gone')
+  await quit(run)
+  assert.deepEqual(two.state.revoked, [other])
+  for (const secret of [token, session]) assert.equal(JSON.stringify([two.seen, two.state.ended]).includes(secret), false)
+  assert.equal(readFileSync(notes[0], 'utf8'), note)
+  assert.deepEqual([one.seen.length, one.state.revoked], [0, []])
+
+  run = await launch(own.dir, apps[0], started, first)
+  await until(() => one.state.revoked.length > 0, 'the first server told')
+  await until(() => !existsSync(notes[0]), 'its note gone')
+  assert.deepEqual(one.state.revoked, [token])
   await quit(run)
 })
 
