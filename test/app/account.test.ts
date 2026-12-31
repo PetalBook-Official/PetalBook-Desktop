@@ -1216,15 +1216,22 @@ test('the local pages take the window of the account’s pages while those are b
   t.after(own.clean)
   const run = await launch(own.dir, folder, started)
   await signIn(run.page)
-  // As the web app: a copy is written when the page is asked. It is busy from the moment
-  // the other place is there, for longer than Chromium waits for one that closes.
+  // As the web app: a copy is written when the page is asked. It is busy before the app
+  // knows that the other place is there, for longer than Chromium waits for one that closes.
   await run.page.evaluate(() => {
-    addEventListener('beforeunload', () => localStorage.setItem('kept', (window as any).text ?? ''))
+    addEventListener('beforeunload', () => localStorage.setItem('kept', (window as any).lastWords ?? 'asked before it was busy'))
   })
   await run.electron.evaluate(({ app, BrowserWindow }) => {
     const [from] = BrowserWindow.getAllWindows()
     app.once('browser-window-created', (_event, window) => {
-      window.once('show', () => void from!.webContents.executeJavaScript("for (const end = Date.now() + 3000; Date.now() < end; ); window.text = 'the last words'").catch(() => {}))
+      const load = window.loadURL.bind(window)
+      window.loadURL = async (...given) => {
+        await load(...given)
+        const contents = from!.webContents
+        const begun = new Promise<void>((resolve) => contents.on('console-message', ({ message }) => message === 'busy' && resolve()))
+        void contents.executeJavaScript("console.log('busy'); for (const end = Date.now() + 5000; Date.now() < end; ); window.lastWords = 'the last words'").catch(() => {})
+        await begun
+      }
     })
   })
   void openPlace(run.page, { id: 'local' }).catch(() => {})
