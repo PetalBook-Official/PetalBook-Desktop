@@ -10,6 +10,7 @@ export const newWindowSwitch = '--new-window'
 
 export interface MenuActions {
   newWindow(): void
+  settings(): void
   saveFile(): void
   find(): void
   reload(): void
@@ -33,6 +34,9 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   const mac = platform === 'darwin'
   const line: MenuItemConstructorOptions = { type: 'separator' }
   const { update } = actions
+  // The page's own settings. In the app's menu on macOS, else under File. Turned on
+  // while they can be opened (settingsWork).
+  const settings: MenuItemConstructorOptions = { id: 'settings', enabled: false, label: s.settings, accelerator: 'CmdOrCtrl+,', click: () => actions.settings() }
   // The last three are shown while they apply (updateItems).
   const updates: MenuItemConstructorOptions[] = update
     ? [
@@ -47,6 +51,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
     submenu: [
       { role: 'about', label: s.about },
       ...updates,
+      line,
+      settings,
       line,
       { role: 'services', label: s.services },
       line,
@@ -69,7 +75,7 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
       line,
       { role: 'close', label: s.closeWindow },
-      ...(mac ? [] : [line, { role: 'quit' as const, label: s.quit }]),
+      ...(mac ? [] : [line, settings, line, { role: 'quit' as const, label: s.quit }]),
     ],
   }
   const edit: MenuItemConstructorOptions = {
@@ -87,6 +93,13 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { label: s.find, accelerator: 'CmdOrCtrl+F', click: () => actions.find() },
     ],
   }
+  // An item has one key, so the others are of items nobody sees. Plus stands on
+  // a key with =, which counts without Shift too. The number block has keys of
+  // its own, but on macOS, where the character counts and not the key.
+  const alsoZoom: [key: string, label: string, step: number][] = [
+    ['CmdOrCtrl+=', s.zoomIn, 0.5],
+    ...(mac ? [] : ([['CmdOrCtrl+numadd', s.zoomIn, 0.5], ['CmdOrCtrl+numsub', s.zoomOut, -0.5], ['CmdOrCtrl+num0', s.actualSize, 0]] as [string, string, number][])),
+  ]
   const view: MenuItemConstructorOptions = {
     label: s.view,
     submenu: [
@@ -98,6 +111,7 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
       { label: s.actualSize, accelerator: 'CmdOrCtrl+0', click: () => actions.zoom(0) },
       { label: s.zoomIn, accelerator: 'CmdOrCtrl+Plus', click: () => actions.zoom(0.5) },
       { label: s.zoomOut, accelerator: 'CmdOrCtrl+-', click: () => actions.zoom(-0.5) },
+      ...alsoZoom.map(([accelerator, label, step]) => ({ label, accelerator, visible: false, click: () => actions.zoom(step) })),
       line,
       { role: 'togglefullscreen', label: s.fullScreen },
       ...(developer ? [line, { role: 'toggleDevTools' as const, label: s.devTools }] : []),
@@ -134,6 +148,12 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
   }
   return [...(mac ? [appMenu] : []), file, edit, view, go, window, help]
 }
+
+// Whether the settings can be opened from what is on the screen.
+// covered: something of the shell's lies over the page. listens: the page takes the
+// menu's commands. opens: with no window, one that is made shows the settings.
+export const settingsWork = (shown: { window: boolean; covered: boolean; listens: boolean; opens: boolean }): boolean =>
+  shown.window ? !shown.covered && shown.listens : shown.opens
 
 // Which of the items about updates are to be seen.
 export function updateItems(state: UpdateState): Record<string, boolean> {

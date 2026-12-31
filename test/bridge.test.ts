@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { type Changes, Refusal } from '../src/main/accountEngine.ts'
 import { type BridgeHost, handleCall, type Sender } from '../src/main/bridge.ts'
-import { callsOf } from '../src/shared/bridge.ts'
+import { callsOf, eventsOf } from '../src/shared/bridge.ts'
 
 const origin = 'http://127.0.0.1:23456'
 const good: Sender = { ownWindow: true, topFrame: true, origin, calls: callsOf('win32', true) }
@@ -17,7 +18,9 @@ function host() {
     openWindow: (url) => void done.push(['window', url]),
     setTitle: (title) => void done.push(['title', title]),
     setTheme: (mode) => void done.push(['theme', mode]),
-    placeName: () => 'This computer',
+    showNotice: (notice) => void done.push(['notice', notice]),
+    places: async () => [{ id: 'local', kind: 'local', name: '', used: true }],
+    openPlace: async (id, path) => void done.push(['place', id, path]),
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
     pageSize: () => ({ width: 960, height: 640 }),
     mayPopupMenu: () => true,
@@ -41,11 +44,138 @@ const code = async (name: unknown, payload: unknown, sender: Sender = good) => {
   return answer.ok ? 'ok' : answer.code
 }
 
+test('signing out is of the server’s windows alone, and takes nothing but whether to keep', async () => {
+  const of = (account: boolean): Sender => ({ ...good, calls: callsOf('linux', true, account ? 'account' : 'local') })
+  const kept: boolean[] = []
+  const own: BridgeHost = { ...host().h, signOut: async (keep) => void kept.push(keep) }
+  const call = async (payload: unknown, sender = of(true), name = 'account.signOut') => {
+    const answer = await handleCall(own, sender, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  assert.equal(await call({ keep: true }, of(false)), 'unsupported')
+  for (const payload of [undefined, null, {}, { keep: 'true' }, { keep: 1 }, { keep: true, changes: 'send' }, [true]]) assert.equal(await call(payload), 'denied', JSON.stringify(payload))
+  assert.equal(await call({ keep: true }, of(true), 'account.signOut.keep'), 'denied')
+  assert.deepEqual(kept, [])
+  assert.equal(await call({ keep: true }), undefined)
+  assert.equal(await call({ keep: false }), undefined)
+  assert.deepEqual(kept, [true, false])
+  own.signOut = async () => assert.fail('/home/somebody/file')
+  assert.deepEqual(await handleCall(own, of(true), 'account.signOut', { keep: true }), { ok: false, code: 'failed', message: 'The call failed.' })
+})
+
+test('a notice has a name, a text and an address of the interface; only the server’s windows say what the bell counts', async () => {
+  const of = (account: boolean): Sender => ({ ...good, calls: callsOf('linux', true, account ? 'account' : 'local') })
+  const notice = { id: 'a1', title: '交房租', body: '家', path: '/s/S/p/P' }
+  const { h, done } = host()
+  assert.equal((await handleCall(h, of(false), 'notify.show', notice)).ok, true)
+  assert.deepEqual(done, [['notice', notice]])
+  for (const wrong of [{ id: '' }, { title: '' }, { title: 1 }, { title: 'x'.repeat(401) }, { body: 'x'.repeat(401) }, { path: 'https://example.com' }, { path: '/api/logout' }, { more: 1 }])
+    assert.equal(await code('notify.show', { ...notice, ...wrong }), 'denied', JSON.stringify(wrong))
+  const watched: unknown[][] = []
+  const own: BridgeHost = { ...h, watchNotices: (...given) => void watched.push(given) }
+  assert.equal(await code('notify.watch', { on: true, unread: 0 }, of(false)), 'unsupported')
+  for (const wrong of [{}, { on: 1, unread: 0 }, { on: true, unread: -1 }, { on: true, unread: 1.5 }]) assert.equal(await code('notify.watch', wrong, of(true)), 'denied', JSON.stringify(wrong))
+  assert.equal((await handleCall(own, of(true), 'notify.watch', { on: true, unread: 3 })).ok, true)
+  assert.deepEqual(watched, [[true, 3]])
+  assert.ok(eventsOf('local').includes('nav.open'))
+})
+
+test('the sign-in is of the server’s windows alone, and is told no more than what became of it', async () => {
+  const again: boolean[] = []
+  const own: BridgeHost = {
+    ...host().h,
+    signIn: async (a) => (again.push(a), { result: 'refused', code: 'app_refused' }),
+    finishSignIn: async () => ({ needs: 'terms', layer: 'site' }),
+    renewSession: async () => 'offline',
+  }
+  const call = async (name: string, payload?: unknown, account = true) => {
+    const answer = await handleCall(own, { ...good, calls: callsOf('linux', true, account ? 'account' : 'local') }, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  for (const name of ['account.signIn', 'signin.finish', 'account.renew']) {
+    assert.equal(await call(name, undefined, false), 'unsupported')
+    assert.equal(await call(name, { again: true, x: 1 }), 'denied')
+    assert.equal(await call(name, [true]), 'denied')
+  }
+  assert.equal(await call('account.signIn', { again: 'true' }), 'denied')
+  assert.deepEqual(again, [])
+  assert.deepEqual(await call('account.signIn'), { result: 'refused', code: 'app_refused' })
+  await call('account.signIn', { again: true })
+  assert.deepEqual(again, [false, true])
+  assert.deepEqual(await call('signin.finish'), { needs: 'terms', layer: 'site' })
+  assert.deepEqual(await call('account.renew'), { result: 'offline' })
+})
+
+test('a provider is asked for by its name, from the server’s windows alone', async () => {
+  const ways: unknown[] = []
+  const own: BridgeHost = { ...host().h, external: async (way) => (ways.push(way), { result: 'failed', code: 'idp_error' }) }
+  const call = async (name: string, payload?: unknown, account = true) => {
+    const answer = await handleCall(own, { ...good, calls: callsOf('linux', true, account ? 'account' : 'local') }, name, payload)
+    return answer.ok ? answer.value : answer.code
+  }
+  for (const name of ['signin.external', 'account.reauthenticate']) {
+    assert.equal(await call(name, { provider: 'acme' }, false), 'unsupported')
+    for (const payload of [undefined, 'acme', { url: 'https://evil.example' }, { provider: 'https://evil.example' }]) assert.equal(await call(name, payload), 'denied', JSON.stringify(payload))
+  }
+  assert.deepEqual(ways, [])
+  assert.deepEqual(await call('signin.external', { provider: 'acme', link: 't', url: 'https://evil.example' }), { result: 'failed', code: 'idp_error' })
+  await call('account.reauthenticate', { provider: 'acme', tenant: 'globex' })
+  assert.deepEqual(ways, [{ provider: 'acme', link: 't' }, { provider: 'acme', tenant: 'globex', again: true }])
+})
+
+test('the kept spaces are of the server’s windows of a build that has them, with no more than a word of why not', async () => {
+  const done: unknown[] = []
+  const own: BridgeHost = {
+    ...host().h,
+    signOut: async (keep: boolean, changes?: Changes) => void done.push([keep, changes]),
+    copies: {
+      list: async () => [{ space: 's1', state: 'ready', unsent: 2 }],
+      set: async (...all) => void done.push(all),
+      export: async () => {
+        throw new Refusal('canceled')
+      },
+      cancelSignOut: async () => void done.push('cancel'),
+      restart: async () => assert.fail('/home/somebody/file'),
+    },
+  }
+  const call = async (name: string, payload?: unknown, of: 'local' | 'account' | 'copies' = 'copies') => {
+    const answer = await handleCall(of === 'copies' ? own : { ...own, copies: undefined! }, { ...good, calls: callsOf('linux', true, of) }, name, payload)
+    return answer.ok ? answer.value : answer
+  }
+  const word = async (...given: Parameters<typeof call>) => ((await call(...given)) as { code: string }).code
+  for (const name of ['copies.list', 'copies.set', 'copies.export', 'account.signOut.cancel', 'account.signOut.everything', 'engine.restart']) for (const window of ['local', 'account'] as const) assert.equal(await word(name, undefined, window), 'unsupported')
+  assert.deepEqual(await call('copies.list'), [{ space: 's1', state: 'ready', unsent: 2 }])
+  await call('copies.set', { space: 's1', keep: true })
+  await call('copies.set', { space: 's1', keep: false, sure: true })
+  for (const bad of [undefined, { space: 's1' }, { space: '', keep: true }, { space: 1, keep: true }, { space: 's', keep: 1 }, { space: 's', keep: true, sure: 'x' }, { space: 's', keep: true, x: 1 }]) assert.equal(await word('copies.set', bad), 'denied')
+  assert.deepEqual(await call('copies.export', { space: 's1' }), { ok: false, code: 'canceled', message: 'The call failed.' })
+  assert.deepEqual(await call('engine.restart'), { ok: false, code: 'failed', message: 'The call failed.' })
+  await call('account.signOut.cancel')
+  await call('account.signOut', { keep: true, changes: 'send' })
+  await call('account.signOut', { keep: true })
+  assert.equal(await word('account.signOut', { keep: true, changes: 'x' }), 'denied')
+  assert.equal(await word('account.signOut', { keep: true, changes: 'send' }, 'account'), 'denied')
+  assert.deepEqual(done, [['s1', true, false], ['s1', false, true], 'cancel', [true, 'send'], [true, undefined]])
+  // Only listed, and only beside `discard`.
+  assert.equal(await word('account.signOut.everything'), 'denied')
+  done.length = 0
+  for (const bad of [{ everything: true }, { changes: 'send', everything: true }, { changes: 'send', everything: false }, { changes: 'discard', everything: 1 }, { changes: 'discard', everything: undefined }, { changes: 'everything' }, { changes: 'everything', everything: true }]) assert.equal(await word('account.signOut', { keep: true, ...bad }), 'denied', JSON.stringify(bad))
+  assert.equal(await word('account.signOut', { keep: true, changes: 'discard', everything: true }, 'account'), 'denied')
+  await call('account.signOut', { keep: true, changes: 'discard', everything: true })
+  await call('account.signOut', { keep: true, changes: 'discard', everything: false })
+  assert.deepEqual(done, [[true, 'everything'], [true, 'discard']])
+  own.signOut = async () => {
+    throw new Refusal('unsent')
+  }
+  for (const changes of ['send', 'discard']) assert.equal(await word('account.signOut', { keep: true, changes }), 'unsent')
+  assert.deepEqual([eventsOf('copies').includes('copies.changed'), eventsOf('account').includes('copies.changed')], [true, false])
+})
+
 test('the calls of this shell', async () => {
   const { h, done } = host()
   const call = (name: string, payload?: unknown) => handleCall(h, good, name, payload)
   assert.deepEqual(await call('shell.info'), { ok: true, value: h.info() })
-  assert.deepEqual(await call('places.list', {}), { ok: true, value: [{ id: 'local', kind: 'local', name: 'This computer' }] })
+  assert.deepEqual(await call('places.list', {}), { ok: true, value: [{ id: 'local', kind: 'local', name: '', used: true }] })
   await call('link.openExternal', { url: 'https://example.org/a' })
   await call('window.open', { path: '/spaces/a' })
   await call('nav.changed', { path: '/spaces/a', title: 'A' })
@@ -122,6 +252,25 @@ test('wrong payloads are denied', async () => {
     ['places.list', { id: 'x' }],
   ] as const)
     assert.equal(await code(name, payload), 'denied', `${name} ${JSON.stringify(payload)}`)
+})
+
+test('the other place is opened by its name, at an address of the interface alone', async () => {
+  const both = { ...good, calls: callsOf('linux', true, 'local', true) }
+  const { h, done } = host()
+  const call = (payload: unknown) => handleCall(h, both, 'places.open', payload)
+  assert.deepEqual(await call({ id: 'local' }), { ok: true, value: undefined })
+  await call({ id: 'account', path: '/login' })
+  await call({ id: 'account', path: '/s/a?x=1#y' })
+  assert.deepEqual(done, [['place', 'local', undefined], ['place', 'account', '/login'], ['place', 'account', '/s/a?x=1#y']])
+  for (const wrong of [
+    undefined, null, {}, [], 'local', { id: 'other' }, { id: 1 }, { id: 'constructor' }, { path: '/' }, { id: 'local', x: 1 }, { id: 'local', path: '/', x: 1 },
+    ...['', 'a', '//evil.example', 'https://evil.example/', '/a\\b', '/a\n', `/${'a'.repeat(2048)}`, '/api/session', '/s/../api/session', '/device/api/x', 1, null, undefined].map((path) => ({ id: 'local', path })),
+  ])
+    assert.equal(await code('places.open', wrong, both), 'denied', JSON.stringify(wrong))
+  // The page learns that it failed, and not why.
+  const failing = { ...h, openPlace: async () => Promise.reject(new Error('/home/somebody/file')) }
+  assert.deepEqual(await handleCall(failing, both, 'places.open', { id: 'local' }), { ok: false, code: 'failed', message: 'The call failed.' })
+  assert.equal(await code('places.open', { id: 'account' }), 'unsupported')
 })
 
 test('the title bar takes a whole height within its limits and two plain colors', async () => {

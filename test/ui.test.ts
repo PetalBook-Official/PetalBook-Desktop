@@ -3,8 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
-import { contextTemplate, jumpTasks, menuTemplate, type MenuActions } from '../src/main/menu.ts'
-import { closeWindows } from '../src/main/closing.ts'
+import { contextTemplate, jumpTasks, menuTemplate, type MenuActions, settingsWork } from '../src/main/menu.ts'
+import { closeWindows, staysWithoutWindow } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
 import { Typing, typingTimes } from '../src/main/typing.ts'
@@ -12,16 +12,32 @@ import { ManualClock } from './clock.ts'
 
 test('the language follows the first Chinese or English system language', () => {
   assert.equal(pickLanguage(['zh-CN', 'en-US']), 'zh')
-  assert.equal(pickLanguage(['zh-Hant-TW']), 'zh')
+  for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh-Hant', 'zh-Hant-TW', 'zh-Hant-HK', 'zh-Hant-US', 'zh_TW.UTF-8', 'zh_HK']) assert.equal(pickLanguage([tag, 'en-US']), 'zh-TW', tag)
+  for (const tag of ['zh', 'zh-CN', 'zh-SG', 'zh-Hans', 'zh-Hans-HK', 'zh-Hans-TW', 'zh_CN.UTF-8']) assert.equal(pickLanguage([tag, 'en-US']), 'zh', tag)
   assert.equal(pickLanguage(['en-GB', 'zh-CN']), 'en')
   assert.equal(pickLanguage(['fr-FR', 'zh-Hans-CN']), 'zh')
   assert.equal(pickLanguage(['fr-FR']), 'en')
   assert.equal(pickLanguage([]), 'en')
 })
 
-test('both tables have the same keys and no empty string', () => {
-  assert.deepEqual(Object.keys(strings.zh).sort(), Object.keys(strings.en).sort())
+test('all tables have the same keys and places, and no empty string', () => {
+  const places = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort()
+  for (const lang of ['zh', 'zh-TW'] as const) {
+    assert.deepEqual(Object.keys(strings[lang]).sort(), Object.keys(strings.en).sort(), lang)
+    for (const key of Object.keys(strings.en) as (keyof typeof strings.en)[]) {
+      // English says "1 download", where Chinese has the number put in.
+      if (key !== 'unfinishedOne') assert.deepEqual(places(strings[lang][key]), places(strings.en[key]), `${lang} ${key}`)
+    }
+  }
   for (const table of Object.values(strings)) for (const [key, value] of Object.entries(table)) assert.notEqual(value, '', key)
+})
+
+test('no Traditional Chinese text has a Simplified character, or a word of the mainland', () => {
+  const simplified = /[这个为开关闭页载网络设备储录图标签账号显请选择删应读写无们说话时间级统试误仅]/
+  for (const [key, value] of Object.entries(strings['zh-TW'])) {
+    assert.doesNotMatch(value, simplified, key)
+    assert.doesNotMatch(value, /文件|視窗口|保存|打開|設置|菜單|程序|退出|登錄|訪達/, key)
+  }
 })
 
 // What a person reads when the app starts or stops.
@@ -66,6 +82,47 @@ test('every item has a label in the language; developer tools only when not pack
   assert.ok(flat(menuTemplate('linux', strings.en, actions, true)).some((i) => i.role === 'toggleDevTools'))
 })
 
+test('Settings is in the app’s menu on macOS, else under File, with the comma', () => {
+  for (const [platform, menu] of [['darwin', 'PetalBook'], ['win32', strings.en.file], ['linux', strings.en.file]] as const) {
+    const at = menuTemplate(platform, strings.en, actions, false).filter((m) => flat([m]).some((i) => i.label === strings.en.settings))
+    assert.deepEqual(at.map((m) => m.label), [menu], platform)
+    assert.equal(flat(at).find((i) => i.label === strings.en.settings)?.accelerator, 'CmdOrCtrl+,')
+  }
+})
+
+// The sign-in page, a card over the page and a start have no settings to open.
+test('Settings is off while the page that is shown cannot open them', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const)
+    assert.equal(flat(menuTemplate(platform, strings.en, actions, false)).find((i) => i.id === 'settings')?.enabled, false, platform)
+  const shown = { window: true, covered: false, listens: true, opens: false }
+  assert.equal(settingsWork(shown), true)
+  assert.equal(settingsWork({ ...shown, listens: false }), false)
+  assert.equal(settingsWork({ ...shown, covered: true }), false)
+  // macOS, with every window closed: one is made for them, unless it would ask to sign in.
+  assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: true }), true)
+  assert.equal(settingsWork({ window: false, covered: false, listens: false, opens: false }), false)
+})
+
+test('only macOS goes on without a window, but for a run from the sources that is told otherwise', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const usual = platform === 'darwin'
+    for (const packaged of [true, false]) assert.equal(staysWithoutWindow(platform, { packaged, told: '' }), usual, platform)
+    for (const told of ['stay', 'quit']) {
+      assert.equal(staysWithoutWindow(platform, { packaged: true, told }), usual, platform)
+      assert.equal(staysWithoutWindow(platform, { packaged: false, told }), told === 'stay', platform)
+    }
+  }
+})
+
+// Dots say that the item asks for more before anything happens.
+test('only the items that ask for more end with dots', () => {
+  const asking = ['settings', 'saveFile', 'find', 'updateCheck'] as const
+  for (const s of Object.values(strings)) {
+    const all = (['darwin', 'win32', 'linux'] as const).flatMap((p) => flat(menuTemplate(p, s, actions, true))).map((i) => i.label ?? '')
+    assert.deepEqual([...new Set(all.filter((l) => /…|\.\.\./.test(l)))].sort(), asking.map((k) => s[k]).sort())
+  }
+})
+
 // Not the role, which reloads the page also beneath what covers it.
 test('Reload is the app’s own, with the key it has everywhere', () => {
   let reloads = 0
@@ -79,11 +136,29 @@ test('Reload is the app’s own, with the key it has everywhere', () => {
   assert.equal(reloads, 3)
 })
 
+// Plus stands on a key with =, and a keyboard's number block has keys of its
+// own. On macOS those type the same characters, which are what counts there.
+test('zoom has the plain = key too, and off macOS the keys of the number block', () => {
+  const block = { 'CmdOrCtrl+numadd': 0.5, 'CmdOrCtrl+numsub': -0.5, 'CmdOrCtrl+num0': 0 }
+  for (const [platform, more] of [['darwin', {}], ['win32', block], ['linux', block]] as const) {
+    const steps: number[] = []
+    const own = { zoom: (step: number) => void steps.push(step) } as unknown as MenuActions
+    const items = flat(menuTemplate(platform, strings.en, own, false))
+    const wanted = { 'CmdOrCtrl+Plus': 0.5, 'CmdOrCtrl+=': 0.5, 'CmdOrCtrl+-': -0.5, 'CmdOrCtrl+0': 0, ...more }
+    for (const key of Object.keys(wanted)) (items.find((i) => i.accelerator === key)?.click as (() => void) | undefined)?.()
+    assert.deepEqual(steps, Object.values(wanted), platform)
+    // The menu names each command once.
+    const labels = [strings.en.actualSize, strings.en.zoomIn, strings.en.zoomOut]
+    assert.deepEqual(items.filter((i) => i.visible !== false && labels.includes(i.label ?? '')).map((i) => i.label), labels, platform)
+  }
+})
+
 function fakeWindow(closesAfter: number) {
   let tries = 0
   let destroyed = false
   return {
     isDestroyed: () => destroyed,
+    mayGo: async () => true,
     close: () => void (++tries >= closesAfter && (destroyed = true)),
     destroy: () => void (destroyed = true),
     tries: () => tries,
@@ -133,6 +208,72 @@ test('the end of the session shortens the wait, asks nobody and answers an open 
   const other = fakeWindow(Infinity)
   assert.equal(await drive(clock, closeWindows([other], { ask: async () => assert.fail('asked'), clock, hurry: hurry.signal })), true)
   assert.equal(other.tries(), 30)
+})
+
+// A page that answers only from a time on, and then refuses for a while.
+function fakePage(clock: ManualClock, busyFor: number, refusesFor: number) {
+  let now = 0
+  let destroyed = false
+  let closed = 0
+  const wait = (ms: number) => new Promise<void>((resolve) => clock.setTimeout(resolve, ms))
+  const tick = () => clock.setTimeout(() => ((now += 100), tick()), 100)
+  tick()
+  return {
+    isDestroyed: () => destroyed,
+    mayGo: async () => {
+      if (now < busyFor) await wait(busyFor - now)
+      return now >= busyFor + refusesFor
+    },
+    close: () => void (closed++, (destroyed = true)),
+    destroy: () => void (destroyed = true),
+    closed: () => closed,
+    now: () => now,
+  }
+}
+
+test('a busy page is waited for, and never closed before it has answered', async () => {
+  for (const busy of [0, 400, 1_500, 4_000]) {
+    const clock = new ManualClock()
+    // It sends its text once it can, within what a page has for that.
+    const page = fakePage(clock, busy, 2_000)
+    assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock })), true)
+    assert.equal(page.closed(), 1)
+    assert.ok(page.now() >= busy + 2_000 && page.now() <= busy + 2_300, `${page.now()} ms`)
+  }
+})
+
+test('a page that never answers is asked about after 5 s, and what it says later changes nothing', async () => {
+  const clock = new ManualClock()
+  const page = fakePage(clock, 6_000, 0)
+  let asked = 0
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => (asked++, 'keep'), clock })), false)
+  assert.ok(page.now() >= 4_900 && page.now() <= 5_200, `${page.now()} ms`)
+  for (let i = 0; i < 30; i++) {
+    clock.advance(100)
+    await new Promise((r) => setImmediate(r))
+  }
+  assert.deepEqual([asked, page.closed(), page.isDestroyed()], [1, 0, false])
+})
+
+test('with no engine a page that refuses is asked about at once, but a busy one is heard first', async () => {
+  const clock = new ManualClock()
+  const page = fakePage(clock, 1_000, 0)
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock, deadline: 100 })), true)
+  assert.equal(page.closed(), 1)
+  const refusing = fakePage(clock, 0, Infinity)
+  const start = refusing.now()
+  assert.equal(await drive(clock, closeWindows([refusing], { ask: async () => 'quit', clock, deadline: 100 })), true)
+  assert.ok(refusing.now() - start <= 300)
+})
+
+test('at the end of the session a busy page has 3 s', async () => {
+  const hurry = new AbortController()
+  hurry.abort()
+  const clock = new ManualClock()
+  const page = fakePage(clock, Infinity, 0)
+  assert.equal(await drive(clock, closeWindows([page], { ask: async () => assert.fail('asked'), clock, hurry: hurry.signal })), true)
+  assert.ok(page.now() >= 2_900 && page.now() <= 3_200, `${page.now()} ms`)
+  assert.deepEqual([page.closed(), page.isDestroyed()], [0, true])
 })
 
 test('Zoom is in the Window menu on macOS only, where it does something', () => {
@@ -227,11 +368,11 @@ test('what interrupts typing waits for a pause, but not for ever', async () => {
   assert.equal(shown, true)
 })
 
-test('the installer: words for both languages, and its copy goes with the app', () => {
+test('the installer: words for every language, and its copy goes with the app', () => {
   const { nsis } = JSON.parse(readFileSync(new URL('../electron-builder.json', import.meta.url), 'utf8')) as { nsis: { installerLanguages: string[] } }
-  assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN'])
+  assert.deepEqual(nsis.installerLanguages, ['en_US', 'zh_CN', 'zh_TW'])
   const script = readFileSync(new URL('../build/installer.nsh', import.meta.url), 'utf8')
-  for (const language of [1033, 2052]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
+  for (const language of [1033, 2052, 1028]) assert.match(script, new RegExp(`LangString keptPages ${language} `))
   // Not when a new version replaces the app, which may have to come back from it.
   assert.match(script, /macro customUnInstall\n\s*\$\{ifNot\} \$\{isUpdated\}/)
   // The copy, its folder once it is empty and what was downloaded of new versions;
@@ -240,7 +381,7 @@ test('the installer: words for both languages, and its copy goes with the app', 
     'Delete "$EXEDIR\\start"',
     'Delete "$LOCALAPPDATA\\${APP_INSTALLER_STORE_FILE}"',
     'RMDir "$LOCALAPPDATA\\petalbook-desktop-updater"',
-    'RMDir /r "$APPDATA\\${PRODUCT_FILENAME}\\updates"',
+    'RMDir /r "$LOCALAPPDATA\\${PRODUCT_FILENAME}\\updates"',
   ])
   const bmp = readFileSync(new URL('../build/installerSidebar.bmp', import.meta.url))
   assert.deepEqual([bmp.toString('latin1', 0, 2), bmp.readInt32LE(18), bmp.readInt32LE(22), bmp.readUInt16LE(28)], ['BM', 164, 314, 24])

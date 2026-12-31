@@ -49,7 +49,7 @@ function shownHere(): Shown {
   const lang = pickLanguage(app.getPreferredSystemLanguages())
   const { updatingTitle: title, updatingLine: line, updatingFailed: failed } = strings[lang]
   const { x, y } = screen.dipToScreenPoint(screen.getCursorScreenPoint())
-  const font = lang === 'zh' ? 'Microsoft YaHei UI' : 'Segoe UI'
+  const font = { en: 'Segoe UI', zh: 'Microsoft YaHei UI', 'zh-TW': 'Microsoft JhengHei UI' }[lang]
   return { title, line, failed, font, theme: nativeTheme.shouldUseDarkColors ? 'dark' : 'light', program: app.getPath('exe'), x, y }
 }
 

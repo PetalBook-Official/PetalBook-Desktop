@@ -23,6 +23,15 @@ const slowAfter = 1_000
 const main = document.querySelector('main')!
 let slowTimer: ReturnType<typeof setTimeout> | undefined
 
+// Restart loads this page anew. The page that was pressed leaves word, so that
+// the mark fades in from its first frame: asked of the shell, the answer could
+// come after the mark had been seen.
+if (sessionStorage.getItem('again')) {
+  sessionStorage.removeItem('again')
+  element('mark').classList.add('arrive')
+}
+element('restart').addEventListener('click', () => sessionStorage.setItem('again', '1'))
+
 petalbookStart.onLeave(() => {
   // Nothing more appears on a screen that is leaving.
   clearTimeout(slowTimer)

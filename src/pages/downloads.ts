@@ -214,7 +214,7 @@ function leave(li: HTMLElement): void {
   }
   if (reduced.matches) return gone()
   const away = li.animate([{ height: `${li.offsetHeight}px`, opacity: 1 }, { height: '0px', opacity: 0, borderTopWidth: '0px' }], {
-    duration: 200,
+    duration: 150,
     easing: 'ease-in',
     fill: 'forwards',
   })
@@ -373,7 +373,7 @@ void petalbookDownloads.info().then(({ words, list }) => {
   ready = true
   card.classList.add('ready')
   measure()
-  card.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'none' }], { duration: time(200), easing: 'ease-out' })
+  card.animate([{ opacity: 0, transform: 'scale(0.95)' }, { opacity: 1, transform: 'none' }], { duration: time(150), easing: 'cubic-bezier(.22,1,.36,1)' })
   // A narrower window wraps the lines differently.
   new ResizeObserver(measure).observe(rows)
   addEventListener('resize', measure)
@@ -398,9 +398,9 @@ petalbookDownloads.onClosing(() => {
   }
   card.inert = true
   if (reduced.matches) return closed()
-  const away = card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-4px)' }], {
+  const away = card.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(0.95)' }], {
     duration: 150,
-    easing: 'ease-in',
+    easing: 'ease-out',
     fill: 'forwards',
   })
   void away.finished.then(closed)

@@ -7,11 +7,13 @@ import type { UpdateState } from '../../shared/updates.ts'
 import type { Clock } from '../engine.ts'
 import { type Fetch, fetchList, fetchPackage, Offline } from './fetch.ts'
 import { type Installer, NotNow } from './install.ts'
-import { choose, compareVersions, type List, type Offer, packageOf, readList, Refused, type Target } from './list.ts'
+import { type Channel, channelOf, choose, compareVersions, type List, type Offer, type Package, packageOf, readList, Refused, type Target } from './list.ts'
 import { countFailure, failedTwice, hashFile, isWhole, type Kept, loadRecord, mayGoBack, saveRecord, type UpdateRecord, writeSafely } from './state.ts'
 
 const minute = 60_000
 export const periods = { first: minute / 2, usual: 240 * minute, retry: 10 * minute, sure: 10_000 }
+// How long a package that was wrong at a source is not fetched there again, for one list.
+const wrongFor = 24 * 60 * minute
 // Trial starts that failed before a version is left out.
 const maxTrials = 2
 
@@ -22,6 +24,9 @@ export interface UpdatesOptions {
   address: string
   keys: string[]
   fetch: Fetch
+  // The releases on GitHub, asked only when ours has failed. What comes from there is
+  // believed no more and no less.
+  second?: { address: string; fetch: Fetch } | null
   // null: the app only tells.
   installer: Installer | null
   metered: () => Promise<boolean>
@@ -43,7 +48,17 @@ interface Prepared {
 interface Getting {
   offer: Offer
   stop: AbortController
+  // It comes from the second source because ours could not be reached or was too slow.
+  away: boolean
 }
+
+interface Source {
+  fetch: Fetch
+  list: string
+  package: (version: string, name: string) => string
+}
+
+const listFile = (channel: Channel) => `list-${channel}.json`
 
 const same = (a: Offer | null | undefined, b: Offer | null | undefined): boolean => a?.version === b?.version && a?.package.sha512 === b?.package.sha512
 
@@ -51,6 +66,9 @@ const freeBytes = async (folder: string): Promise<number> => {
   const { bavail, bsize } = await statfs(folder)
   return bavail * bsize
 }
+
+// Whether another source may do better.
+const ofSource = (error: unknown): boolean => error instanceof Offline || error instanceof Refused
 
 const noRoom = () => Object.assign(new Error('the disk is full'), { code: 'ENOSPC' })
 
@@ -68,6 +86,7 @@ export class Updates {
   private readonly o: UpdatesOptions
   private readonly clock: Clock
   private readonly record: UpdateRecord
+  private readonly channel: Channel
   private readonly stop = new AbortController()
   private list: List | null = null
   private offer: Offer | null = null
@@ -88,20 +107,23 @@ export class Updates {
   private failures = 0
   private packageFailures = 0
   private told = ''
+  // When a package was refused, by source, list and package.
+  private readonly refused = new Map<string, number>()
   private failedStart = false
 
   constructor(options: UpdatesOptions) {
     this.o = options
     this.clock = options.clock ?? realClock
+    this.channel = channelOf(options.running)
     mkdirSync(options.folder, { recursive: true, mode: 0o700 })
     this.record = loadRecord(options.folder)
     try {
-      this.list = readList(readFileSync(join(options.folder, 'list.json'), 'utf8'), options.keys)
+      this.list = readList(readFileSync(join(options.folder, listFile(this.channel)), 'utf8'), options.keys, this.channel)
     } catch {
       // None yet, or of another key: the next look brings one.
     }
     // The record may have been lost.
-    this.record.serial = Math.max(this.record.serial, this.list?.serial ?? 0)
+    this.record.serials[this.channel] = Math.max(this.seen(), this.list?.serial ?? 0)
     // Not while a version is on trial: the one before is kept there.
     if (!this.record.trial) this.tidy()
   }
@@ -151,11 +173,16 @@ export class Updates {
     await this.fetching
   }
 
+  // Whether the running version still has to show that it starts.
+  onTrial(): boolean {
+    return this.record.trial?.version === this.o.running
+  }
+
   // The page of this start has come. A version on trial has started once it has
   // been there for a while.
   started(): void {
     this.failedStart = false
-    if (this.record.trial?.version !== this.o.running) return
+    if (!this.onTrial()) return
     this.unsure()
     this.sure = this.clock.setTimeout(() => this.keep(), periods.sure)
   }
@@ -254,7 +281,7 @@ export class Updates {
 
   // Whether the running version is on trial and its way back still needed.
   private proving(): boolean {
-    return this.record.trial?.version === this.o.running && (this.sure !== undefined || mayGoBack(this.record))
+    return this.onTrial() && (this.sure !== undefined || mayGoBack(this.record))
   }
 
   // Whether the package of the offer is on its way.
@@ -266,11 +293,16 @@ export class Updates {
     return join(this.o.folder, `${version}.${this.o.installer!.extension}`)
   }
 
+  // The number of the last list believed in this channel.
+  private seen(): number {
+    return this.record.serials[this.channel] ?? 0
+  }
+
   // Deletes what no version needs any more.
   private tidy(keep?: string): void {
     const { folder, installer, running } = this.o
     const wanted = installer && this.list ? choose(this.list, running, this.o.target, this.record.left)?.version : undefined
-    const names = ['state.json', 'list.json', ...(installer ? [`running.${installer.extension}.part`] : []), ...(installer?.byItself ? [`running.${installer.extension}`] : [])]
+    const names = ['state.json', listFile('stable'), listFile('beta'), ...(installer ? [`running.${installer.extension}.part`] : []), ...(installer?.byItself ? [`running.${installer.extension}`] : [])]
     for (const kept of [this.prepared?.package, this.prepared?.previous]) if (kept) names.push(basename(kept.file))
     for (const version of [wanted, keep]) if (version) names.push(`${version}.${installer!.extension}`, `${version}.${installer!.extension}.part`)
     try {
@@ -281,18 +313,57 @@ export class Updates {
     }
   }
 
+  // From ours, and only when that has failed from the second. Said is what was wrong with
+  // ours. An error of this computer would be the same there. failed: that of ours.
+  private async fromEither<T>(stop: AbortSignal, get: (source: Source, failed?: unknown) => Promise<T>): Promise<T> {
+    const { address, fetch, second } = this.o
+    try {
+      return await get({ fetch, list: `${address}/updates.json`, package: (_version, name) => `${address}/${name}` })
+    } catch (error) {
+      if (!second || stop.aborted || !ofSource(error)) throw error
+      this.log('the first source failed', error)
+      try {
+        return await get({ fetch: second.fetch, list: `${second.address}/latest/download/updates-${this.channel}.json`, package: (version, name) => `${second.address}/download/v${version}/${name}` }, error)
+      } catch (again) {
+        if (!ofSource(again)) throw again
+        this.log('the second source failed', again)
+        throw error
+      }
+    }
+  }
+
+  private fetchFile(getting: Getting, version: string, want: Package, file: string, stop: AbortSignal, progress: (part: number) => void): Promise<void> {
+    const now = (this.o.now ?? Date.now)()
+    return this.fromEither(stop, async (source, failed) => {
+      getting.away = failed instanceof Offline
+      const which = [source.list, this.list?.serial, want.sha512].join(' ')
+      if (Math.abs(now - (this.refused.get(which) ?? -Infinity)) < wrongFor) throw new Refused('the package was wrong here already and is not fetched again yet')
+      try {
+        await fetchPackage(source.fetch, source.package(version, want.name), want, file, stop, progress, Boolean(this.o.second))
+      } catch (error) {
+        if (error instanceof Refused) this.refused.set(which, now)
+        throw error
+      }
+    }).finally(() => (getting.away = false))
+  }
+
   private async look(): Promise<void> {
-    const { folder, keys, address, running, target, installer } = this.o
+    const { folder, keys, running, target, installer } = this.o
+    let ours = true
     if (this.stop.signal.aborted) return
     const before = this.step
     if (before !== 'downloading') this.to('checking')
     try {
-      const text = await fetchList(this.o.fetch, `${address}/updates.json`, this.stop.signal)
-      const list = readList(text, keys)
-      if (list.serial < this.record.serial) throw new Refused('the list is older than one seen before')
+      const { text, list } = await this.fromEither(this.stop.signal, async (source, failed) => {
+        ours = !failed
+        const text = await fetchList(source.fetch, source.list, this.stop.signal)
+        const list = readList(text, keys, this.channel)
+        if (list.serial < this.seen()) throw new Refused('the list is older than one seen before')
+        return { text, list }
+      })
       this.list = list
-      writeSafely(join(folder, 'list.json'), text)
-      this.record.serial = list.serial
+      writeSafely(join(folder, listFile(this.channel)), text)
+      this.record.serials[this.channel] = list.serial
       this.record.checkedAt = (this.o.now ?? Date.now)()
       this.save()
       this.problem = null
@@ -319,7 +390,12 @@ export class Updates {
     this.held = false
     if (!offer || same(offer, prepared?.offer)) return this.to('none')
     if (!installer) return this.to('available')
-    if (this.coming()) return this.to('downloading')
+    if (this.coming()) {
+      if (!ours || !this.getting!.away) return this.to('downloading')
+      // Ours is there again: it goes on from there.
+      this.getting!.stop.abort()
+      return void this.fetchOffer(offer)
+    }
     this.held = this.proving()
     if (this.held) return this.to('none')
     this.to('checking')
@@ -333,7 +409,7 @@ export class Updates {
   private fetchOffer(offer: Offer): Promise<void> {
     if (this.fetching && this.coming() && same(offer, this.getting?.offer)) return this.fetching
     this.getting?.stop.abort()
-    const getting: Getting = { offer, stop: new AbortController() }
+    const getting: Getting = { offer, stop: new AbortController(), away: false }
     this.getting = getting
     this.progress = 0
     this.to('downloading')
@@ -356,14 +432,13 @@ export class Updates {
     // The app ends, or the list offers something else by now.
     const stop = AbortSignal.any([this.stop.signal, getting.stop.signal])
     if (stop.aborted) return
-    const { address, fetch } = this.o
     const installer = this.o.installer!
     try {
       const file = this.fileOf(offer.version)
       this.tidy(offer.version)
-      await fetchPackage(fetch, `${address}/${offer.package.name}`, offer.package, file, stop, (part) => this.advance(part))
+      await this.fetchFile(getting, offer.version, offer.package, file, stop, (part) => this.advance(part))
       const next: Kept = { file, sha512: offer.package.sha512 }
-      const previous = await this.wayBack(installer, stop)
+      const previous = await this.wayBack(getting, installer, stop)
       if (stop.aborted) return
       // It may be installed from here on without a word.
       const prepared: Prepared = { offer, package: next, ...(previous ? { previous } : {}) }
@@ -401,8 +476,8 @@ export class Updates {
   }
 
   // The package of the running version, for when the new one does not start.
-  private async wayBack(installer: Installer, stop: AbortSignal): Promise<Kept | undefined> {
-    const { folder, running, target, address, fetch } = this.o
+  private async wayBack(getting: Getting, installer: Installer, stop: AbortSignal): Promise<Kept | undefined> {
+    const { folder, running, target } = this.o
     if (installer.fromItself) {
       const file = await installer.current(folder)
       return file ? { file, sha512: await hashFile(file) } : undefined
@@ -412,7 +487,7 @@ export class Updates {
     const file = join(folder, `running.${installer.extension}`)
     if (!(await isWhole({ file, sha512: own.sha512 }))) {
       await installer.current(folder)
-      await fetchPackage(fetch, `${address}/${own.name}`, own, file, stop, () => {})
+      await this.fetchFile(getting, running, own, file, stop, () => {})
     }
     return { file, sha512: own.sha512 }
   }

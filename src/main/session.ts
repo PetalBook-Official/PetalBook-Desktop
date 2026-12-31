@@ -5,7 +5,8 @@ import { app, type Session } from 'electron'
 import type { Downloads, Source } from './downloads.ts'
 import { blank } from './storage.ts'
 
-// Copy buttons need it; nothing else is asked for by name yet.
+// Copy buttons need it; nothing else is asked for by name yet. Notices go by the
+// bridge (notices.ts), not by the page's own.
 const allowed = 'clipboard-sanitized-write'
 
 // Elsewhere than on a Mac the spell checker downloads its dictionaries from a

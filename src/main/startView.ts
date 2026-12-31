@@ -5,7 +5,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Layer } from './layer.ts'
-import type { Lang, Strings } from './strings.ts'
+import { tagOf, type Lang, type Strings } from './strings.ts'
 import { filledIn } from './windows.ts'
 
 export interface StartHost {
@@ -13,6 +13,12 @@ export interface StartHost {
   strings: Strings
   // What the window's title row takes at the top; 0 with the system's frame.
   stripHeight(window: BrowserWindow): number
+  // A window is covered, or no longer.
+  changed(): void
+  // Shows the window for the first time.
+  reveal(window: BrowserWindow): void
+  // Makes another window in the place of one that can load nothing any more.
+  anew(window: BrowserWindow): BrowserWindow
   // No other window is open.
   alone(): boolean
   restart(): void
@@ -44,18 +50,52 @@ interface Cover {
 
 // How long the page beneath may take to draw after it has loaded.
 const drawLimit = 5_000
+// How long one that waits for a server is waited for in full.
+const wholeLimit = 1_000
 const frameLimit = 100
+// How long after a load that failed its process may still be told to have died.
+const deathLimit = 1_000
 // How long until a view whose process died again is made anew.
 const againAfter = 1_000
 
-// Settles when the page has drawn its heading. It is asked from here, as the
+// How long a page may take until the first of it is there, and at a second try.
+const beginLimit = 10_000
+const againLimit = 30_000
+
+// The load has not begun. Its process may have died just before, and now and then nobody
+// is told: Chromium goes on with that process, and the window loads nothing any more.
+export class NotBegun extends Error {}
+
+// Loads a page; one that itself went elsewhere meanwhile is no failure.
+export async function loaded(window: BrowserWindow, url: string, limit = againLimit): Promise<void> {
+  const contents = window.webContents
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_resolve, reject) => (timer = setTimeout(() => reject(new NotBegun('the page did not begin to load')), limit)))
+  const begun = () => clearTimeout(timer)
+  contents.once('did-navigate', begun)
+  const load = window.loadURL(url).catch((error: unknown) => {
+    // Another load took its place.
+    if ((error as { code?: string }).code !== 'ERR_ABORTED') throw error
+  })
+  try {
+    await Promise.race([load, late])
+  } finally {
+    begun()
+    contents.off('did-navigate', begun)
+  }
+}
+
+// Settles when the page has drawn its heading, or later what partly names: a page
+// that waits for a server draws what it can until then. It is asked from here, as the
 // timers of a page that nobody can see are slowed down, and such a page draws no
 // frames, so the wait for two of them ends by itself.
-function drawn(window: BrowserWindow): Promise<unknown> {
+export function drawn(window: BrowserWindow, partly?: string): Promise<unknown> {
   const contents = window.webContents
-  const limit = Date.now() + drawLimit
+  const began = Date.now()
+  const limit = began + drawLimit
   const look = async () => {
-    if (!(await contents.executeJavaScript(`document.querySelector('h1') !== null`))) return false
+    const sign = partly && Date.now() - began >= wholeLimit ? `h1, ${partly}` : 'h1'
+    if (!(await contents.executeJavaScript(`document.querySelector(${JSON.stringify(sign)}) !== null`))) return false
     const frames = contents.executeJavaScript(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))`)
     // A page in sight is waited for, however slow it is to paint.
     const seen = window.isVisible() && !window.isMinimized()
@@ -89,7 +129,7 @@ export class StartView {
       const s = this.host.strings
       if (action === 'info')
         return {
-          lang: this.host.lang === 'zh' ? 'zh-CN' : 'en',
+          lang: tagOf[this.host.lang],
           mode: cover.mode,
           again: cover.again,
           strip: this.host.stripHeight(cover.window),
@@ -120,6 +160,7 @@ export class StartView {
       if (this.cover === cover) this.drop()
     })
     this.make(cover)
+    this.host.changed()
   }
 
   // The window it covers.
@@ -134,8 +175,9 @@ export class StartView {
 
   // Loads the page beneath and lifts the cover when it has drawn. Returns when
   // there is nothing more to do for this window; throws when the page cannot be
-  // loaded.
-  async enter(url: string): Promise<void> {
+  // loaded. address: asked again for a second try. partly: a selector of what will do
+  // after a while (drawn() above).
+  async enter(address: () => string | Promise<string>, partly?: string): Promise<void> {
     const cover = this.cover
     if (!cover) return
     const { window, ended, blank } = cover
@@ -143,20 +185,29 @@ export class StartView {
       try {
         // Only then: sent elsewhere while it still loads, the window's process
         // now and then crashes.
-        await blank
-        await window.loadURL(url).catch((error: unknown) => {
-          // Another load took its place.
-          if ((error as { code?: string }).code !== 'ERR_ABORTED') throw error
-        })
-        await drawn(window)
+        await Promise.race([blank, delay(beginLimit, undefined, { ref: false })])
+        await loaded(window, await address(), cover.lost ? againLimit : beginLimit)
+        await drawn(window, partly)
         return true
       } catch (error) {
+        // A process that dies fails its load first. Told of that, pageLost() ends this
+        // one, and the page is loaded once more.
+        if ((error as { code?: string }).code === 'ERR_FAILED') await delay(deathLimit)
         if (window.isDestroyed()) return false
+        // As when it is told: once more, and then no further.
+        if (error instanceof NotBegun && this.cover === cover && !cover.lost) return 'again'
         throw error
       }
     }
     // A window that closes, or an engine that stops, must not leave this waiting.
-    if (!(await Promise.race([load(), ended.then(() => false)]))) return
+    const is = await Promise.race([load(), ended.then(() => false)])
+    if (!is) return
+    if (is === 'again') {
+      this.open(this.host.anew(window))
+      this.cover!.lost = true
+      window.destroy()
+      return this.enter(address, partly)
+    }
     if (this.cover === cover && cover.mode === 'starting') await this.lift(cover)
   }
 
@@ -197,6 +248,7 @@ export class StartView {
     cover.layer = undefined
     this.show(cover)
     layer?.remove()
+    this.host.changed()
   }
 
   // For the smoke test: shows the failure and returns the label of Restart.
@@ -216,7 +268,7 @@ export class StartView {
   }
 
   private make(cover: Cover): void {
-    const layer: Layer = new Layer(cover.window, 'start', {}, () => {
+    const layer: Layer = new Layer(cover.window, 'start', {}, this.host.stripHeight(cover.window) > 0, () => {
       if (cover.layer !== layer) return
       cover.layer = undefined
       this.show(cover)
@@ -252,7 +304,7 @@ export class StartView {
   private show(cover: Cover): void {
     if (cover.shown || cover.window.isDestroyed()) return
     cover.shown = true
-    cover.window.show()
+    this.host.reveal(cover.window)
   }
 
   private async lift(cover: Cover): Promise<void> {

@@ -55,10 +55,25 @@ Var waited
   ${endif}
 !macroend
 
+; Hong Kong and Macao read Traditional Chinese and Singapore Simplified, and Windows
+; has a language of its own for each: NSIS takes any Chinese for those.
+!macro chooseChinese
+  Push $0
+  System::Call "kernel32::GetUserDefaultUILanguage() i .r0"
+  ${if} $0 == 3076
+  ${orIf} $0 == 5124
+    StrCpy $LANGUAGE 1028
+  ${elseIf} $0 == 4100
+    StrCpy $LANGUAGE 2052
+  ${endif}
+  Pop $0
+!macroend
+
 ; Started with --start-only it ends before it does anything. The app does this with
 ; a new version's installer, for Windows to look through it while the person still
 ; works (src/main/updates/install.ts). Later versions must keep it.
 !macro preInit
+  !insertmacro chooseChinese
   !ifndef BUILD_UNINSTALLER
     ${GetParameters} $R0
     ClearErrors
@@ -98,7 +113,7 @@ Var waited
     ${endif}
     Delete "$LOCALAPPDATA\${APP_INSTALLER_STORE_FILE}"
     RMDir "$LOCALAPPDATA\petalbook-desktop-updater"
-    RMDir /r "$APPDATA\${PRODUCT_FILENAME}\updates"
+    RMDir /r "$LOCALAPPDATA\${PRODUCT_FILENAME}\updates"
     ${if} $installMode == "all"
       SetShellVarContext all
     ${endif}
@@ -106,13 +121,18 @@ Var waited
 !macroend
 
 !ifdef BUILD_UNINSTALLER
+  !macro customUnInit
+    !insertmacro chooseChinese
+  !macroend
+
   !macro customUnWelcomePage
     !define MUI_WELCOMEPAGE_TEXT "$(keptPages)"
     !insertmacro MUI_UNPAGE_WELCOME
   !macroend
 
   !macro customHeader
-    LangString keptPages 1033 "Setup will remove PetalBook from this computer. Close PetalBook before you continue.$\r$\n$\r$\nYour pages are kept in the folder PetalBook of your application data (%APPDATA%\PetalBook). To remove them too, delete that folder yourself.$\r$\n$\r$\nClick Next to continue."
-    LangString keptPages 2052 "即将从这台电脑上移除 PetalBook。继续之前请先关闭 PetalBook。$\r$\n$\r$\n你的页面会保留在应用数据的 PetalBook 文件夹中（%APPDATA%\PetalBook）。如需一并移除，请自行删除该文件夹。$\r$\n$\r$\n点击“下一步”继续。"
+    LangString keptPages 1033 "Setup will remove PetalBook from this computer. Close PetalBook before you continue.$\r$\n$\r$\nYour pages are kept in the folder PetalBook of your local application data (%LOCALAPPDATA%\PetalBook). To remove them too, delete that folder yourself.$\r$\n$\r$\nClick Next to continue."
+    LangString keptPages 2052 "即将从这台电脑上移除 PetalBook。继续之前请先关闭 PetalBook。$\r$\n$\r$\n你的页面会保留在本地应用数据的 PetalBook 文件夹中（%LOCALAPPDATA%\PetalBook）。如需一并移除，请自行删除该文件夹。$\r$\n$\r$\n点击“下一步”继续。"
+    LangString keptPages 1028 "即將從這台電腦上移除 PetalBook。繼續之前請先關閉 PetalBook。$\r$\n$\r$\n你的頁面會保留在本機應用程式資料的 PetalBook 資料夾中（%LOCALAPPDATA%\PetalBook）。如需一併移除，請自行刪除該資料夾。$\r$\n$\r$\n點選「下一步」繼續。"
   !macroend
 !endif

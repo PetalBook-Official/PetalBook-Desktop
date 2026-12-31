@@ -9,7 +9,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { _electron, type ElectronApplication } from 'playwright-core'
-import { appRoot, args, editorText, enginePids, listening, newPage, placePage, port, quit, type Run, skipWelcome, startPage, startScreen, trial, type, until } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, fitting, listening, newPage, placePage, port, quit, type Run, skipWelcome, startPage, startScreen, trial, type, until } from './helpers.ts'
 
 const engine = join(
   appRoot,
@@ -159,12 +159,18 @@ test('a first start that fails after the engine is ready: Restart opens the page
   t.after(app.clean)
   const code = first(
     app.dir,
+    // It fails after a moment, as a connection does. At once, the start screen is loaded
+    // again while Playwright still attaches to it, which then now and then never ends.
     `const http = require('node:http')
+     const { EventEmitter } = require('node:events')
      const { request } = http
      let left = 1
      http.request = (url, ...rest) => {
-       if (left > 0 && String(url).endsWith('/app/ticket')) { left--; throw new Error('no ticket') }
-       return request(url, ...rest)
+       if (left === 0 || !String(url).endsWith('/app/ticket')) return request(url, ...rest)
+       left--
+       const asked = new EventEmitter()
+       asked.end = () => setTimeout(() => asked.emit('error', new Error('no ticket')), 1_000)
+       return asked
      }`,
   )
   const electron = await startWaiting(t, app.data, code)
@@ -277,7 +283,7 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   t.after(app.clean)
   await quit(await app.launch())
   const settings = join(app.data, 'app.json')
-  const place = { x: 120, y: 80, width: 900, height: 640 }
+  const place = fitting({ x: 120, y: 80, width: 900, height: 640 })
   writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, 'utf8')), windows: [{ ...place, maximized: false }], theme: 'dark' }))
   const release = await held(t, app.data)
   const electron = await startWaiting(t, app.data)
@@ -302,6 +308,61 @@ test('a slow start: one window where it was, in the theme it had, and a line tha
   await release()
   await placePage(electron)
   assert.deepEqual(await allWindows(electron), [window])
+  await electron.close()
+})
+
+// Once in a page, whoever comes first.
+const hearing = `if (!window.hears) {
+  window.hears = true
+  addEventListener('animationstart', (e) => e.animationName === 'arrive' && console.log('arrived ' + e.target.id + ' ' + getComputedStyle(e.target).animationDuration), true)
+}`
+// Writes down each part of the start screen that fades in, from its first load on.
+const arrivals = `
+const { app } = require('electron')
+globalThis.arrived = []
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('console-message', ({ message }) => message.startsWith('arrived ') && globalThis.arrived.push(message.slice(8)))
+  contents.on('dom-ready', () => {
+    if (!contents.getURL().endsWith('start.html')) return
+    void contents.executeJavaScript(${JSON.stringify(hearing)})
+  })
+})
+`
+
+test('the failure and the mark after Restart fade in; the first mark does not', { skip: process.platform === 'win32' }, async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  await quit(await app.launch())
+  const release = await held(t, app.data)
+  const electron = await startWaiting(t, app.data, first(app.dir, arrivals))
+  const view = await startPage(electron)
+  // From the next load on, before the page's own code: what fades in does so in its
+  // first frames, which on a slow computer are over before 'dom-ready' is heard of.
+  await view.addInitScript(hearing)
+  // Of the first load it is seen by what makes it fade.
+  assert.equal(await view.locator('#mark').evaluate((mark) => mark.classList.contains('arrive')), false)
+  await until(async () => (await view.locator('#title').innerText()) === 'PetalBook cannot start', 'the failure', 60_000)
+  const arrived = () => electron.evaluate(() => (globalThis as unknown as { arrived: string[] }).arrived)
+  await until(async () => (await arrived()).includes('failed 0.2s'), 'the fade of the failure', 5_000)
+  // The line of a slow start may have come before it.
+  const before = await arrived()
+  assert.deepEqual(before.filter((a) => a !== 'slow 0.2s'), ['failed 0.2s'])
+  // With less motion, nothing.
+  await view.emulateMedia({ reducedMotion: 'reduce' })
+  assert.deepEqual(
+    await view.evaluate(() => ['failed', 'slow', 'mark'].map((id) => {
+      const e = document.getElementById(id)!
+      e.classList.add('arrive')
+      return getComputedStyle(e).animationName
+    })),
+    ['none', 'none', 'none'],
+  )
+  await view.emulateMedia({ reducedMotion: 'no-preference' })
+  assert.equal((await arrived()).some((a) => a.startsWith('mark')), false)
+  await release()
+  await view.locator('#restart').click().catch(() => {})
+  await placePage(electron)
+  assert.deepEqual((await arrived()).filter((a) => a.startsWith('mark')), ['mark 0.2s'])
   await electron.close()
 })
 
@@ -528,6 +589,74 @@ test('an engine that stops while the start screen fades: after Restart, a page t
   await electron.close()
 })
 
+test('the process of a page dies while it still loads: it is loaded once more', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  // The first time only, once its address is there and the rest is on its way. The load
+  // fails before the death is told.
+  const code = first(
+    app.dir,
+    `let died = false
+     require('electron').app.on('web-contents-created', (_e, contents) => {
+       contents.on('did-navigate', (_event, url) => {
+         if (died || !url.startsWith('http:')) return
+         died = true
+         process.kill(contents.getOSProcessId(), 'SIGKILL')
+       })
+     })`,
+  )
+  const electron = await startWaiting(t, app.data, code)
+  // Asked in the main process: Playwright's page does not outlive its first process.
+  await until(
+    () =>
+      electron.evaluate(async ({ BrowserWindow }) => {
+        const contents = BrowserWindow.getAllWindows()[0]?.webContents
+        if (!contents || contents.isCrashed() || contents.isLoading() || !contents.getURL().includes('/s/')) return false
+        return (await contents.executeJavaScript("document.querySelector('h1') !== null")) as boolean
+      }),
+    'the page, loaded once more',
+    60_000,
+  )
+  await until(() => startScreen(electron) === undefined, 'the start screen gone')
+  await electron.close()
+})
+
+// As when the process of a page is killed just as the load begins: now and then nobody
+// is told, and the load has no end.
+const silent = (times: number) => `let left = ${times}
+  require('electron').app.on('web-contents-created', (_e, contents) => {
+    const load = contents.loadURL.bind(contents)
+    const own = (url, ...given) => (url.startsWith('http:') && left-- > 0 ? new Promise(() => {}) : load(url, ...given))
+    contents.loadURL = own
+  })
+  require('electron').app.on('browser-window-created', (_e, window) => {
+    window.loadURL = (...given) => window.webContents.loadURL(...given)
+  })
+  // The limits are a tenth.
+  const real = setTimeout
+  globalThis.setTimeout = (run, ms, ...given) => real(run, ms === 10_000 || ms === 30_000 ? ms / 10 : ms, ...given)`
+
+test('a load that never begins, and of which nothing is told: the page is loaded once more', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const electron = await startWaiting(t, app.data, first(app.dir, silent(1)))
+  await placePage(electron)
+  await electron.close()
+})
+
+test('a second load that never begins: the start screen says that it cannot start, and Restart helps', async (t) => {
+  const app = trial()
+  t.after(app.clean)
+  const electron = await startWaiting(t, app.data, first(app.dir, silent(2)))
+  // The second try has a window of its own.
+  const title = () => startScreen(electron)?.locator('#title').innerText({ timeout: 1_000 }).catch(() => '')
+  await until(async () => (await title()) === 'PetalBook cannot start', 'the failure told', 60_000)
+  assert.equal((await allWindows(electron)).length, 1)
+  await startScreen(electron)!.locator('#restart').click()
+  await placePage(electron)
+  await electron.close()
+})
+
 test('the line of a slow start fits a low window, and higher ones are as they were', { skip: process.platform === 'win32' }, async (t) => {
   const app = trial()
   t.after(app.clean)
@@ -655,9 +784,25 @@ test('the dim fades with the card, and the page beneath is blurred only meanwhil
   })
   assert.ok(fading.running, 'the dim vanished at once')
   assert.notEqual(fading.ground, 'rgba(0, 0, 0, 0)')
+  // The blur on its way out, held half way and read there. No frames are drawn
+  // for sure here, so it is the animation that is asked.
+  await run.page.evaluate(() => {
+    const look = setInterval(() => {
+      const away = document.getAnimations().find((a) => (a as CSSAnimation).animationName === 'petalbook-unblur')
+      if (!away) return
+      clearInterval(look)
+      away.pause()
+      away.currentTime = 75
+      const half = getComputedStyle(document.documentElement, '::after').backdropFilter
+      Object.assign(window, { unblur: [away.effect!.getTiming().duration, half] })
+    }, 5)
+  })
   await cards(run.electron)[0]!.locator('#restart').click()
   await until(() => cards(run.electron).length === 0, 'the card gone')
   await until(async () => (await blur()) === 'none', 'the blur gone')
+  const [duration, half] = await run.page.evaluate(() => (window as unknown as { unblur?: [number, string] }).unblur ?? [0, 'none'])
+  assert.equal(duration, 150)
+  assert.match(half, /^blur\((?!0px|4px)/)
   assert.equal(await run.page.evaluate(() => (window as unknown as { marker?: number }).marker), 1)
   // Also asked to quit, it keeps the page: answered so that the run ends.
   await run.electron.evaluate(({ dialog }) => {

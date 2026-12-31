@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { appRoot, args, editorText, enginePids, listening, newPage, port, quit, skipWelcome, trial, type, until, uncaught } from './helpers.ts'
+import { appRoot, args, editorText, enginePids, isStored, listening, newPage, port, quit, skipWelcome, trial, type, until, uncaught } from './helpers.ts'
 
 // A process and all that came from it.
 function tree(pid: number): number[] {
@@ -90,7 +90,7 @@ test('the engine killed while typing: crash view, Restart, the same page with th
     return text.includes('Sent to the engine.') && text.includes('Typed with no engine.')
   }, 'both texts on screen')
   // The page is told to try again; the restarted engine takes the text.
-  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved after the restart')
+  await until(() => isStored(run.page, 'Typed with no engine.'), 'the draft saved after the restart')
   await run.electron.evaluate(({ app }) => app.quit()).catch(() => {})
   await run.exited
 
@@ -386,7 +386,7 @@ test('Quit, then Keep Open, with no engine: the card is still there, and Restart
   await until(() => view.isClosed(), 'the card gone')
   await until(async () => (await run.page.evaluate(async () => (await fetch('/api/spaces')).status).catch(() => 0)) === 200, 'the page let in again')
   // The text that only the page had is sent, and nothing is asked at the end.
-  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+  await until(() => isStored(run.page, 'Unsent.'), 'the draft saved')
   await quit(run)
 })
 
@@ -455,7 +455,7 @@ test('Windows is asked to wait only for text the engine does not have', async (t
       return waits
     })
   await type(run.page, ' Saved.')
-  await until(async () => (await run.page.locator('body').innerText()).includes('Draft saved'), 'the draft saved')
+  await until(() => isStored(run.page, 'Start. Saved.'), 'the draft saved')
   await run.page.waitForTimeout(2_500)
   assert.equal(await ending(), false, 'all is saved')
   // The app must still be there: another program may stop the shutdown.

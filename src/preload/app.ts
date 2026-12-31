@@ -1,6 +1,10 @@
 // window.petalbookShell (apps.md §7.1), and nothing else of Electron.
 import { contextBridge, ipcRenderer } from 'electron'
-import { accountArgument, type Answer, bridgeVersion, callsOf, channel, eventChannel, events, integratedArgument, unsentChannel } from '../shared/bridge.ts'
+import { accountArgument, type Answer, bridgeVersion, callsOf, channel, commandsChannel, copiesArgument, eventChannel, eventsOf, integratedArgument, twoPlacesArgument, unsentChannel } from '../shared/bridge.ts'
+
+const ofAccount = process.argv.includes(accountArgument)
+const of = !ofAccount ? 'local' : process.argv.includes(copiesArgument) ? 'copies' : 'account'
+const events = eventsOf(of)
 
 async function call(name: string, payload?: unknown): Promise<unknown> {
   let answer: Answer
@@ -21,15 +25,37 @@ function on(name: string, handler: (payload: unknown) => void): () => void {
     if (sent === name) handler(payload)
   }
   ipcRenderer.on(eventChannel, listener)
-  return () => void ipcRenderer.off(eventChannel, listener)
+  if (name === 'menu.command') commandListener(1)
+  let isOn = true
+  return () => {
+    if (!isOn) return
+    isOn = false
+    ipcRenderer.off(eventChannel, listener)
+    if (name === 'menu.command') commandListener(-1)
+  }
 }
+
+// The menu offers what the page can do: a page that does not listen, as the one to sign
+// in on, can do nothing of it. Said later, as a page may stop and begin again at once.
+let commandListeners = 0
+let toldCommands = false
+function commandListener(by: number): void {
+  commandListeners += by
+  setTimeout(() => {
+    const now = commandListeners > 0
+    if (now !== toldCommands) ipcRenderer.send(commandsChannel, now)
+    toldCommands = now
+  })
+}
+// Not what the page before said.
+ipcRenderer.send(commandsChannel, false)
 
 contextBridge.exposeInMainWorld('petalbookShell', {
   bridge: bridgeVersion,
   platform: 'desktop',
   os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
-  place: process.argv.includes(accountArgument) ? 'account' : 'local',
-  calls: callsOf(process.platform, process.argv.includes(integratedArgument)),
+  place: ofAccount ? 'account' : 'local',
+  calls: callsOf(process.platform, process.argv.includes(integratedArgument), of, ofAccount || process.argv.includes(twoPlacesArgument)),
   events: [...events],
   call,
   on,

@@ -2,37 +2,45 @@
 // by the engine as a child process (Core's docs/design/apps.md §6).
 // First, before anything of a new version can fail.
 import { goingBack } from './updates/atStart.ts'
-import { spawn } from 'node:child_process'
-import { accessSync, constants, statSync, writeFileSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { accessSync, constants, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from 'electron'
 import core from '../../core.json'
-import { accountPlace } from './account.ts'
+import { type Account, accountPlace } from './account.ts'
 import { isApi } from './carrierRules.ts'
-import { bridgeVersion, callsOf, channel, eventChannel, unsentChannel } from '../shared/bridge.ts'
+import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
+import { staysWithoutWindow } from './closing.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
 import { Downloads } from './downloads.ts'
 import { Supervisor, times, TooLate } from './engine.ts'
-import { engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
+import { accountArgs, engineArgs, engineEnv, enginePaths, type GitProgram, shippedGit, systemGit } from './engineEnv.ts'
+import { exportFolder } from './exportFolder.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
-import { jumpTasks, menuTemplate, newWindowSwitch, updateItems } from './menu.ts'
+import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
+import { enginePath } from './navigation.ts'
+import { Notices } from './notices.ts'
 import { buildReport } from './report.ts'
-import { root, rootProblem, smokeTest } from './root.ts'
+import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
+import { ofServer } from './ofServer.ts'
+import { pageIn } from './providerSignIn.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
-import { StartView } from './startView.ts'
+import { drawn, loaded, StartView } from './startView.ts'
 import { moveStorage } from './storage.ts'
-import { pickLanguage, strings } from './strings.ts'
+import { pickLanguage, strings, tagOf } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import { relaunch } from './updates/here.ts'
+import { prove } from './updates/proof.ts'
 import { makeUpdates } from './updates/service.ts'
+import type { Updates } from './updates/updates.ts'
 import { type Place, Windows } from './windows.ts'
 
 // Node makes the global one when it is first read. A client of the debugger that
@@ -41,14 +49,26 @@ import { type Place, Windows } from './windows.ts'
 Object.assign(globalThis, { performance })
 
 const projectPage = 'https://github.com/PetalBook-Official/PetalBook-Desktop'
-const noFrame = integrated(core, { packaged: app.isPackaged, trial: app.commandLine.hasSwitch('integrated-title-bar') })
+// How long after the end of the session was told the app is gone, whatever it waits for.
+const hurryLimit = 10_000
+// The server's pages have the interface beside the app, this computer's the one in the engine.
+const ownInterface = { account: __OWN_WEB__, local: __OWN_ENGINE__ }
+const noFrame = (place: Place['id']): boolean =>
+  integrated(core, {
+    packaged: app.isPackaged,
+    own: ownInterface[place],
+    on: app.commandLine.hasSwitch('integrated-title-bar'),
+    off: app.commandLine.hasSwitch('system-title-bar'),
+  })
 
-if (process.platform === 'win32') app.setAppUserModelId(__DEV_SERVER__ ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
+if (process.platform === 'win32') app.setAppUserModelId(__BUILD__ === 'development' ? 'app.petalbook.desktop.dev' : 'app.petalbook.desktop')
+// Where the server is, and whether it is the one, is not for whoever starts the app to say.
+if (__BUILD__ !== 'development') for (const name of ['host-resolver-rules', 'host-rules', 'ignore-certificate-errors', 'ignore-certificate-errors-spki-list', 'allow-insecure-localhost']) app.commandLine.removeSwitch(name)
 noDictionaryDownloads()
 
 const lang = pickLanguage(app.getPreferredSystemLanguages())
 const s = strings[lang]
-app.commandLine.appendSwitch('lang', lang === 'zh' ? 'zh-CN' : 'en-US')
+app.commandLine.appendSwitch('lang', tagOf[lang])
 // Asked before enableSandbox(), which takes the switch off the command line
 // without bringing back what Chromium already started without it.
 const sandboxOff = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env['ELECTRON_DISABLE_SANDBOX'])
@@ -114,6 +134,12 @@ async function run(): Promise<void> {
 
   const settingsFile = join(root, 'app.json')
   const settings: Settings = loadSettings(settingsFile) ?? { v: 1, port: await choosePort() }
+  if (__SERVER__) {
+    // Pages of another server are not opened on this one.
+    const { id } = ofServer(root, __SERVER__)
+    if (settings.server !== id) for (const saved of settings.windows ?? []) if (saved.account) delete saved.path
+    settings.server = id
+  }
   // The port and the window's place. Not having them at the next start is a
   // nuisance; it must never keep a window from closing or the engine from
   // starting.
@@ -149,7 +175,7 @@ async function run(): Promise<void> {
       const back = !quitting && updates?.failed()
       void typing.paused().then(() => {
         if (quitting || engine.state !== 'crashed') return
-        if (back) void giveWay()
+        if (back) void giveWay('crashed')
         else if (localShown()) showStopped('crashed')
       })
     },
@@ -177,6 +203,9 @@ async function run(): Promise<void> {
   // The page keeps a copy of its unsent text when it is asked to close, which
   // Chromium writes to disk only later; the system may not wait for that.
   hurry.signal.addEventListener('abort', () => setInterval(flushPages, 100).unref())
+  // Each wait on the way out has its own limit but for what only the system can end: a
+  // file on a disk that is gone, a process that waits for one, the cookies' last write.
+  hurry.signal.addEventListener('abort', () => setTimeout(() => app.exit(0), hurryLimit).unref())
   const origin = () => (engine.ready ? originOf(engine.ready) : null)
 
   const downloads = new Downloads({
@@ -211,6 +240,7 @@ async function run(): Promise<void> {
     const later = updates.later()
     const text =
       step === 'ready' ? s.updateReady : step === 'downloading' || later ? s.updateComing : step === 'available' ? (mode === 'tell' ? s.updateTell : s.updateMetered) : problem ? s.updateFailed : s.updateNone
+    if (!quitting && windows.list().length === 0) showLast()
     const window = windows.current()
     if (window && !quitting) await dialog.showMessageBox(window, { type: 'info', message: text.replace('{version}', next ?? later ?? version), noLink: true })
   }
@@ -221,9 +251,47 @@ async function run(): Promise<void> {
   const lastOrigin = () => (engine.address ? `http://${engine.address}` : null)
   const writes = configureSession(ses, () => ({ origin: lastOrigin(), running: engine.ready !== undefined }), downloads)
   const local: Place = { id: 'local', session: ses, origin: lastOrigin }
-  // A development build alone has a server.
-  const account = __DEV_SERVER__
-    ? accountPlace(__DEV_SERVER__, app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'), downloads)
+  // The spaces of the server that are kept here. A copy of them in a backup could
+  // bring back what somebody was signed out of; and it is all on the server.
+  const accountFolder = join(root, 'account')
+  if (__KEEPS_SPACES__) {
+    // Without it the engine does not start, which is said where it is missed; the
+    // rest of the app does.
+    try {
+      mkdirSync(accountFolder, { recursive: true, mode: 0o700 })
+    } catch (error) {
+      console.error('could not make the folder of the kept spaces:', error instanceof Error ? error.message : error)
+    }
+    if (process.platform === 'darwin') execFile('/usr/bin/tmutil', ['addexclusion', accountFolder], (error) => void (error && console.error('could not leave the kept spaces out of the backup')))
+  }
+  const account = __SERVER__
+    ? accountPlace({
+        server: __SERVER__,
+        lang,
+        webRoot: app.isPackaged ? join(process.resourcesPath, 'web') : join(app.getAppPath(), 'vendor-bin', 'web'),
+        downloads,
+        kept: ofServer(root, __SERVER__),
+        spawn: __KEEPS_SPACES__ ? () => spawn(paths.engine, accountArgs(accountFolder), { stdio: 'pipe', windowsHide: true, cwd: root, env }) : null,
+        version: app.getVersion(),
+        copiesChanged: (news) => {
+          for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'copies.changed', news)
+        },
+        changed: (user) => {
+          fitMenu()
+          for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
+        },
+        asks: () => {
+          const window = windows.lastUsed('account')
+          if (!window || quitting) return null
+          const box = { type: 'info' as const, message: s.signInShut, detail: s.signInShutDetail, buttons: [s.signInAgain, s.notNow], defaultId: 1, cancelId: 1, noLink: true }
+          return dialog.showMessageBox(window, box).then(({ response }) => response === 0)
+        },
+        forget: () => {
+          notices.forget()
+          downloads.forget('account')
+          windows.forgetPages('account')
+        },
+      })
     : null
   // Every place keeps its pages' copies of unsent text in a session of its own.
   const flushPages = () => {
@@ -240,17 +308,24 @@ async function run(): Promise<void> {
       downloads.place(window)
     },
     savedPlaces: () => settings.windows ?? [],
-    savePlaces: (places) => {
+    savePlaces: (places, last) => {
       settings.windows = places
+      // Somebody who is signed in, with a window of the account open, starts there.
+      if (account) settings.lastPlace = last === 'local' && account.isKnown() && windows.list('account').length > 0 ? 'account' : last
       save()
+    },
+    staysOpen: staysWithoutWindow(process.platform, { packaged: app.isPackaged, told: app.commandLine.getSwitchValue('without-window') }),
+    emptied: () => {
+      // As at the end of the app: what the pages kept is on the disk.
+      if (!quitting) flushPages()
     },
     quit: () => void quit({ ask: true }),
     closingOne: (window) => downloads.giveUp(window),
-    ask: async (window) => {
+    ask: async (window, silent) => {
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning',
-        message: s.unsavedMessage,
-        detail: s.unsavedDetail,
+        message: silent ? s.silentMessage : s.unsavedMessage,
+        detail: silent ? s.silentDetail : s.unsavedDetail,
         buttons: [s.keepOpen, quitting ? s.quitAnyway : s.closeAnyway],
         defaultId: 0,
         cancelId: 0,
@@ -261,7 +336,7 @@ async function run(): Promise<void> {
     },
     pageGone: async (window) => {
       // Restart loads the page under a card again.
-      if (startView.pageLost(window) || crashView.covers(window)) return 'wait'
+      if ((windows.placeOf(window.webContents)?.id === 'local' && startView.pageLost(window)) || crashView.covers(window)) return 'wait'
       startView.drop(window)
       const { response } = await dialog.showMessageBox(window, {
         type: 'error',
@@ -356,7 +431,8 @@ async function run(): Promise<void> {
     if (running) await writes.idle(2_000)
     await account?.idle(2_000)
     await account?.flush().catch(() => {})
-    await engine.stop(hurry.signal.aborted ? 5_000 : times.stop)
+    const wait = hurry.signal.aborted ? 5_000 : times.stop
+    await Promise.all([engine.stop(wait), account?.stop(wait)])
     ses.flushStorageData()
     finished = true
     // The app may be started once more while the new version is still checked.
@@ -370,7 +446,7 @@ async function run(): Promise<void> {
   // has no page yet says it on its start screen instead.
   function showStopped(mode?: CrashMode): void {
     if (!localShown()) return
-    if (startView.current()) return startView.fail()
+    if (localStart()) return startView.fail()
     crashView.show(mode)
   }
 
@@ -382,6 +458,9 @@ async function run(): Promise<void> {
     if (engine.state === 'crashed') showStopped()
   }
 
+  app.on('browser-window-focus', (_event, window) => {
+    if (windows.placeOf(window.webContents)?.id === 'account') account?.copies?.inFront()
+  })
   app.on('before-quit', (event) => {
     if (finished) return
     event.preventDefault()
@@ -392,6 +471,7 @@ async function run(): Promise<void> {
   app.on('second-instance', (_event, argv: string[] = []) => {
     if (quitting) again = true
     else if (argv.includes(newWindowSwitch)) return newWindow()
+    if (!quitting && windows.list().length === 0) return showLast()
     windows.focus()
   })
   powerMonitor.on('shutdown', (event?: Electron.Event) => {
@@ -410,6 +490,7 @@ async function run(): Promise<void> {
         state: engine.state,
         reason: lastReason,
         lines: engine.tail(),
+        account: account?.copies ? { state: account.copies.state, lines: account.copies.tail() } : undefined,
         places: { root, home: app.getPath('home') },
       }),
     )
@@ -427,6 +508,7 @@ async function run(): Promise<void> {
     // Never the server's window: it works without the engine.
     windows: () => windows.list('local').filter((w) => w !== startView.current()),
     stripHeight: (window) => windows.stripHeight(window),
+    changed: () => fitMenu(),
     restart,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
@@ -436,11 +518,21 @@ async function run(): Promise<void> {
     lang,
     strings: s,
     stripHeight: (window) => windows.stripHeight(window),
+    changed: () => fitMenu(),
+    reveal: (window) => windows.reveal(window),
+    anew: (window) => windows.anew(window),
     alone: () => windows.list().length <= 1,
     restart,
     copyDiagnostics,
     quit: () => void quit({ ask: true }),
   })
+
+  // The window of this computer's pages under the start screen. The server's
+  // needs no engine, and nothing of a start is said on it.
+  const localStart = () => {
+    const window = startView.current()
+    return window && windows.placeOf(window.webContents)?.id === 'local' ? window : undefined
+  }
 
   // From the menu and from Restart: once at a time. Also with the engine running
   // already, as a later step may be what failed. The window comes first: one
@@ -460,29 +552,61 @@ async function run(): Promise<void> {
       await showPlace()
       // Not of an engine that stopped again meanwhile.
       if (!engine.ready) return
+      usedLocal()
       crashView.drop()
       if (quitting) return
       if (!smokeTest && localShown()) windows.restore(local)
-      updates?.started()
+      if (accountCame) updates?.started()
     } catch (error) {
       if (quitting) return
       lastReason = error instanceof Error ? error.message : String(error)
       if (smokeTest) return smokeFailed(lastReason, error instanceof TooLate)
       // A new version that fails for the second time gives way to the one before.
-      if (updates?.failed()) return giveWay()
+      if (updates?.failed()) return giveWay('startFailed')
       showStopped('startFailed')
     }
   }
 
-  async function giveWay(): Promise<void> {
+  async function giveWay(mode: CrashMode): Promise<void> {
+    if (quitting) return
     quitting = true
-    await windows.closeAll({ hurry: hurry.signal, pages: true, deadline: 100 })
-    await engine.stop()
+    // The account's pages have a server to send to; this computer's have none now.
+    const sending = account !== null && windows.list('account').length > 0
+    if (!(await windows.closeAll({ hurry: hurry.signal, pages: true, ...(sending ? {} : { deadline: 100 }) }))) {
+      // The window that was kept says it, with Restart: another failure asks again.
+      quitting = false
+      windows.stays()
+      return showStopped(mode)
+    }
+    await account?.idle(2_000)
+    await account?.flush().catch(() => {})
+    await Promise.all([engine.stop(), account?.stop()])
     flushPages()
     finished = true
     // Not brought back: the next start decides again.
     if (!(await updates?.back())) relaunch()
     app.quit()
+  }
+
+  // An engine that only proved a new version leaves its database, too.
+  const wasUsed = () => settings.local ?? existsSync(join(root, 'local.db'))
+  function usedLocal(): void {
+    if (settings.local) return
+    settings.local = true
+    save()
+  }
+
+  // What the pages stored under ports given up.
+  async function moveStored(here: string): Promise<void> {
+    if (!settings.previousPorts?.length) return
+    try {
+      await moveStorage(ses, settings.previousPorts.toReversed().map((port) => `http://127.0.0.1:${port}`), here)
+      delete settings.previousPorts
+      save()
+    } catch (error) {
+      // Tried again at the next start.
+      console.error('could not move the page storage:', error instanceof Error ? error.message : error)
+    }
   }
 
   async function showPlace(): Promise<void> {
@@ -503,25 +627,18 @@ async function run(): Promise<void> {
       await windows.show('about:blank', window)
       window.webContents.off('will-prevent-unload', leave)
     }
-    if (settings.previousPorts?.length) {
-      try {
-        await moveStorage(ses, settings.previousPorts.toReversed().map((port) => `http://127.0.0.1:${port}`), here)
-        delete settings.previousPorts
-        save()
-      } catch (error) {
-        // Tried again at the next start.
-        console.error('could not move the page storage:', error instanceof Error ? error.message : error)
-      }
-    }
+    await moveStored(here)
     // Again for a window closed and asked for anew meanwhile. A window that was
     // closed is not made again unasked. An engine that was started since shows
     // the place itself.
-    while (engine.ready === ready && startView.waiting()) {
-      const page = windows.pageOf(startView.waiting()!)
+    const address = async () => {
+      const window = localStart()
+      const page = window ? windows.pageOf(window) : null
       // The cookie first, then the page it had before an update.
       if (page) await ses.fetch(await enterUrl(ready))
-      await startView.enter(page ?? (await enterUrl(ready)))
+      return page ?? (await enterUrl(ready))
     }
+    while (engine.ready === ready && startView.waiting() && localStart()) await startView.enter(address)
     if (open.length === 0) return
     // After a restart. A new cookie first; then each window loads its path
     // again. A page holding text the engine lacks refuses the reload, stays as
@@ -543,15 +660,64 @@ async function run(): Promise<void> {
   }
 
   function showAccount(server: Place): void {
+    if (moving) return windows.focus(moving)
     const window = windows.lastUsed('account')
     if (window) return windows.focus(window)
-    const opened = windows.open(`${server.origin()}/`, server)
-    void windows.show(windows.pageOf(opened) ?? `${server.origin()}/`, opened)
+    // A start of this computer's pages may be under way, or have failed: its
+    // screen stays where it is.
+    const covered = startView.current() === undefined
+    const opened = windows.open(`${server.origin()}/`, server, covered)
+    const url = windows.pageOf(opened) ?? `${server.origin()}/`
+    if (covered) {
+      startView.open(opened)
+      // With a slow server, what the web shows meanwhile will do. A page that
+      // cannot be loaded is shown as it is.
+      void startView.enter(() => url, '#root > *').catch(() => startView.drop())
+    } else void windows.show(url, opened)
     if (!smokeTest) windows.restore(server)
+  }
+
+  // A version on trial that starts with the account in front: its page needs no engine, and
+  // nobody may ask for this computer's pages in this run. So the engine is started for the
+  // trial alone, and stays until the app ends: stopping it could meet somebody who opens
+  // these pages just then.
+  let accountCame = true
+  function proveVersion(updates: Updates, account: Account): void {
+    accountCame = false
+    // Not the page the browser shows for one that could not be loaded, nor what the web
+    // draws while it waits for its first answer: bars without a word, and above them what
+    // it says in passing, as that the app was updated (a toast), that there is no
+    // connection or that loading takes long (.pb-connection), or a notice. A status by
+    // itself can be a whole page, as that of a space that is off.
+    const look = `location.origin === ${JSON.stringify(account.place.origin())} && [...document.querySelectorAll('#root :is([data-sonner-toaster], .pb-connection, [data-notice-row])')].reduce((text, said) => text.replace(said.innerText, ''), document.getElementById('root')?.innerText ?? '').trim() !== ''`
+    const open = () => windows.list('account').filter((w) => !w.isDestroyed())
+    void prove({
+      drawn: async () => (await Promise.all(open().map(({ webContents }) => (webContents.isCrashed() ? false : webContents.executeJavaScript(look).catch(() => false))))).includes(true),
+      excused: () => open().length === 0 || account.isAwaited(),
+      engine: async () => {
+        if (settings.local === undefined && !wasUsed()) {
+          settings.local = false
+          save()
+        }
+        const ready = await engine.start()
+        engineVersion = ready.version
+        await enterUrl(ready)
+      },
+      leaving: () => quitting,
+      over: () => finished,
+      came: () => (accountCame = true),
+      started: () => updates.started(),
+      failed: (reason) => {
+        lastReason = reason
+        // As when the engine stops: not in the middle of a word.
+        if (updates.failed()) void typing.paused().then(() => giveWay('startFailed'))
+      },
+    })
   }
 
   // Another window on the place of the one in use.
   function newWindow(): void {
+    if (!quitting && windows.list().length === 0) return showLast()
     const from = windows.current()
     const place = from && windows.placeOf(from.webContents)
     if (quitting || !from || !place) return
@@ -560,11 +726,92 @@ async function run(): Promise<void> {
     if (from === startView.current() || (place.id === 'local' && (!engine.ready || crashView.covers(from)))) return windows.focus(from)
     windows.openFrom(`${place.origin()}/`, place, from)
   }
+  // With every window closed: one of the place used last, where it was.
+  function showLast(): void {
+    if (account && windows.placeUsedLast() === 'account') showAccount(account.place)
+    else showLocalPages()
+  }
   // The engine starts when this computer's pages are first asked for.
   function showLocalPages(): void {
+    if (moving) return windows.focus(moving)
     const window = windows.lastUsed('local')
     if (window) return windows.focus(window)
     void openLocal()
+  }
+
+  // The window whose place on the screen another one is about to take.
+  let moving: BrowserWindow | undefined
+
+  // The other place, as a page asks for it (apps.md §7.2, "Places"). It takes the window
+  // it is asked from: the page has saved what it holds before it asks, and one that still
+  // holds text stays. So does everything when the place cannot be shown.
+  async function openPlace(from: BrowserWindow, id: Place['id'], path?: string): Promise<void> {
+    const place = id === 'local' ? local : account?.place
+    const here = windows.placeOf(from.webContents)
+    if (!place || !here || quitting || moving) throw new Error('no other place can be opened now')
+    if (here.id === id) return
+    const isSignIn = () => windows.isAt(from, '/login')
+    const askedAtSignIn = here.id === 'account' && isSignIn()
+    // Somebody may have signed in on the sign-in page while the other place was on its way: then both stay.
+    const canGo = () => here.id === 'local' || (!windows.isUnsent(from) && (!askedAtSignIn || isSignIn()))
+    const givesWay = canGo()
+    const there = path === undefined ? windows.lastUsed(id) : windows.list(id).find((w) => windows.isAt(w, path))
+    if (there) {
+      windows.focus(there)
+      // Not for one that is still on its start screen, which may say that it failed.
+      // Of the account's windows only the sign-in page goes for one that is open already.
+      if (askedAtSignIn && givesWay && there !== startView.current() && engine.ready) windows.leave(from)
+      return
+    }
+    if (!givesWay) {
+      if (path === undefined) return showLocalPages()
+      await openLocal()
+      const url = engine.ready && enginePath(path, originOf(engine.ready))
+      const opened = windows.lastUsed('local')
+      if (!url || !opened) throw new Error('the place did not open')
+      return windows.show(url, opened)
+    }
+    moving = from
+    // Whoever goes on without an account waits for no browser. Now, as the other place
+    // may take a while, and a sign-in that ends meanwhile would go with the window.
+    account?.givesUpExternal(from)
+    let window: BrowserWindow | undefined
+    // Closed meanwhile, or the app is on its way out.
+    const check = () => {
+      if (quitting || from.isDestroyed() || window?.isDestroyed()) throw new Error('the window is gone')
+    }
+    try {
+      let url: string | null
+      if (id === 'local') {
+        const ready = await engine.start()
+        engineVersion = ready.version
+        lastReason = ''
+        await moveStored(originOf(ready))
+        url = await enterUrl(ready)
+        if (path !== undefined) {
+          await ses.fetch(url)
+          url = enginePath(path, originOf(ready))
+        }
+      } else url = enginePath(path ?? '/', `${place.origin()}`)
+      check()
+      if (url === null) throw new Error('no such address')
+      window = windows.open(url, place, false, from, undefined, from)
+      // It has painted, so that nothing empty is seen of it.
+      const painted = new Promise<void>((resolve) => window!.once('ready-to-show', resolve))
+      await loaded(window, url)
+      await drawn(window, id === 'account' ? '#root > *' : undefined)
+      await Promise.race([painted, new Promise((resolve) => setTimeout(resolve, 1_000))])
+      check()
+    } catch (error) {
+      if (window && !window.isDestroyed()) window.destroy()
+      if (id === 'local') lastReason = error instanceof Error ? error.message : String(error)
+      throw error
+    } finally {
+      moving = undefined
+    }
+    windows.replace(from, window, canGo())
+    if (id === 'local') usedLocal()
+    windows.restore(place)
   }
 
   const host: BridgeHost = {
@@ -574,7 +821,7 @@ async function run(): Promise<void> {
       engine: engineVersion,
       bridge: bridgeVersion,
       os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux',
-      channel: app.isPackaged ? 'stable' : 'dev',
+      channel: app.isPackaged ? __BUILD__ : 'development',
     }),
     openExternal: (url) => shell.openExternal(url),
     openWindow: () => {},
@@ -585,7 +832,12 @@ async function run(): Promise<void> {
       settings.theme = mode
       save()
     },
-    placeName: () => s.thisComputer,
+    places: async () => {
+      const here = { id: 'local' as const, kind: 'local' as const, name: '', used: wasUsed() }
+      return account ? [here, { id: 'account', kind: 'account', name: '', used: await account.isSignedIn() }] : [here]
+    },
+    openPlace: () => Promise.reject(new Error('no window')),
+    showNotice: () => {},
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
     mayPopupMenu: () => false,
@@ -599,24 +851,76 @@ async function run(): Promise<void> {
     mayRestartToUpdate: () => false,
     restartToUpdate: () => void quit({ ask: true, restart: true }),
   }
-  const ofPlace = (place: Place | undefined): Partial<BridgeHost> =>
-    place?.id === 'account'
+  // From another program, which macOS leaves in front unless told otherwise.
+  const comeBack = (window: BrowserWindow) => {
+    if (process.platform === 'darwin') app.focus({ steal: true })
+    windows.focus(window)
+  }
+  const notices = new Notices({
+    show(notice, { clicked, gone }) {
+      if (!Notification.isSupported()) return { close: () => {} }
+      const shown = new Notification({ title: notice.title, body: notice.body })
+      shown.on('click', clicked)
+      shown.on('close', gone)
+      shown.show()
+      return { close: () => shown.close() }
+    },
+    inFront: (place) => {
+      const window = BrowserWindow.getFocusedWindow()
+      return window !== null && windows.placeOf(window.webContents)?.id === place
+    },
+    open(id, path) {
+      if (quitting) return
+      const place = id === 'local' ? local : account?.place
+      const url = place && enginePath(path, `${place.origin()}`)
+      if (!url) return
+      const window = windows.lastUsed(id)
+      if (!window) {
+        const opened = windows.open(url, place)
+        windows.showStart(opened, path)
+        return comeBack(opened)
+      }
+      comeBack(window)
+      // A file is a bare document, which hears nothing.
+      if (windows.file(window)) return void windows.show(url, window)
+      const { webContents } = window
+      const lead = () => !webContents.isDestroyed() && webContents.send(eventChannel, 'nav.open', { path })
+      if (webContents.isLoadingMainFrame()) webContents.once('did-finish-load', lead)
+      else lead()
+    },
+    isOpen: () => windows.list('account').length > 0,
+    ask: (path) => account?.read(path) ?? Promise.resolve(null),
+    words: (count) => (count === 1 ? s.noticeOne : s.noticeMany.replace('{count}', String(count))),
+  })
+  const chooseFor = (window: BrowserWindow) => (isFull: boolean) => exportFolder(window, s, root, isFull)
+  const ofPlace = (window: BrowserWindow, place = windows.placeOf(window.webContents)): Partial<BridgeHost> =>
+    account && place?.id === 'account'
       ? {
           origin: () => place.origin(),
-          placeKind: () => 'account',
-          placeName: () => s.yourAccount,
+          signIn: (again) => account.signIn(again),
+          finishSignIn: () => account.finishSignIn(),
+          external: (way) => account.external(way, pageIn(window, () => comeBack(window))),
+          renewSession: () => account.renewSession(),
+          watchNotices: (on, unread) => notices.watch(on, unread),
+          signOut: (keep, changes) => account.signOut(keep, changes, chooseFor(window)),
+          ...(account.copies ? { copies: { ...account.copies, export: (space) => account.copies!.export(space, chooseFor(window)) } } : {}),
         }
       : {}
   // The windows whose menu is open.
   const menuOpen = new WeakSet<BrowserWindow>()
   // What a call can do to the window it came from.
   const ofWindow = (window: BrowserWindow): Partial<BridgeHost> => ({
-    ...ofPlace(windows.placeOf(window.webContents)),
+    ...ofPlace(window),
+    openPlace: (id, path) => openPlace(window, id, path),
     openWindow: (url) => {
       const place = windows.placeOf(window.webContents)
       if (place) windows.openFrom(url, place, window)
     },
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
+    showNotice: (notice) => {
+      const place = windows.placeOf(window.webContents)
+      if (place) notices.show(place.id, notice)
+    },
     setTitleBar: (bar) => windows.setTitleBar(window, bar),
     pageSize: () => {
       const zoom = window.webContents.getZoomFactor()
@@ -641,7 +945,10 @@ async function run(): Promise<void> {
     showDownloads: (icon) => downloads.toggle(window, icon),
     mayRestartToUpdate: () => window.isFocused() && updateState().step === 'ready',
   })
-  const calls = callsOf(process.platform, noFrame)
+  const callsIn = (window: BrowserWindow | null) => {
+    const place = window && windows.placeOf(window.webContents)
+    return callsOf(process.platform, noFrame(place?.id ?? 'local'), place?.id !== 'account' ? 'local' : place.keepsSpaces ? 'copies' : 'account', account !== null)
+  }
   ipcMain.handle(channel, (event, name: unknown, payload: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     return handleCall(
@@ -651,7 +958,7 @@ async function run(): Promise<void> {
         topFrame: event.senderFrame !== null && event.senderFrame === event.sender.mainFrame,
         origin: event.senderFrame?.origin,
         underApi: isApi(event.senderFrame?.url ?? ''),
-        calls,
+        calls: callsIn(window),
       },
       name,
       payload,
@@ -683,6 +990,12 @@ async function run(): Promise<void> {
         s,
         {
           newWindow,
+          settings: () => {
+            const window = uncovered()
+            if (window) return window.webContents.send(eventChannel, 'menu.command', { id: 'preferences' })
+            // The menu may be there without a window.
+            if (!windows.current()) windows.openStart('/settings')
+          },
           saveFile: () => {
             const window = uncovered()
             if (window) windows.saveFile(window)
@@ -731,18 +1044,46 @@ async function run(): Promise<void> {
     ),
   )
 
+  // macOS: the icon in the Dock was clicked. It also says so as the app starts, and where a
+  // window is only out of sight the system brings it back.
+  let started = false
+  app.on('activate', () => {
+    if (started && !quitting && windows.list().length === 0) showLast()
+  })
+
   app.dock?.setMenu(Menu.buildFromTemplate([{ label: s.newWindow, click: newWindow }]))
   // Run from the sources, the program is Electron's, which is told where the app is.
   if (process.platform === 'win32') app.setUserTasks(jumpTasks(process.execPath, app.isPackaged ? [] : [app.getAppPath()], s))
 
   const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
-  const canSave = () => {
-    if (saveFile) saveFile.enabled = windows.file(windows.current()) !== null
+  const settingsItem = Menu.getApplicationMenu()?.getMenuItemById('settings')
+  // The pages that take the menu's commands.
+  const listening = new WeakSet<Electron.WebContents>()
+  const fitMenu = () => {
+    const window = windows.current()
+    if (saveFile) saveFile.enabled = windows.file(window) !== null
+    // (A window on its way out may have no contents any more.)
+    const contents = window?.isDestroyed() ? null : (window?.webContents as Electron.WebContents | null | undefined)
+    const place = windows.startPlace()
+    if (settingsItem)
+      settingsItem.enabled = settingsWork({
+        window: window !== undefined,
+        covered: window !== undefined && (window === startView.current() || crashView.covers(window)),
+        listens: Boolean(contents && listening.has(contents)),
+        opens: place?.id === 'account' ? account !== null && account.isKnown() : engine.ready !== undefined,
+      })
   }
   app.on('browser-window-created', (_event, window) => {
-    window.on('focus', canSave)
-    window.on('closed', canSave)
-    window.webContents.on('did-navigate', canSave)
+    window.on('focus', fitMenu)
+    // Once it is no longer one of the app's.
+    window.on('closed', () => setImmediate(fitMenu))
+    window.webContents.on('did-navigate', fitMenu)
+  })
+  ipcMain.on(commandsChannel, (event, listens: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame || !windows.owns(event.sender)) return
+    if (listens === true) listening.add(event.sender)
+    else listening.delete(event.sender)
+    fitMenu()
   })
 
   // --smoke-test: load the app, say so in one line, quit. late: only the time ran
@@ -773,17 +1114,25 @@ async function run(): Promise<void> {
       find: await finder.check(window),
       downloads: await downloads.check(window),
     }
-    report({ ok: true, engine: engineVersion, ms, views, ...page })
+    report({ ok: true, engine: engineVersion, arch: process.arch, ms, views, ...page })
     await quit({ ask: false })
   }
 
-  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), 60_000).unref()
+  if (smokeTest) setTimeout(() => smokeFailed('the app did not load in time', true), smokeSeconds * 1_000).unref()
   updates?.start()
   // The server's window never waits for the engine.
   if (account && !smokeTest) {
-    updates?.started()
-    return showAccount(account.place)
+    const inAccount = settings.lastPlace !== 'local'
+    // Also with this computer's pages in front: a sign-out may have to be ended.
+    await account.start()
+    started = true
+    if (inAccount) {
+      showAccount(account.place)
+      if (updates?.onTrial()) proveVersion(updates, account)
+      return
+    }
   }
+  started = true
   await openLocal()
   if (smokeTest && engine.ready) await smoke()
 }

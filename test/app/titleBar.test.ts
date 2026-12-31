@@ -1,6 +1,6 @@
 // A window without a title bar of its own: what the shell does for the page's
-// row. The page's part is Core's; the calls are made here by hand, so the
-// pinned engine need not have it.
+// row. The page's part is Core's; the calls are made here by hand, whichever
+// engine is pinned.
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import type { Page } from 'playwright-core'
@@ -32,7 +32,7 @@ const bar = (height: number) => ({ height, color: '#0a0a0a', symbolColor: '#fafa
 
 test('the window lists the calls of the title row and takes no call it does not list', async () => {
   assert.deepEqual(await listed(run.page), own)
-  assert.deepEqual(await run.page.evaluate(() => petalbookShell.events), ['app.focus', 'downloads.changed', 'update.changed'])
+  assert.deepEqual(await run.page.evaluate(() => petalbookShell.events), ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'update.changed'])
   assert.deepEqual(await smallest(run), [600])
   assert.equal(await call(run.page, 'titlebar.set', bar(55)), 'ok')
   assert.equal(await call(run.page, 'titlebar.set', bar(200)), 'denied')
@@ -44,7 +44,8 @@ const findBar = () =>
   run.electron.evaluate(({ BrowserWindow }) => {
     const views = BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children) as Electron.WebContentsView[]
     const view = views.find((v) => v.webContents?.getURL().endsWith('find.html'))
-    return view ? view.getBounds() : null
+    // Without the room its shadow has above it.
+    return view ? { y: view.getBounds().y + 6 } : null
   })
 
 test('the find bar is below the row and follows its height and the zoom', async () => {

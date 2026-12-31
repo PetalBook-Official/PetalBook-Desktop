@@ -1,7 +1,7 @@
 // What the engine is started with: its arguments, an environment built from an
 // allow-list, and the git it is given (apps.md §6.6). Pure functions.
 import { posix, win32, type PlatformPath } from 'node:path'
-import type { Lang } from './strings.ts'
+import { tagOf, type Lang } from './strings.ts'
 
 type Env = Record<string, string | undefined>
 
@@ -15,6 +15,10 @@ export interface GitProgram {
 export function engineArgs(root: string, port: number, git: string): string[] {
   return ['serve', '--data', root, '--listen', `127.0.0.1:${port}`, '--git', git, '--app-launch']
 }
+
+// The engine of an account (accountEngine.ts). It finds a free port itself, and
+// waits for one of an earlier run that is still at its end.
+export const accountArgs = (folder: string): string[] => ['account', '--dir', folder, '--listen', '127.0.0.1:0', '--app-launch', '--lock-wait', '15s']
 
 // The engine drops GIT_EXEC_PATH, so a git that was moved finds its helpers
 // (git-remote-https) only through PATH.
@@ -67,7 +71,7 @@ export function engineEnv(platform: NodeJS.Platform, caller: Env, lang: Lang, gi
     ...env,
     ...git.env,
     // Read by the engine since Core v0.3.0.
-    PETALBOOK_LANG: lang === 'zh' ? 'zh-CN' : 'en-US',
+    PETALBOOK_LANG: tagOf[lang],
     PETALBOOK_LOCK_WAIT: '15s',
   }
 }

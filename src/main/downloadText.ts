@@ -1,6 +1,6 @@
 // What a download is, and the words and the icon that tell it.
 import type { List, ListWords, Row, RowAction } from '../shared/downloads.ts'
-import type { Lang, Strings } from './strings.ts'
+import { tagOf, type Lang, type Strings } from './strings.ts'
 
 // Why one cannot go on: asked for again it may work, the app's disk is full, the
 // chosen place took nothing, or the app's own folder cannot be used.
@@ -141,7 +141,7 @@ export function rowOf(e: Entry, s: Strings, platform: NodeJS.Platform): Row {
     line: lineOf(e, s),
     actions: actionsOf(e).map((id) => ({ id, label: labels[id], name: fill(s.downloadAction, { action: labels[id], name: e.name }) })),
   }
-  if (e.restarted && e.state !== 'failed') row.note = s.downloadRestarted
+  if (e.restarted && unfinished(e.state) && e.state !== 'saving') row.note = s.downloadRestarted
   if (e.engineStopped === e.state) row.note = s.downloadEngineStopped
   if (e.state === 'saving') row.progress = null
   else if (unfinished(e.state)) row.progress = e.total > 0 ? Math.min(1, e.received / e.total) : null
@@ -154,7 +154,7 @@ export function listOf(entries: Iterable<Entry>, s: Strings, platform: NodeJS.Pl
 }
 
 export function wordsOf(lang: Lang, s: Strings): ListWords {
-  return { lang: lang === 'zh' ? 'zh-CN' : 'en', title: s.downloadsTitle, empty: s.downloadsEmpty, clear: s.downloadsClear, close: s.downloadsClose }
+  return { lang: tagOf[lang], title: s.downloadsTitle, empty: s.downloadsEmpty, clear: s.downloadsClear, close: s.downloadsClose }
 }
 
 export function quitWords(n: number, s: Strings): { message: string; detail: string; keep: string; quit: string } {

@@ -16,9 +16,11 @@ export const usualHeight = 55
 
 // Whether windows are made without a frame. Only a web that draws the row can
 // be used in one, as nothing else moves the window or opens the menu, so the
-// answer is core.json's. A run from the sources may try another engine.
-export function integrated(core: { titleBar: boolean }, run: { packaged: boolean; trial: boolean }): boolean {
-  return core.titleBar || (run.trial && !run.packaged)
+// answer is core.json's, for the interface it pins. A developer's own (own) draws
+// it. A run from the sources may be told either way.
+export function integrated(core: { titleBar: boolean }, run: { packaged: boolean; own: boolean; on: boolean; off: boolean }): boolean {
+  if (!run.packaged && run.off) return false
+  return core.titleBar || run.own || (run.on && !run.packaged)
 }
 
 // What the page's row needs free of the controls, in CSS px, and the most the
@@ -63,14 +65,28 @@ export const overlay = (bar: TitleBar, zoom: number) => ({
   symbolColor: bar.symbolColor,
 })
 
+// What cuts the corners of a page that lies over a window's own. macOS and Windows
+// cut the whole window. On Linux Chromium cuts the page of one without a frame,
+// by this much and not while it fills the screen, and no view above it.
+export const cornerRadius = (platform: NodeJS.Platform, integrated: boolean, fills: boolean): number =>
+  platform === 'linux' && integrated && !fills ? 8 : 0
+
 // macOS: its buttons are 16 px high.
 export const buttonPosition = (strip: number) => ({ x: 18, y: Math.round((strip - 16) / 2) })
 
 const findSize = { width: 360, height: 48 }
 
-// The find bar: at the right, below the title row where there is one.
+// The find bar: at the right, below the title row where there is one, with as
+// much room at the left in a window too narrow for it.
 export const findPlace = (width: number, strip: number): Rectangle => ({
-  x: Math.max(0, width - findSize.width - 16),
+  x: Math.max(16, width - findSize.width - 16),
   y: strip + 8,
-  ...findSize,
+  width: Math.min(findSize.width, width - 32),
+  height: findSize.height,
 })
+
+// Its view, with the room for the shadow that float.css leaves around it.
+export const findView = (width: number, strip: number): Rectangle => {
+  const bar = findPlace(width, strip)
+  return { x: bar.x - 12, y: bar.y - 6, width: bar.width + 24, height: bar.height + 18 }
+}

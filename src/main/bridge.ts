@@ -1,9 +1,13 @@
 // The main process's side of the bridge: the sender of every call and its
 // payload are checked here (apps.md §7.3).
 import type { Answer, CallName, ErrorCode } from '../shared/bridge.ts'
+import { type Changes, type Copy, Refusal } from './accountEngine.ts'
+import type { Begun, External, Finished, Renewed, Way } from './appSignIn.ts'
 import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
+import type { Notice } from './notices.ts'
+import { givenAgain, givenExternal } from './providerSignIn.ts'
 import type { TitleBar } from './titleBar.ts'
 
 export interface Sender {
@@ -27,6 +31,15 @@ export interface ShellInfo {
   channel: string
 }
 
+// One place, as the page is told of it. used: this computer's was opened before; in
+// a server's somebody is signed in.
+export interface PlaceEntry {
+  id: 'local' | 'account'
+  kind: 'local' | 'account'
+  name: string
+  used: boolean
+}
+
 export interface BridgeHost {
   // The engine's origin, or null while there is none.
   origin(): string | null
@@ -35,15 +48,40 @@ export interface BridgeHost {
   openWindow(url: string): void
   setTitle(title: string): void
   setTheme(mode: 'light' | 'dark' | 'system'): void
-  placeName(): string
+  // Has the system show it; a click leads the place of the calling window there.
+  showNotice(notice: Notice): void
+  places(): Promise<PlaceEntry[]>
+  // Shows the other place, at a path of the interface or its start page. Rejects when
+  // that cannot be, with every window as it was.
+  openPlace(id: PlaceEntry['id'], path?: string): Promise<void>
   // The icon of the downloads; who asks is taken to draw it.
   downloadsState(): Icon
   // Whether the window is in front.
   mayShowDownloads(): boolean
   // Opens or closes the list, below the icon when it is said where that is.
   showDownloads(icon: { x: number; y: number; width: number; height: number } | null): void
-  // Of the calling window; this computer's when not said.
-  placeKind?(): 'local' | 'account'
+  // Of a server's window: how the sign-in goes on, which the page draws, and
+  // never a credential.
+  signIn?(again: boolean): Promise<Begun>
+  finishSignIn?(): Promise<Finished>
+  // Through a provider, in the system's browser.
+  external?(way: Way): Promise<External>
+  renewSession?(): Promise<Renewed>
+  // Whether the person wants notices, and what the bell counts.
+  watchNotices?(on: boolean, unread: number): void
+  // Resolves when nobody is signed in there any more.
+  signOut?(keep: boolean, changes?: Changes): Promise<void>
+  // Of a server's window whose spaces can be kept on this device. They reject with
+  // a Refusal.
+  copies?: {
+    list(): Promise<Copy[]>
+    set(space: string, keep: boolean, sure: boolean): Promise<void>
+    export(space: string): Promise<void>
+    // Ends the sending of a sign-out that is under way.
+    cancelSignOut(): Promise<void>
+    // Starts the engine that stays stopped; resolves when it is there.
+    restart(): Promise<void>
+  }
   updateState(): UpdateState
   // Resolves when the look is over.
   checkForUpdate(): Promise<void>
@@ -61,6 +99,8 @@ export interface BridgeHost {
 }
 
 const maxTitle = 300
+// Of a notice, in UTF-16 units: 200 characters may be twice as many.
+const notice = { id: 100, title: 400, body: 400, path: 500 }
 
 class Denied extends Error {}
 
@@ -72,6 +112,14 @@ function exactly<K extends string>(payload: unknown, keys: K[]): Record<K, unkno
   const got = Object.keys(payload)
   if (got.length !== keys.length || got.some((k) => !keys.includes(k as K))) throw new Denied('The payload has the wrong fields.')
   return payload as Record<K, unknown>
+}
+
+// The id of a space.
+const maxSpace = 100
+
+function space(value: unknown): string {
+  if (typeof value !== 'string' || value === '' || value.length > maxSpace) throw new Denied('space must be the id of a space.')
+  return value
 }
 
 // fields returns the payload when it is an object of exactly these strings.
@@ -90,6 +138,11 @@ function nothing(payload: unknown): void {
   fields(payload, {})
 }
 
+function external(host: BridgeHost, way: Way | null): Promise<External> {
+  if (!way || !host.external) throw new Denied('provider must be the name of a provider, and the rest as it is described.')
+  return host.external(way)
+}
+
 const isColor = (v: unknown): v is string => typeof v === 'string' && v.length === 7 && /^#[0-9a-f]{6}$/i.test(v)
 const within = (v: unknown, max: number): v is number => typeof v === 'number' && v >= 0 && v <= max
 
@@ -99,6 +152,12 @@ function path(value: string, origin: string): string {
   return url
 }
 
+// An address of the interface in any place: no other site, and no answer of an API.
+function isPage(path: string): boolean {
+  const url = enginePath(path, 'http://place.invalid')
+  return url !== null && !/^\/(device\/)?api(\/|$)/.test(new URL(url).pathname)
+}
+
 const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: string) => unknown> = {
   'shell.info': (host, payload) => {
     nothing(payload)
@@ -106,8 +165,67 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
   },
   'places.list': (host, payload) => {
     nothing(payload)
-    const kind = host.placeKind?.() ?? 'local'
-    return [{ id: kind, kind, name: host.placeName() }]
+    return host.places()
+  },
+  'places.open': async (host, payload) => {
+    const says = typeof payload === 'object' && payload !== null && 'path' in payload
+    const { id, path } = says ? exactly(payload, ['id', 'path']) : { ...exactly(payload, ['id']), path: undefined }
+    if (id !== 'local' && id !== 'account') throw new Denied('id must be the id of a place.')
+    if (says && !(typeof path === 'string' && isPage(path))) throw new Denied('path must be an address of the interface.')
+    await host.openPlace(id, path as string | undefined)
+  },
+  'account.signIn': (host, payload) => {
+    const again = payload !== undefined && payload !== null && Object.keys(payload).length > 0 && exactly(payload, ['again']).again
+    if (typeof again !== 'boolean' || !host.signIn) throw new Denied('again must be true or false.')
+    return host.signIn(again)
+  },
+  'signin.finish': (host, payload) => {
+    nothing(payload)
+    return host.finishSignIn!()
+  },
+  'signin.external': (host, payload) => external(host, givenExternal(payload)),
+  'account.reauthenticate': (host, payload) => external(host, givenAgain(payload)),
+  'account.renew': async (host, payload) => {
+    nothing(payload)
+    return { result: await host.renewSession!() }
+  },
+  'account.signOut': async (host, payload) => {
+    const says = (key: string) => host.copies !== undefined && typeof payload === 'object' && payload !== null && key in payload
+    const { keep, changes, everything } = exactly(payload, ['keep' as const, ...(['changes', 'everything'] as const).filter(says)])
+    if (typeof keep !== 'boolean' || !host.signOut) throw new Denied('keep must be true or false.')
+    if (changes !== undefined && changes !== 'send' && changes !== 'export' && changes !== 'discard') throw new Denied('changes must be send, export or discard.')
+    if (says('everything') && (typeof everything !== 'boolean' || changes !== 'discard')) throw new Denied('everything must be true or false, beside discard.')
+    await host.signOut(keep, everything === true ? 'everything' : changes)
+  },
+  'account.signOut.cancel': async (host, payload) => {
+    nothing(payload)
+    await host.copies!.cancelSignOut()
+  },
+  'account.signOut.export': () => {
+    throw new Denied('This is not called.')
+  },
+  'account.signOut.everything': () => {
+    throw new Denied('This is not called.')
+  },
+  'copies.list': (host, payload) => {
+    nothing(payload)
+    return host.copies!.list()
+  },
+  'copies.set': async (host, payload) => {
+    const says = typeof payload === 'object' && payload !== null && 'sure' in payload
+    const got = says ? exactly(payload, ['space', 'keep', 'sure']) : { ...exactly(payload, ['space', 'keep']), sure: false }
+    if (typeof got.keep !== 'boolean' || typeof got.sure !== 'boolean') throw new Denied('keep and sure must be true or false.')
+    await host.copies!.set(space(got.space), got.keep, got.sure)
+  },
+  'copies.export': async (host, payload) => {
+    await host.copies!.export(space(exactly(payload, ['space']).space))
+  },
+  'engine.restart': async (host, payload) => {
+    nothing(payload)
+    await host.copies!.restart()
+  },
+  'account.signOut.keep': () => {
+    throw new Denied('This is not called.')
   },
   'link.openExternal': async (host, payload, origin) => {
     const { url } = fields(payload, { url: maxPath })
@@ -121,6 +239,17 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     const value = fields(payload, { path: maxPath, title: maxTitle })
     path(value.path, origin)
     host.setTitle(value.title)
+  },
+  'notify.show': (host, payload) => {
+    const { id, title, body, path } = fields(payload, notice)
+    if (!id || !title) throw new Denied('id and title must not be empty.')
+    if (!isPage(path)) throw new Denied('path must be an address of the interface.')
+    host.showNotice({ id, title, body, path })
+  },
+  'notify.watch': (host, payload) => {
+    const { on, unread } = exactly(payload, ['on', 'unread'])
+    if (typeof on !== 'boolean' || !Number.isInteger(unread) || (unread as number) < 0) throw new Denied('on must be true or false, and unread a count.')
+    host.watchNotices!(on, unread as number)
   },
   'theme.set': (host, payload) => {
     const { mode } = fields(payload, { mode: 6 })
@@ -184,6 +313,7 @@ export async function handleCall(host: BridgeHost, sender: Sender, name: unknown
     return { ok: true, value: await handlers[name as CallName](host, payload, origin) }
   } catch (error) {
     if (error instanceof Denied) return refuse('denied', error.message)
+    if (error instanceof Refusal) return refuse(error.code, 'The call failed.')
     // The system's message may hold paths; the page does not get it.
     return refuse('failed', 'The call failed.')
   }

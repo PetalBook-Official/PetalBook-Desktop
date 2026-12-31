@@ -6,6 +6,9 @@ import { app } from 'electron'
 import { dataRoot } from './settings.ts'
 
 export const smokeTest = app.commandLine.hasSwitch('smoke-test')
+// How long the app may take to load in it: --smoke-test=<seconds>, where the system
+// first has to translate every program (scripts/smoke.ts).
+export const smokeSeconds = Number(app.commandLine.getSwitchValue('smoke-test')) || 60
 
 export let root = ''
 export let rootProblem = ''
@@ -16,7 +19,7 @@ try {
     home: app.getPath('home'),
     env: process.env,
     override: app.commandLine.getSwitchValue('data-root'),
-    ...(__DEV_SERVER__ ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
+    ...(__BUILD__ === 'development' ? { names: { folder: 'PetalBook Dev', linux: 'petalbook-dev' } } : {}),
   })
   // Chromium's profile is kept apart from the person's pages; it also holds the
   // single-instance lock, so it is set before that is asked for.

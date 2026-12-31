@@ -135,9 +135,19 @@ async function fake(run: Run): Promise<void> {
 
 const inMain = <T>(run: Run, what: (f: Fakes) => T) => run.electron.evaluate((_electron, source) => (0, eval)(`(${source})`)((globalThis as unknown as { f: Fakes }).f), what.toString()) as Promise<T>
 
-async function start(t: TestContext, app: Trial = trial()) {
+// Runs before the app. While a page draws the icon the list does not open by itself. The
+// interface draws one when it draws the title row; here it is not told of downloads, so
+// that a page draws one only where a test asks for its state, which it does without a payload.
+const noIcon = `const { ipcMain } = require('electron')
+const handle = ipcMain.handle.bind(ipcMain)
+ipcMain.handle = (channel, answer) =>
+  handle(channel, (event, name, payload) => (name === 'downloads.state' && payload ? { ok: false, code: 'unsupported', message: 'not in this test' } : answer(event, name, payload)))`
+
+async function start(t: TestContext, app: Trial = trial(), switches: string[] = []) {
   t.after(app.clean)
-  const run = await app.launch()
+  const first = join(app.dir, 'first.cjs')
+  writeFileSync(first, noIcon)
+  const run = await app.launch({}, switches, first)
   await fake(run)
   // Never the account's own folder, which is where the dialog starts.
   const theirs = join(app.dir, 'Downloads')
@@ -156,10 +166,26 @@ async function start(t: TestContext, app: Trial = trial()) {
       f.asked.shift()!.answer(path === null ? { canceled: true, filePath: '' } : { canceled: false, filePath: path })
     }, path)
   }
-  const listPage = () => run.electron.windows().find((w) => w.url().endsWith('downloads.html') && !w.isClosed())
   const list = async (): Promise<Page> => {
-    await until(() => listPage() !== undefined, 'the list')
-    const page = listPage()!
+    // A list that has closed is off its window at once, and its page may still be
+    // there for seconds: the page is that of the view on a window.
+    let page: Page | undefined
+    await until(async () => {
+      const id = await run.electron.evaluate(async ({ BrowserWindow }) => {
+        const views = BrowserWindow.getAllWindows().flatMap((w) => w.contentView.children as Electron.WebContentsView[])
+        const contents = views.find((v) => v.webContents?.getURL().endsWith('downloads.html'))?.webContents
+        if (!contents) return null
+        return contents.executeJavaScript(`globalThis.listId = ${contents.id}`).catch(() => null) as Promise<number | null>
+      })
+      if (id === null) return false
+      for (const one of run.electron.windows().filter((w) => w.url().endsWith('downloads.html') && !w.isClosed()).reverse()) {
+        if ((await one.evaluate(() => (globalThis as { listId?: number }).listId).catch(() => null)) !== id) continue
+        page = one
+        return true
+      }
+      return false
+    }, 'the list')
+    if (!page) assert.fail('no list')
     await page.locator('#card.ready').waitFor()
     return page
   }
@@ -177,7 +203,7 @@ async function start(t: TestContext, app: Trial = trial()) {
           .map((v) => ({ window: w.id, bounds: v.getBounds() })),
       ),
     )
-  return { app, run, main, theirs, parts, download, asked, choose, listPage, list, menu, views }
+  return { app, run, main, theirs, parts, download, asked, choose, list, menu, views }
 }
 
 const row = (list: Page, name: string) => list.locator('li:not([inert])').filter({ has: list.locator(`.name[title="${name}"]`) })
@@ -218,7 +244,8 @@ test('a file from the engine is saved where the dialog says', async (t) => {
   assert.equal(dialog!.title, 'Save As')
   // Linux asks about replacing a file only when told to.
   assert.deepEqual(dialog!.properties, ['showOverwriteConfirmation'])
-  assert.match(dialog!.path, /data-[0-9a-f]{8}\.bin$/)
+  // Core up to v0.3.0 puts part of the file's hash into the name.
+  assert.match(dialog!.path, /data(-[0-9a-f]{8})?\.bin$/)
   const target = join(app.dir, 'saved.bin')
   await choose(target)
   await until(() => holds(target, 'the bytes'), 'the saved file').catch(async (error: Error) => {
@@ -367,7 +394,7 @@ test('a connection that drops: the list opens without taking the keyboard, and R
   await until(listFocused, 'the list with the keyboard')
 })
 
-test('no ranges, and a file that changed: it starts again and says so', async (t) => {
+test('no ranges, and a file that changed: it starts again, and says so until it is done', async (t) => {
   const { app, download, choose, list } = await start(t)
   const serve = await files(t)
   const plain = serve('plain.bin', { dropAt: 100_000 })
@@ -375,10 +402,13 @@ test('no ranges, and a file that changed: it starts again and says so', async (t
   await choose(join(app.dir, 'plain.bin'))
   const page = await list()
   await says(page, 'plain.bin', /^Connection lost\. Continuing starts from the beginning$/)
-  plain.file.away = false
+  const note = (name: string) => row(page, name).locator('.note').innerText()
+  Object.assign(plain.file, { away: false, holdAt: 50_000 })
   await press(page, 'plain.bin', 'Resume')
+  await until(async () => (await note('plain.bin')) === 'This file cannot be continued, so it started again', 'the note')
+  plain.release()
   await says(page, 'plain.bin', /^Done · 200 KB$/)
-  assert.equal(await row(page, 'plain.bin').locator('.note').innerText(), 'This file cannot be continued, so it started again')
+  assert.equal(await note('plain.bin'), '')
   assert.equal(holds(join(app.dir, 'plain.bin'), plain.file.body), true)
 
   const changed = serve('changed.bin', { etag: '"1"', ranges: true, dropAt: 100_000 })
@@ -386,10 +416,22 @@ test('no ranges, and a file that changed: it starts again and says so', async (t
   await choose(join(app.dir, 'changed.bin'))
   await says(page, 'changed.bin', /^Connection lost$/)
   const body = Buffer.from('y'.repeat(200_000))
-  Object.assign(changed.file, { away: false, etag: '"2"', body })
+  Object.assign(changed.file, { away: false, etag: '"2"', body, holdAt: 50_000 })
   await press(page, 'changed.bin', 'Resume')
+  await until(async () => (await note('changed.bin')) === 'This file cannot be continued, so it started again', 'the note')
+  // Cut once more, short of where it was the first time, and this time continued.
+  changed.file.away = true
+  changed.file.held.splice(0)[0]!.response.destroy()
+  await says(page, 'changed.bin', /^Connection lost$/)
+  Object.assign(changed.file, { away: false, holdAt: 150_000 })
+  await press(page, 'changed.bin', 'Resume')
+  await until(() => changed.file.held.length === 1, 'the rest asked for')
+  assert.equal(changed.file.asked.at(-1), 'bytes=50000-')
+  await until(async () => (await note('changed.bin')) === '', 'the note gone', 5_000)
+  await page.waitForTimeout(1_500)
+  assert.equal(await note('changed.bin'), '', 'the note came back')
+  changed.release()
   await says(page, 'changed.bin', /^Done/)
-  assert.equal(await row(page, 'changed.bin').locator('.note').innerText(), 'This file cannot be continued, so it started again')
   assert.equal(holds(join(app.dir, 'changed.bin'), body), true)
 })
 
@@ -476,7 +518,8 @@ test('cancel leaves nothing anywhere, and a file to be replaced stays', async (t
   assert.equal(parts().length, 1)
   await press(page, 'slow.bin', 'Cancel')
   await until(async () => (await page.locator('li:not([inert])').count()) === 0, 'the row gone')
-  assert.deepEqual(parts(), [])
+  // Chromium deletes it, a moment after the row.
+  await until(() => parts().length === 0, 'the unfinished file gone')
   await until(() => slow.file.closed === 1, 'the request ended')
   assert.equal(existsSync(join(app.dir, 'slow.bin')), false)
 
@@ -742,7 +785,7 @@ test('a list that opens by itself while the card of a stop is shown lies beneath
 })
 
 test('the list from the icon: its place, the second press, and places that are none', async (t) => {
-  const { run, main, list, views } = await start(t)
+  const { run, main, list, views } = await start(t, trial(), ['--system-title-bar'])
   await skipWelcome(run.page)
   const front = (focused: boolean) => run.electron.evaluate(({ BrowserWindow }, [main, focused]) => (BrowserWindow.fromId(main as number)!.isFocused = () => focused as boolean), [main, focused])
   const size = () => run.electron.evaluate(({ BrowserWindow }, main) => BrowserWindow.fromId(main)!.getContentSize() as [number, number], main)
@@ -1298,6 +1341,11 @@ async function holdPage(run: Run): Promise<void> {
   })
   // The page needs a gesture before its refusal counts.
   await run.page.locator('h1').first().click({ force: true })
+  // Chromium closes a page that does not refuse within about half a second, so one
+  // that is still busy with its start would go unasked.
+  await run.page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) await new Promise<void>((resolve) => requestIdleCallback(() => setTimeout(resolve, 100), { timeout: 5_000 }))
+  })
 }
 
 for (const end of ['kept', 'gone', 'the system ends the session']) {
@@ -1576,6 +1624,8 @@ test('the find bar and the list are at 1 when they open again', async (t) => {
   assert.equal(await zoomOf(run, 'find.html', 1.5), 1.5)
   await bar()!.locator('#text').press('Escape').catch(() => {})
   await until(async () => (await zoomOf(run, 'find.html')) === 0, 'the bar gone')
+  // Also from the windows Playwright knows, or the next one found is the old one.
+  await until(() => bar() === undefined, 'the bar closed')
   await openBar()
   await until(async () => (await zoomOf(run, 'find.html')) === 1, 'the bar at 1')
   await bar()!.locator('#text').press('Escape').catch(() => {})
@@ -1827,7 +1877,9 @@ test('the list that is not from the icon stays below the find bar', async (t) =>
   const bar = () =>
     run.electron.evaluate(({ BrowserWindow }) => {
       const all = BrowserWindow.getAllWindows()[0]!.contentView.children as Electron.WebContentsView[]
-      return all.find((v) => v.webContents?.getURL().endsWith('find.html'))?.getBounds()
+      const view = all.find((v) => v.webContents?.getURL().endsWith('find.html'))?.getBounds()
+      // Without the room for its shadow.
+      return view && { y: view.y + 6, height: view.height - 18 }
     })
   // The list that opens by itself leaves the keyboard alone, so it stays open
   // while the bar is used.
@@ -2095,7 +2147,8 @@ for (const left of [1, 0]) {
     assert.deepEqual(await inMain(run, (f) => f.boxes.map((b) => b.message)), ['2 downloads are not finished.', '1 download is not finished.'])
     await run.electron.evaluate(() => void (globalThis as unknown as { f: Fakes }).f.boxes.shift())
     await answerBox(run, 0)
-    assert.equal(parts().length, 1)
+    // The file of the one that was forgotten goes a moment later on Windows, which holds it while it is being closed.
+    await until(() => parts().length === 1, 'its file gone')
   })
 }
 

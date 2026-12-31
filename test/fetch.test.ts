@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import { download, unpack } from '../scripts/archive.ts'
-import { engineAsset, gitAsset, keepEngine, keepGit, parseTarget, readPins } from '../scripts/pins.ts'
+import { engineAsset, gitAsset, keepEngine, keepGit, parseTarget, readPins, webAsset } from '../scripts/pins.ts'
 import { tarGz } from './tar.ts'
 
 const temps: string[] = []
@@ -84,7 +84,7 @@ test('download: a mismatch is refused and not cached; a cached good file is not 
 test('file names follow core.json when its version changes', () => {
   const next = {
     core: 'v9.8.7',
-    titleBar: true,
+    titleBar: true, accountEngine: false,
     release: 'https://github.com/PetalBook-Official/PetalBook-Core/releases/tag/v9.8.7',
     sha256: { 'petalbook-engine-v9.8.7-darwin-arm64.tar.gz': 'a'.repeat(64) },
   }
@@ -105,6 +105,13 @@ test('the current pins name an engine for every target and git for macOS and Win
       assert.match(engineAsset(core, t).sha256, /^[0-9a-f]{64}$/)
       assert.equal(gitAsset(git, t) === null, os === 'linux')
     }
+})
+
+test('the current pins take the interface with the official defaults, and say what that Core can do', () => {
+  const { core } = readPins()
+  assert.equal(webAsset(core).name, `petalbook-web-official-${core.core}.tar.gz`)
+  // Core v0.4.0 draws the window's title row, and its engine keeps spaces of a server.
+  assert.deepEqual([core.titleBar, core.accountEngine], [true, true])
 })
 
 test('what is kept of the engine and of git', () => {

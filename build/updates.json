@@ -1,1 +1,5 @@
-{ "address": null, "keys": [] }
+{
+  "address": "https://updates.petalbook.app/desktop",
+  "second": "https://github.com/PetalBook-Official/PetalBook-Desktop/releases",
+  "keys": ["TDjsVUaipQUHCbdScjoHIsbfZiYP/+hg2TdbhrUe6oI=", "FKX6QqK//fkKUcVY6SHQ7uxB7mNf49KxDzsXRul6u4Q="]
+}

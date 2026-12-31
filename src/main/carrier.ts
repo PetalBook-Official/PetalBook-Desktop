@@ -6,7 +6,9 @@ import { net, type Session } from 'electron'
 import { readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { answerHeaders, fileFor, fileHeaders, httpOnly, mayCall, route } from './carrierRules.ts'
+import { secretHeader, sessionIn } from './appSignIn.ts'
+import type { PageAnswer, PageRequest } from './engineCalls.ts'
+import { answerHeaders, fileFor, fileHeaders, httpOnly, makesSession, mayCall, route, untilTheEnd, withoutCookies } from './carrierRules.ts'
 import { type Asked, Requests } from './requests.ts'
 
 // The release check looks for this name in a packaged app.
@@ -34,25 +36,91 @@ function fetchHeaders(type: string | undefined): [mode: string, dest: string] {
   return type === 'image' ? ['no-cors', 'image'] : ['cors', 'empty']
 }
 
-export function carry(ses: Session, { origin, webRoot }: { origin: string; webRoot: string }): { idle(limit: number): Promise<void> } {
+export interface Carrier {
+  // Resolves when no write is on its way to the server.
+  idle(limit: number): Promise<void>
+  // Whether the server owes a page an answer.
+  isAwaited(): boolean
+  // No answer to a request made until now sets a cookie any more.
+  seal(): void
+}
+
+// The app's sign-in, as far as the page's requests are part of it (appSignIn.ts).
+export interface Signs {
+  // The name of the session's cookie.
+  cookie: string
+  // What goes with the page's requests; null: nothing.
+  secret(): string | null
+  // Whether a request that makes a session is held back.
+  refuses(): boolean
+  // The server gives the page a session. Returns whether it may be there.
+  gives(value: string, secret: string | null): boolean
+}
+
+export interface Carried {
+  origin: string
+  webRoot: string
+  signs: Signs
+  // The spaces kept on this device: a word when nothing answers for them now.
+  device?: ((request: PageRequest) => Promise<PageAnswer | 'closed' | 'stopped'>) | undefined
+  // Whether the server has answered.
+  reached(isThere: boolean): void
+}
+
+export function carry(ses: Session, { origin, webRoot, signs, device, reached }: Carried): Carrier {
   const scheme = new URL(origin).protocol.slice(0, -1)
   // Read once: no path of a request can name a file outside this list.
   const files = filesBelow(webRoot)
   if (!files.has('index.html')) throw new Error(`${name}: ${webRoot} holds no interface`)
   const requests = new Requests()
   const writes = new Set<Promise<unknown>>()
+  let awaited = 0
+
+  // Those made before the last sign-out, the carrier's own among them: the
+  // server renews the cookie of a session now and then, and such an answer may
+  // come after the person has signed out.
+  const open = new Set<number>()
+  const sealed = new Set<number>()
+  // Those that may change something, from the moment they are seen. On a busy computer
+  // the handler is called a while later, and the page that made one may have gone:
+  // its request then names no page.
+  const seen = new Set<number>()
+  // The secret that each request was sent with.
+  const secrets = new Map<number, string>()
 
   ses.webRequest.onBeforeRequest((details, callback) => {
+    open.add(details.id)
+    if (!reading.has(details.method)) seen.add(details.id)
     // The page's own requests, not those the carrier makes for them.
     if (details.webContentsId !== undefined && details.url.startsWith(`${scheme}:`))
       requests.began(details.id, details.method, details.url, details.resourceType)
     callback({})
   })
-  ses.webRequest.onCompleted((details) => requests.ended(details.id, false))
-  ses.webRequest.onErrorOccurred((details) => requests.ended(details.id, true))
-  ses.webRequest.onHeadersReceived((details, callback) =>
-    callback(details.responseHeaders ? { responseHeaders: httpOnly(details.responseHeaders) } : {}),
-  )
+  const ended = (id: number, failed: boolean) => {
+    open.delete(id)
+    sealed.delete(id)
+    seen.delete(id)
+    secrets.delete(id)
+    requests.ended(id, failed)
+  }
+  ses.webRequest.onCompleted((details) => ended(details.id, false))
+  ses.webRequest.onErrorOccurred((details) => ended(details.id, true))
+  ses.webRequest.onBeforeSendHeaders((details, callback) => {
+    const secret = details.webContentsId === undefined ? details.requestHeaders[secretHeader] : undefined
+    if (secret) secrets.set(details.id, secret)
+    callback({})
+  })
+  // Before a session is among the cookies it is known whether it is one of a
+  // sign-in that is not finished.
+  const received = (id: number, given: Record<string, string[]>): Record<string, string[]> => {
+    if (sealed.has(id)) return withoutCookies(given)
+    const secret = secrets.get(id) ?? null
+    const cookies = Object.entries(given).flatMap(([name, values]) => (name.toLowerCase() === 'set-cookie' ? values : []))
+    const session = cookies.map((c) => sessionIn(c, signs.cookie, 0)).findLast((s) => s !== null)
+    if (session && !signs.gives(session.value, secret)) return withoutCookies(given)
+    return httpOnly(session && secret !== null ? Object.fromEntries(Object.entries(given).map(([name, values]) => [name, name.toLowerCase() === 'set-cookie' ? values.map(untilTheEnd) : values])) : given)
+  }
+  ses.webRequest.onHeadersReceived((details, callback) => callback(details.responseHeaders ? { responseHeaders: received(details.id, details.responseHeaders) } : {}))
 
   // A body of any length, sent on as it is read. The answer to an upload is
   // small, and is read whole.
@@ -118,6 +186,11 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
     headers.set('origin', origin)
     headers.set('sec-fetch-mode', mode)
     headers.set('sec-fetch-dest', dest)
+    // Never the page's own words for these.
+    headers.delete('authorization')
+    headers.delete(secretHeader)
+    const secret = signs.secret()
+    if (secret !== null && mode !== 'navigate') headers.set(secretHeader, secret)
     let body: Buffer<ArrayBuffer> | undefined
     const reader = request.body?.getReader()
     if (reader) {
@@ -146,21 +219,60 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
     return answer(response.status, response.statusText, response.headers, request.method === 'HEAD' ? null : response.body)
   }
 
+  const underWay = (sent: Promise<unknown>) => {
+    writes.add(sent)
+    void sent.finally(() => writes.delete(sent)).catch(() => {})
+  }
+
+  // What the engine of the account answers. Only to the page's own requests: no
+  // address of it is ever a page or a frame. Without PetalBook-API there was no
+  // answer, and a write may or may not have been made.
+  async function kept(request: Request, asked: Asked | undefined): Promise<Response> {
+    const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
+    // The last write of a page of ours that has gone meanwhile. Nobody is told the answer.
+    const isLast = !asked && !reading.has(request.method) && initiator === origin
+    if (!isLast && (!asked || asked.type === 'mainFrame' || asked.type === 'subFrame')) return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
+    if (!mayCall(initiator, origin)) return new Response(null, { status: 403 })
+    const none = (error: string) => Response.json({ error }, { status: 503, headers: { 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
+    if (!device) return none('closed')
+    const { pathname, search } = new URL(request.url)
+    const ask = async () => {
+      const body = request.body ? Buffer.from(await request.arrayBuffer()) : null
+      const signal = asked?.signal ?? new AbortController().signal
+      signal.throwIfAborted()
+      return device({ method: request.method, path: `${pathname}${search}`, headers: request.headers, body, signal })
+    }
+    const sent = ask()
+    if (!reading.has(request.method)) underWay(sent)
+    try {
+      const given = await sent
+      if (isLast) return new Response(null, { status: 204 })
+      return typeof given === 'string' ? none(given) : answer(given.status, '', given.headers, request.method === 'HEAD' ? null : given.body)
+    } catch {
+      return none('closed')
+    }
+  }
+
   async function server(request: Request, asked: Asked | undefined): Promise<Response> {
     // A request nothing is known of is taken for a page.
     const page = !asked || asked.type === 'mainFrame' || asked.type === 'subFrame'
     const initiator = (request as Request & { initiatorOrigin?: string }).initiatorOrigin
     if (!mayCall(initiator, origin)) return new Response(null, { status: 403 })
+    // As the server says it.
+    if (makesSession(request.method, request.url) && signs.refuses()) return Response.json({ error: 'signin_expired' }, { status: 409, headers: { 'petalbook-api': '1', 'cache-control': 'no-store', 'content-disposition': 'attachment' } })
     const sent = forward(request, asked)
-    if (!reading.has(request.method)) {
-      writes.add(sent)
-      void sent.finally(() => writes.delete(sent)).catch(() => {})
-    }
+    if (!reading.has(request.method)) underWay(sent)
+    awaited++
     try {
-      return await sent
+      const answered = await sent
+      reached(true)
+      return answered
     } catch {
+      if (!asked?.signal.aborted) reached(false)
       // A page that cannot be had leaves the one that is there.
       return page ? new Response(null, { status: 204 }) : Response.error()
+    } finally {
+      awaited--
     }
   }
 
@@ -196,8 +308,11 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
     switch (route(request.url, origin)) {
       case 'server':
         return server(request, asked)
+      case 'closed':
+        // A page that cannot be had leaves the one that is there.
+        return new Response(null, { status: asked?.type === 'mainFrame' ? 204 : 403 })
       case 'device':
-        return Response.json({ error: 'not_available' }, { status: 503, headers: { 'content-disposition': 'attachment' } })
+        return kept(request, asked)
       case 'file':
         return file(request)
       case 'foreign':
@@ -207,7 +322,11 @@ export function carry(ses: Session, { origin, webRoot }: { origin: string; webRo
 
   return {
     async idle(limit) {
-      for (let waited = 0; writes.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
+      for (let waited = 0; writes.size + seen.size > 0 && waited < limit; waited += 50) await new Promise((r) => setTimeout(r, 50))
+    },
+    isAwaited: () => awaited > 0,
+    seal() {
+      for (const id of open) sealed.add(id)
     },
   }
 }

@@ -1,38 +1,56 @@
-:root {
-  color-scheme: light dark;
-  font: 13px system-ui, sans-serif;
-}
-body {
-  margin: 0;
-  height: 46px;
+/* The find bar, on the surface of float.css. */
+#bar {
+  height: 48px;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  border: 1px solid light-dark(#d4d4d4, #404040);
-  background: light-dark(#ffffff, #171717);
-  color: light-dark(#171717, #f5f5f5);
+  gap: 2px;
+  padding: 0 9px 0 8px;
 }
+/* Core's field (components/ui/input.tsx). */
 input {
   flex: 1;
+  box-sizing: border-box;
   min-width: 0;
+  height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--input);
+  border-radius: 10px;
+  outline: none;
   font: inherit;
-  padding: 5px 8px;
-}
-span {
-  min-width: 42px;
-  text-align: center;
-  opacity: 0.7;
-}
-button {
-  font: inherit;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+  background: light-dark(transparent, oklch(1 0 0 / 4.5%));
   color: inherit;
 }
-button:hover {
-  background: light-dark(#f0f0f0, #2a2a2a);
+input::placeholder {
+  color: var(--quiet);
+}
+input:focus {
+  border-color: var(--ring);
+}
+/* The ring is the keyboard's: not after a press (find.ts). */
+:root:not([data-pointed]) input:focus {
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 50%, transparent);
+}
+#count {
+  min-width: 48px;
+  padding: 0 4px;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--quiet);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #bar {
+    animation: arrive 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  input {
+    transition:
+      border-color 150ms,
+      box-shadow 150ms;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
 }

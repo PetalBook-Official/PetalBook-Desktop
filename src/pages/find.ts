@@ -4,11 +4,22 @@ declare const petalbookFind: {
   next(text: string): Promise<void>
   previous(text: string): Promise<void>
   close(): Promise<void>
+  gone(): Promise<void>
+  onLeave(handler: () => void): void
   onFound(handler: (active: number, total: number) => void): void
 }
 
 const element = (id: string) => document.getElementById(id) as HTMLElement
 const input = element('text') as HTMLInputElement
+
+petalbookFind.onLeave(() => {
+  const bar = element('bar')
+  bar.inert = true
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return void petalbookFind.gone()
+  // From where it stands, also on its way in.
+  const away = bar.animate([{ opacity: 0, translate: '0 -8px' }], { duration: 150, easing: 'ease-out', fill: 'forwards' })
+  void away.finished.then(() => petalbookFind.gone())
+})
 
 void petalbookFind.info().then((s) => {
   input.placeholder = s.placeholder
@@ -30,5 +41,11 @@ input.addEventListener('keydown', (event) => {
 element('previous').addEventListener('click', () => void petalbookFind.previous(input.value))
 element('next').addEventListener('click', () => void petalbookFind.next(input.value))
 element('close').addEventListener('click', () => void petalbookFind.close())
+
+// After a press the field keeps its border and has no ring, as in Core
+// (lib/focusRing).
+const root = document.documentElement
+addEventListener('pointerdown', () => root.setAttribute('data-pointed', ''), true)
+addEventListener('keydown', (event) => event.key === 'Tab' && root.removeAttribute('data-pointed'), true)
 
 export {}

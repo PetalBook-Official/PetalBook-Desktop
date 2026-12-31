@@ -8,6 +8,9 @@ export interface CorePin {
   // Whether this release's web app draws the window's title row (apps.md §7.5).
   // With false every window keeps the system's frame.
   titleBar: boolean
+  // Whether its engine keeps spaces of a server on this device ("petalbook-engine
+  // account"). With false the app's windows of a server have no such calls.
+  accountEngine: boolean
   sha256: Record<string, string>
 }
 
@@ -49,9 +52,15 @@ function downloadBase(release: string): string {
   return release.replace('/releases/tag/', '/releases/download/')
 }
 
-// The interface, for the development build.
+const officialWeb = (core: CorePin) => `petalbook-web-official-${core.core}.tar.gz`
+
+// Whether core.json names the interface with the official server's defaults. Core v0.3.0
+// has none; a release of the app needs it.
+export const hasOfficialWeb = (core: CorePin): boolean => Boolean(core.sha256[officialWeb(core)])
+
+// The interface of the server's pages: that one, or without it the one for any server.
 export function webAsset(core: CorePin): Asset {
-  const name = `petalbook-web-${core.core}.tar.gz`
+  const name = hasOfficialWeb(core) ? officialWeb(core) : `petalbook-web-${core.core}.tar.gz`
   const sha256 = core.sha256[name]
   if (!sha256) throw new Error(`core.json has no SHA-256 for ${name}`)
   return { name, sha256, url: `${downloadBase(core.release)}/${name}` }

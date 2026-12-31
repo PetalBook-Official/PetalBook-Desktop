@@ -26,6 +26,13 @@ export interface Settings {
   windows?: SavedWindow[]
   // The app's theme as its pages last told it, for what the shell shows first.
   theme?: 'light' | 'dark' | 'system'
+  // The pages of this computer were opened.
+  // false: its engine ran before anybody did, to prove a new version.
+  local?: boolean
+  // Where the app starts, in a build that has a server's place.
+  lastPlace?: 'local' | 'account'
+  // Whose pages the windows of the account were on (ofServer.ts).
+  server?: string
 }
 
 // More than these are not brought back.
@@ -49,6 +56,10 @@ export function dataRoot(where: {
     return where.override
   }
   const names = where.names ?? { folder: 'PetalBook', linux: 'petalbook' }
+  // Never the folder that a company's Windows copies to a server at each sign-out:
+  // the pages are too large for that, and those of an account may not leave.
+  const local = where.env['LOCALAPPDATA']
+  if (where.platform === 'win32') return join(local && isAbsolute(local) ? local : join(where.home, 'AppData', 'Local'), names.folder)
   if (where.platform !== 'linux') return join(where.appData, names.folder)
   const xdg = where.env['XDG_DATA_HOME']
   return join(xdg && isAbsolute(xdg) ? xdg : join(where.home, '.local', 'share'), names.linux)
@@ -90,6 +101,10 @@ export function loadSettings(file: string): Settings | null {
   if (Array.isArray(windows)) settings.windows = windows.map(readWindow).filter((w) => w !== undefined).slice(0, maxWindows)
   const theme = value['theme']
   if (theme === 'light' || theme === 'dark' || theme === 'system') settings.theme = theme
+  if (typeof value['local'] === 'boolean') settings.local = value['local']
+  const last = value['lastPlace']
+  if (last === 'local' || last === 'account') settings.lastPlace = last
+  if (typeof value['server'] === 'string') settings.server = value['server']
   return settings
 }
 

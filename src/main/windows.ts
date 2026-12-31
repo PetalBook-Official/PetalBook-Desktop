@@ -1,8 +1,8 @@
 // The app's windows: how they are made, where they may go and how they close.
 import { app, BrowserWindow, Menu, nativeTheme, screen, type Session, shell, type WebContents, type WebPreferences } from 'electron'
 import { join } from 'node:path'
-import { accountArgument, eventChannel, integratedArgument } from '../shared/bridge.ts'
-import { closeWindows } from './closing.ts'
+import { accountArgument, copiesArgument, eventChannel, integratedArgument, twoPlacesArgument } from '../shared/bridge.ts'
+import { type Closable, closeWindows } from './closing.ts'
 import { isApi } from './carrierRules.ts'
 import { classify, enginePath, fileName } from './navigation.ts'
 import { contextTemplate } from './menu.ts'
@@ -33,12 +33,22 @@ export function filledIn(contents: WebContents, expression: string): Promise<str
   })`)
 }
 
+// Asks a page as Chromium does before it closes, with the same event. The page may take
+// its time, and need not have been clicked for its refusal to count.
+const mayGo = `(() => {
+  const event = new Event('beforeunload', { cancelable: true })
+  dispatchEvent(event)
+  return !event.defaultPrevented
+})()`
+
 // Whose pages a window shows: this computer's, or those of a server.
 export interface Place {
   id: 'local' | 'account'
   session: Session
   // Also while what serves it is down.
   origin(): string | null
+  // Its spaces can be kept on this device.
+  keepsSpaces?: boolean
 }
 
 export interface WindowsHost {
@@ -48,17 +58,23 @@ export interface WindowsHost {
   account: Place | undefined
   strings: Strings
   // Whether the page draws the title row (titleBar.ts).
-  integrated: boolean
+  integrated(place: Place['id']): boolean
   // A window's title row became higher or lower.
   titleBarMoved(window: BrowserWindow): void
   // Where the windows were, the one last used first.
   savedPlaces(): SavedWindow[]
-  savePlaces(places: SavedWindow[]): void
+  // last: whose window was used last.
+  savePlaces(places: SavedWindow[], last: Place['id']): void
+  // The app goes on without a window (closing.ts).
+  staysOpen: boolean
+  // The last window has gone, and the app goes on.
+  emptied(): void
   // The last window is being closed: the whole app quits.
   quit(): void
   // A window is about to be asked to close.
   closingOne(window: BrowserWindow): void
-  ask(window: BrowserWindow): Promise<'keep' | 'quit'>
+  // silent: its page gave no answer, and had not told of text before.
+  ask(window: BrowserWindow, silent: boolean): Promise<'keep' | 'quit'>
   // The window's own process died. 'wait': something else loads it again.
   pageGone(window: BrowserWindow): Promise<'reload' | 'close' | 'wait'>
   // A key was pressed in a page.
@@ -73,8 +89,15 @@ export class Windows {
   private readonly all = new Set<BrowserWindow>()
   private readonly places = new Map<BrowserWindow, Place>()
   private readonly closing = new Set<BrowserWindow>()
-  // The last window, asked to close: the app decides whether it goes. Apart
-  // from closing, which lets the next close through.
+  // Of those, the ones whose page has let them go: the next close goes through.
+  private readonly going = new Set<BrowserWindow>()
+  // The questions that are open, each on its window.
+  private readonly questions = new Map<BrowserWindow, Promise<'keep' | 'quit'>>()
+  // The pages that have not answered yet whether their window may go.
+  private readonly silent = new Set<WebContents>()
+  // All are being closed; true once they are.
+  private closingAll: Promise<boolean> | undefined
+  // The last window, asked to close: the app decides whether it goes.
   private readonly last = new Set<BrowserWindow>()
   // The pages that said they hold text the engine does not have yet.
   private readonly unsent = new Set<WebContents>()
@@ -88,6 +111,8 @@ export class Windows {
   private earlier: SavedWindow[]
   // Where a window is to open its page again; until it has.
   private readonly paths = new Map<BrowserWindow, string>()
+  // To be maximized when they are first shown.
+  private readonly toMaximize = new WeakSet<BrowserWindow>()
   // The app starts again at once: the pages are kept with the places.
   private withPages = false
   // While the app closes its windows, what was saved stays.
@@ -95,7 +120,8 @@ export class Windows {
   private saving: NodeJS.Timeout | undefined
   // The window each one was asked from.
   private readonly openers = new WeakMap<BrowserWindow, BrowserWindow>()
-  // The place of the window that went last.
+  // The place of the window used last. Of several that close together it is known as the
+  // first begins to: which of them is gone last says nothing.
   private lastPlace: Place
 
   constructor(host: WindowsHost) {
@@ -131,6 +157,13 @@ export class Windows {
     const path = this.paths.get(window)
     const origin = this.places.get(window)?.origin()
     return path !== undefined && origin ? enginePath(path, origin) : null
+  }
+
+  // Nothing of a person who has signed out of a place is opened again.
+  forgetPages(place: Place['id']): void {
+    for (const window of this.list(place)) this.paths.delete(window)
+    for (const saved of this.earlier) if ((saved.account ? 'account' : 'local') === place) delete saved.path
+    this.savePlaces()
   }
 
   // A window of a place, from the one it is asked from.
@@ -171,21 +204,70 @@ export class Windows {
 
   // Shows the start page of the window's place, for one that stays although
   // what it was made for is no page.
-  showStart(window: BrowserWindow): void {
+  showStart(window: BrowserWindow, path = '/'): void {
     window.show()
-    const url = `${this.places.get(window)?.origin()}/`
+    const url = `${this.places.get(window)?.origin()}${path}`
     // Not from inside the event that asks for this.
     setImmediate(() => !window.isDestroyed() && void this.show(url, window))
   }
 
-  // In the place of the last window. One whose engine never ran has no address:
-  // then the server's, if there is one.
-  openStart(): BrowserWindow | undefined {
-    const place = this.lastPlace.origin() ? this.lastPlace : this.host.account
+  placeUsedLast(): Place['id'] {
+    return this.lastPlace.id
+  }
+
+  // The place of the last window. One whose engine never ran has no address: then
+  // the server's, if there is one.
+  startPlace(): Place | undefined {
+    return this.lastPlace.origin() ? this.lastPlace : this.host.account
+  }
+
+  openStart(path = '/'): BrowserWindow | undefined {
+    const place = this.startPlace()
     if (!place) return
-    const window = this.open(`${place.origin()}/`, place)
-    this.showStart(window)
+    const window = this.open(`${place.origin()}${path}`, place)
+    this.showStart(window, path)
     return window
+  }
+
+  // Shows a covered window for the first time, once its start screen is there.
+  reveal(window: BrowserWindow): void {
+    if (!this.toMaximize.delete(window)) return window.show()
+    // This shows it, and leaves the keyboard where it was.
+    window.maximize()
+    window.focus()
+  }
+
+  // Whether a window shows this path of the interface, whatever follows it.
+  isAt(window: BrowserWindow, path: string): boolean {
+    const url = URL.parse(window.webContents.getURL())
+    return url !== null && url.origin === this.places.get(window)?.origin() && url.pathname === new URL(path, url).pathname
+  }
+
+  isUnsent(window: BrowserWindow): boolean {
+    return this.unsent.has(window.webContents)
+  }
+
+  // Shows a window made over another (open()), which then closes: like any other, so
+  // one that holds text stays until the person has said what becomes of it. goes: false
+  // when that one is to stay after all.
+  replace(over: BrowserWindow, window: BrowserWindow, goes: boolean): void {
+    if (over.isFullScreen()) window.setFullScreen(true)
+    this.recent = [window, ...this.recent.filter((w) => w !== window)]
+    this.reveal(window)
+    if (goes) void this.closeOne(over)
+  }
+
+  // Another window for one under its start screen, at the same place and for the same page.
+  anew(over: BrowserWindow): BrowserWindow {
+    const window = this.open('', this.places.get(over), true, undefined, undefined, over)
+    const path = this.paths.get(over)
+    if (path !== undefined) this.paths.set(window, path)
+    return window
+  }
+
+  // Closes a window whose place another one that is open has taken.
+  leave(window: BrowserWindow): void {
+    if (!this.closing.has(window)) void this.closeOne(window)
   }
 
   setUnsent(contents: WebContents, unsent: boolean): void {
@@ -264,13 +346,16 @@ export class Windows {
   // covered: the start screen lies over it and shows it (startView.ts).
   // from: the window it comes from. saved: where an earlier run had it, which
   // leaves the keyboard where it is.
-  open(url = '', place = this.host.place, covered = false, from = this.current(), saved?: SavedWindow): BrowserWindow {
+  // over: the window whose place on the screen it takes; it stays out of sight until
+  // it does (replace()).
+  open(url = '', place = this.host.place, covered = false, from = this.current(), saved?: SavedWindow, over?: BrowserWindow): BrowserWindow {
     // The first of a place takes where an earlier run had one, whatever else is
     // open: it would otherwise be brought back beside it.
-    const before = saved ?? (this.lastUsed(place.id) ? undefined : this.takeEarlier(place))
+    const earlier = saved ?? (this.lastUsed(place.id) ? undefined : this.takeEarlier(place))
+    const before = over ? undefined : earlier
     const source = !before && from && !from.isDestroyed() ? from : undefined
-    const { maximized, ...bounds } = source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
-    const integrated = this.host.integrated && fileName(url, place.origin()) === null
+    const { maximized, ...bounds } = over ? { ...over.getNormalBounds(), maximized: over.isMaximized() } : source ? this.beside(source) : this.placed(before ?? this.host.savedPlaces()[0])
+    const integrated = this.host.integrated(place.id) && fileName(url, place.origin()) === null
     const window = new BrowserWindow({
       ...bounds,
       // It may have been saved narrower, with the system's frame.
@@ -283,19 +368,21 @@ export class Windows {
       webPreferences: {
         ...webPreferences('app.cjs'),
         session: place.session,
-        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : [])],
+        additionalArguments: [...(integrated ? [integratedArgument] : []), ...(place.id === 'account' ? [accountArgument] : []), ...(place.keepsSpaces ? [copiesArgument] : []), ...(place.id === 'local' && this.host.account ? [twoPlacesArgument] : [])],
       },
     })
     this.all.add(window)
     this.places.set(window, place)
-    if (saved) this.recent.push(window)
+    if (saved || over) this.recent.push(window)
     else this.recent.unshift(window)
     if (integrated) this.strips.set(window, usualHeight)
     if (before?.path !== undefined) this.paths.set(window, before.path)
-    // Maximizing shows a window: one that may yet go without a page waits.
-    if (maximized && source && !covered) window.once('ready-to-show', () => window.maximize())
+    // Maximizing shows a window: one that may yet go without a page waits, and so
+    // does one whose start screen is not there yet.
+    if (maximized && (covered || over)) this.toMaximize.add(window)
+    else if (maximized && source) window.once('ready-to-show', () => window.maximize())
     else if (maximized) window.maximize()
-    if (!covered)
+    if (!covered && !over)
       window.once('ready-to-show', () => {
         if (!saved) return window.show()
         window.showInactive()
@@ -323,35 +410,45 @@ export class Windows {
     contents.on('before-input-event', (_event, input) => {
       if (input.type === 'keyDown') this.host.typed()
     })
-    contents.on('render-process-gone', (_event, { reason }) => {
+    contents.on('render-process-gone', (_event, { reason, exitCode }) => {
+      if (reason !== 'clean-exit') console.error(`the process of a page is gone: ${reason} (${exitCode})`)
       this.unsent.delete(contents)
       if (reason !== 'clean-exit' && !this.closing.has(window)) void this.pageGone(window)
     })
 
+    // Something was typed after all.
+    contents.on('will-prevent-unload', () => this.going.delete(window))
     window.on('close', (event) => {
-      if (this.closing.has(window)) return
+      if (this.going.has(window)) return
       event.preventDefault()
+      // Pressed again while its page is still being asked.
+      if (this.closing.has(window)) return
       if (this.all.size > 1) return void this.closeOne(window)
       this.savePlaces()
+      if (this.host.staysOpen) return void this.closeOne(window)
       this.last.add(window)
       this.host.closingOne(window)
       this.host.quit()
     })
     window.on('closed', () => {
       this.all.delete(window)
-      this.lastPlace = place
+      if (!this.closing.has(window)) this.lastPlace = place
       this.places.delete(window)
       this.closing.delete(window)
+      this.going.delete(window)
       this.last.delete(window)
       this.strips.delete(window)
       this.paths.delete(window)
       this.unsent.delete(contents)
+      this.silent.delete(contents)
       this.recent = this.recent.filter((w) => w !== window)
       // Not at once: a taskbar or a dock closes all one after the other, and then
       // they are all to come back.
       this.saveSoon(1_000)
+      if (this.all.size > 0) return
+      if (this.host.staysOpen) this.host.emptied()
       // Not reached by closing the last window, which quits first.
-      if (this.all.size === 0) this.host.quit()
+      else this.host.quit()
     })
     // Windows: the person logs out or shuts down.
     window.on('query-session-end', (event) => {
@@ -364,24 +461,35 @@ export class Windows {
   // Closes every window, waiting for unsaved typing; false when the person
   // keeps them open.
   // pages: they are to be opened again.
-  async closeAll({ pages = false, ...options }: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
+  closeAll(options: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
+    return (this.closingAll = this.closeEach(options).finally(() => (this.closingAll = undefined)))
+  }
+
+  private async closeEach({ pages = false, ...options }: { hurry: AbortSignal; deadline?: number; pages?: boolean }): Promise<boolean> {
     this.withPages = pages
     this.savePlaces()
     this.frozen = true
     const windows = this.list()
     for (const w of windows) this.closing.add(w)
-    const closed = await closeWindows(windows, {
+    const closed = await closeWindows(windows.map((w) => this.closable(w)), {
       // On one that still holds: the others have gone.
       ask: async () => {
+        // One that was closed by itself just before may have its question open. The
+        // answer is for that window alone.
+        for (const [window, answer] of this.questions) {
+          if ((await answer) === 'keep') return 'keep'
+          if (!window.isDestroyed()) window.destroy()
+        }
         const holding = this.list()
         const current = this.current()
         const window = current && holding.includes(current) ? current : holding[0]
-        return window ? this.host.ask(window) : 'quit'
+        return window ? this.ask(window) : 'quit'
       },
       ...options,
     })
     if (!closed) {
       this.closing.clear()
+      this.going.clear()
       this.stays()
       this.frozen = false
       this.withPages = false
@@ -391,9 +499,61 @@ export class Windows {
   }
 
   private async closeOne(window: BrowserWindow): Promise<void> {
+    if (this.closing.size === 0) this.lastPlace = this.places.get(this.recent[0] ?? window) ?? this.lastPlace
     this.closing.add(window)
     this.host.closingOne(window)
-    if (!(await closeWindows([window], { ask: () => this.host.ask(window) }))) this.closing.delete(window)
+    const ask = async () => {
+      // All are being closed by now: that has a question of its own, and one answer.
+      if (this.closingAll) return (await this.closingAll) ? 'quit' : 'keep'
+      return this.closing.has(window) ? this.ask(window) : 'keep'
+    }
+    if (await closeWindows([this.closable(window)], { ask })) return
+    this.closing.delete(window)
+    this.going.delete(window)
+  }
+
+  private ask(window: BrowserWindow): Promise<'keep' | 'quit'> {
+    const answer = this.host.ask(window, this.silent.has(window.webContents) && !this.isUnsent(window)).finally(() => this.questions.delete(window))
+    this.questions.set(window, answer)
+    return answer
+  }
+
+  private closable(window: BrowserWindow): Closable {
+    return {
+      isDestroyed: () => window.isDestroyed(),
+      mayGo: () => this.mayGo(window),
+      close: () => {
+        this.going.add(window)
+        window.close()
+      },
+      destroy: () => window.destroy(),
+    }
+  }
+
+  // Without a page, or with a file, there is nothing to ask for.
+  private mayGo(window: BrowserWindow): Promise<boolean> {
+    const contents = window.webContents
+    if (contents.isCrashed() || contents.getURL() === '' || this.file(window) !== null) return Promise.resolve(true)
+    this.silent.add(contents)
+    return new Promise((resolve) => {
+      const answer = (may: boolean) => {
+        this.silent.delete(contents)
+        contents.off('render-process-gone', gone)
+        contents.off('did-navigate', moved)
+        resolve(may)
+      }
+      const gone = () => answer(true)
+      // The next page is asked.
+      const moved = () => answer(false)
+      contents.on('render-process-gone', gone)
+      contents.on('did-navigate', moved)
+      // At once: as the session ends, this process stands still right after.
+      try {
+        contents.mainFrame.executeJavaScript(mayGo).then((may) => answer(may !== false), gone)
+      } catch {
+        gone()
+      }
+    })
   }
 
   private async pageGone(window: BrowserWindow): Promise<void> {
@@ -441,7 +601,7 @@ export class Windows {
       ...(this.places.get(w)?.id === 'account' ? { account: true } : {}),
       ...this.pathOf(w),
     }))
-    if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows))
+    if (places.length > 0) this.host.savePlaces([...places, ...this.earlier].slice(0, maxWindows), this.places.get(open[0]!)?.id ?? 'local')
   }
 
   private pathOf(window: BrowserWindow): { path?: string } {

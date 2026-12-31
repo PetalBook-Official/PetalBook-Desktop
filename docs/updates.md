@@ -29,16 +29,17 @@ can be added later without a change to the list's meaning for older apps.
 While its address is `null` the app has no updater, and the release check refuses
 to release it: a version that cannot update itself would stay behind for good.
 
-- The address is https. Redirects are not followed. It has nothing to do with
+- The address holds a folder for each channel, and the version decides which one a
+  build looks at: `1.2.0` at `<address in the file>/stable`, `1.2.0-rc.1` at
+  `…/beta`. Below, `<address>` is that folder.
+- The address is https. Redirects are not followed, except those of GitHub (below). It has nothing to do with
   the server an account is on, and no page or server can change it.
+- `second` is the releases page of the repository on GitHub, for when our address fails (below, "When our server fails").
 - For trials `PETALBOOK_UPDATES='{"address":"http://localhost:8000","keys":["…"]}'`
   at build time replaces the file. It takes this computer's own address only and
   marks the build as a development build, which a release refuses.
-- Several keys may be listed, so that a new one can be brought in: first a
-  version that knows both, then lists signed with the new one. The first of those
-  is made from the last list of the old key: `--key <new key> --list <the current
-  updates.json> --old-key <public half of the old key>`. The numbers go on that way;
-  a list begun anew would be refused as older.
+- Several keys may be listed, so that a new one can be brought in (below, "Changing the
+  key").
 
 ## The list
 
@@ -54,6 +55,7 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 ```json
 {
   "v": 1,
+  "channel": "stable",
   "serial": 12,
   "releases": [
     {
@@ -70,18 +72,56 @@ the text of `signed`. One signature by one of the app's keys is enough. The text
 
 - A package is at `<address>/<name>`; a name holds letters, digits, `.`, `_`
   and `-` only.
-- `serial` grows with every list. A list with a smaller one than the app has seen
+- `channel` is `stable` or `beta`. A list is taken only by apps of that channel, so one
+  that is copied to the other address is refused.
+- `serial` grows with every list, in each channel by itself, up to 1,000,000. A list with a smaller one than the app has seen
   is refused. The app knows the number from its own state and from the last list,
   which it keeps, so losing one of them does not matter.
-- A version is three numbers. Only one higher than the running one is taken, and
-  this is looked at again just before it is installed.
+- A version is three numbers, or a candidate for them (`1.2.0-rc.1`), which comes
+  before `1.2.0`. Only one higher than the running one is taken, and this is looked at
+  again just before it is installed. Candidates are in the list of `beta` only.
 - `system`, when given, is the oldest system version it runs on; an older system
   is offered the newest release that suits it.
-- Earlier releases stay in the list: the way back on Windows and macOS is the
+- The list names the newest release and the one before; older ones leave it with their
+  packages. The way back on Windows and macOS is the
   package of the version that runs. A release that is taken out is no longer
   offered; its download is ended, and one already downloaded or ready is dropped, as
   soon as a check has read the list (on macOS not once it is ready: the system has it
   then).
+
+### When our server fails
+
+Then the same list and the same packages are taken from the release on GitHub:
+
+| | Address |
+|---|---|
+| The list | `<second>/latest/download/updates-stable.json` |
+| A package | `<second>/download/v<version>/<name>` |
+
+- Ours is asked first every time, for the list and for each package. GitHub is asked only
+  when ours cannot be reached, answers with an error or a redirect, has a certificate
+  that is not valid, gives a list or a package that is refused, sends nothing for a
+  minute, or stays below 16 KB/s for ten minutes on end. GitHub is slow in mainland
+  China (0.05 to 0.17 MB/s measured), so an address of ours that is only somewhat slow is
+  kept. An error of this computer, such as a full disk, is no reason.
+- The same limits hold for GitHub. When it is given up too, what has arrived stays, and the
+  next check begins with ours.
+- A package that was refused is not fetched again from the same source for a day, or until
+  there is a list with another number (or the app starts anew).
+- **Where a file comes from proves nothing.** The list from GitHub needs the same signature
+  and channel and a number that is not lower than the one seen, a package the same size and hash.
+- A download goes on at GitHub where it stopped, and the hash of the whole decides; if it
+  is wrong, all of it is fetched once more. When a later check reaches our list again
+  while a package is still on its way from GitHub because ours was away or too slow, the download
+  goes back to ours.
+- GitHub leads on to another host for files. Only `github.com` and its hosts for the
+  files of releases are asked (`scripts/updateSource.ts`), only over https; a redirect to
+  any other is not followed. They get the same few headers as our server, no cookie and
+  nothing about the person. If GitHub moves its files to a new host, installed apps have no
+  second source until their next update.
+- **`beta` has no second source.** `latest` on GitHub is never a pre-release, and the
+  newest pre-release can be found only through GitHub's API, which limits requests.
+- The person is told nothing of it. If both fail, the app says what was wrong with ours.
 
 Not covered: someone who controls the address or the network can withhold a new
 list, which looks the same as being offline. The time of the last check that
@@ -122,6 +162,11 @@ sees the network address it comes from.
 | Linux, .deb | | always: the system's package tool installs it |
 | Windows | The installer is started once out of sight as soon as it is there (`--start-only`, which ends at once), because Windows looks through a new program at its first start, for half a minute at times. Then it runs silently (`/S /currentuser --updated`, `--force-run` for a restart) | installed for all users, or the folder cannot be written |
 | macOS | Squirrel.Mac takes the zip from an address on this computer | the build has no Developer ID signature, it runs from the disk image, or the folder cannot be written |
+
+**The chip on macOS.** What people download is one disk image for Apple silicon and
+Intel. The updates are a zip for each chip, half as large: with its first update the
+app becomes the one for its chip. An app for Intel that Apple silicon translates gets
+the zip for Apple silicon.
 
 **macOS needs a signed build.** Squirrel.Mac takes a version only if it satisfies
 the code signature of the running one, which an ad hoc signature never does. Until
@@ -177,11 +222,22 @@ its `ok` and `late` (only the time ran out), and in the Windows installer
   is left out. It does not count when the new file is missing or has changed.
 - **A version that fails to start twice is replaced by the one before, and is not
   offered again** (a later one is). A start is counted before anything else of the
-  app runs, and counts as a success once the page has been there for 10 seconds.
-  Quitting earlier counts as neither. An engine that ends within these 10 seconds is
-  a failed start, and Restart in the window that says so is the next one. When the
-  second start fails while the app can still say so (the engine does not start or
-  does not stay), it goes back at once; otherwise at the third start.
+  app runs, and counts as a success 10 seconds after the version has shown what it
+  needs:
+  - With this computer's pages in front: the engine has started and the page is there.
+  - With the account in front: its page is there, and not only the grey bars it shows until
+    then, or what it says above them meanwhile (that the app was updated, that loading takes long). It is also there without a network and with nobody signed in. And then the engine of this computer's pages has
+    started and answered, although nobody asked for these pages. Only a version on trial
+    starts it for that, no ordinary start does, and it stays until the app ends.
+
+  Quitting earlier counts as neither, and so does a page that is still waiting for a
+  server that does not answer; signing out changes nothing. An engine that does not start,
+  or a page of the account that has not come after 60 seconds, is a failed start; with the
+  account in front nothing is said of the engine then. An engine that ends within the 10
+  seconds is a failed start too, and Restart in the window that says so is the next one.
+  When the second start fails while the app can still say so (the engine does not start or
+  does not stay, or the account's page does not come), it goes back at once; otherwise at the
+  third start.
 - Going back is tried twice, also when the app cannot replace itself at that moment
   (its folder has become read-only). After that the version starts as it is and says
   what is wrong.
@@ -259,24 +315,189 @@ interface UpdateState {
 - While a newer version than the ready one is downloaded, `ready` stays.
 
 Until then the menu has it: Help (macOS: the app's menu) > Check for Updates…,
-and, when it applies, Restart to Update, Download Update or Get the New Version….
+and, when it applies, Restart to Update, Download Update or Get the New Version.
 Only this menu item, chosen by a person, answers with a message box.
 
-## Before a release
+## How a release goes out
 
-1. Decide the address and write it to `build/updates.json`. It must serve
-   `updates.json` uncached, and should answer `Range`.
-2. Make a key where it will stay, never on a build server, and keep a copy apart:
-   `openssl genpkey -algorithm ed25519 -out updates-key.pem`. Without it no installed
-   app can be updated again. `node scripts/updateList.ts key --key updates-key.pem`
-   prints the public half for `build/updates.json`.
-3. macOS: a Developer ID certificate, hardened runtime and notarization
-   (`electron-builder.json`, `scripts/sign.cjs` sign ad hoc today).
-4. Windows: a code signing certificate. Updating works without it, but Smart App
-   Control and some virus scanners stop unsigned installers.
-5. For each release, with the packages of all systems in one folder:
-   `node scripts/updateList.ts add --key updates-key.pem --version 1.1.0 --files <folder> --list <the current updates.json> --out updates.json`.
-   Without `--list` a new list is begun, which is right only for the very first.
-   Upload the packages first, the list last. `withdraw` with the same options (without
-   `--files`) takes a release out.
-6. Go through the update rows of [the checklist](checklist.md).
+1. Push the tag `v1.2.0` or `v1.2.0-rc.1`, on main. It alone gives the version:
+   `package.json` is not edited, and what it says there is only the version of builds
+   without a tag.
+2. `build.yml` builds, tests and signs, and makes a **draft** on GitHub with the
+   packages and `SHA256SUMS`; a candidate is marked as a pre-release. Nobody sees it yet.
+3. Try the packages, write the text, press **Publish**. This is the only step by hand.
+4. `publish.yml` starts by itself. A pre-release goes to `beta`. A release goes to
+   `stable`, and then to `beta` too, so that those who try candidates get it; only if a
+   later candidate is out does `beta` stay as it is. For each channel it
+   - checks the tag (on main), the files (all systems, `SHA256SUMS`), that the version
+     is higher than the one in the channel, that `build.yml` made the files from this tag
+     (GitHub's attestation), and that this version and the one before know the signing key;
+   - uploads the packages and reads them back through the public address with the
+     app's own code;
+   - signs the list and puts it in place with one rename. From here the apps see it;
+   - then turns the fixed download addresses (below) to this version, all in one step;
+   - reads the list and these addresses back and removes all but this version and the
+     one before.
+
+   At the end the signed lists are attached to the release on GitHub, the one of `stable`
+   also to the newest release, where the apps look when our server fails. The packages
+   are there since the draft, so no list is there without them. Until then, and after a
+   run that failed, the newest release has no list, and the apps have no second source.
+   A list there is never replaced by one with a lower number (`scripts/attachLists.ts`).
+   Do not delete the release of the version before or of a withdrawn one: its packages,
+   or the list without it, are taken from there. Leave the newest version as GitHub's "Latest".
+
+**When it fails**, the version before stays in use until the list is replaced, and all is
+well after it. Start it again: Actions > Publish > Run workflow, and choose the
+**tag** under "Use workflow from". What is right already is not touched. A version that
+is out is not changed: **files that differ need a new version number**, also after a
+failed run, because the caches in between keep a file for a year under its name.
+
+**To withdraw a version**: Actions > Publish > Run workflow, its tag, and tick
+"Withdraw". The list, the fixed addresses and `desktop.json` go back to the version
+before, in `beta` too. Whoever has it already keeps it; only a higher version reaches
+them, so publish one soon. If a channel has no version before, that is the only way.
+The list on GitHub is renewed as soon as the new one is on our server, also when the run
+fails after that; start it again all the same.
+
+**When our server is down**, the workflow cannot withdraw anything, and apps take the version
+from GitHub. By hand: open the newest release on GitHub, Edit, and delete
+`updates-stable.json` from it (not the packages, and not the release). From then on an app that
+cannot reach our server finds no list and stays as it is. One that is downloading the version
+goes on, and one that has it ready installs it. Do not start old runs of Publish again
+meanwhile, as they would put a list back. Our server still offers the version when it returns:
+run Withdraw at once then, which also puts the new list on GitHub.
+
+If the server has lost its list, the numbers go on from the lists attached to the
+releases (`updates-stable.json`, `updates-beta.json`). So keep these, and leave "immutable releases" off in the repository's
+settings, as the list is attached after publishing.
+
+**Fixed download addresses**, for the website: `<address>/download/mac`, `windows`,
+`linux-appimage` and `linux-deb` answer with a redirect (302, never cached) to the
+newest file of the channel under its full name. `<address>/download/desktop.json` says
+which it is:
+`{"version":"1.2.0","files":{"mac":{"size":…},"windows":{…},"linux-appimage":{…},"linux-deb":{…}}}`.
+A release that fails before the switch leaves them as they were, and the files they
+lead to are never removed. The Android release has its own, below `android/`.
+After a stable release the workflow starts that of the website, which shows version and
+size. If this fails the release is out all the same; the summary of the run says so.
+
+On macOS people download one `mac-universal.dmg`. The app updates itself with the zip
+of its processor; one for Intel that runs translated on Apple silicon takes that for
+Apple silicon.
+
+The same without GitHub, into a folder, with an address of this computer:
+`node scripts/publish.ts --tag v1.2.0 --prerelease false --files <folder> --to <folder>`
+with `UPDATES_KEY` and `PETALBOOK_UPDATES` set (the head of the script). The folder holds
+`stable` and `beta`.
+
+### The server of a release
+
+An app speaks to one server, which is compiled in. Nothing of the installed app changes
+it: no switch, no variable, no file.
+
+| | Server | |
+|---|---|---|
+| Candidate, `1.2.0-rc.1` | `PETALBOOK_ORIGIN` where it is built, `https://…`; on GitHub the secret `TEST_SERVER` | refused without it |
+| Any other version, also a package or `npm start` of one's own | the one in `build/server.json` | refused when `PETALBOOK_ORIGIN` names another |
+| Development build, "PetalBook Dev" | `PETALBOOK_DEV_SERVER` ([README](../README.md)) | an app of its own, which no release replaces |
+
+- The address of a candidate is in no file of the repository and in no log. **Whoever has
+  the package can read it there**: the workflow's own copy is kept for one day, and a
+  published candidate is for everybody.
+- A candidate and a release are the same app with the same data folder, as one updates to
+  the other. What the device keeps of an account (the sign-in, cookies, texts that were
+  not sent, kept spaces) belongs to its server. When the next version is for another
+  one, the person signs in there; the new server gets nothing of the one before, and
+  nothing of that is deleted. It is there again with a version for that server. Until
+  then its server is told nothing either: a device signed out without a network stays in
+  the list there. This computer's pages are the same in both.
+- The pages of the account need the interface with the official server's defaults, the
+  file `petalbook-web-official-<tag>.tar.gz` of a Core release. Without it in `core.json`
+  a candidate and a release are refused.
+- To try a packaged candidate on this computer, together with `PETALBOOK_UPDATES`
+  `PETALBOOK_ORIGIN` may be `http://127.0.0.1:<port>`. The release check refuses such a
+  package.
+
+A candidate made by hand: `npm version --no-git-tag-version 1.2.0-rc.1` (not to be
+committed), then `PETALBOOK_ORIGIN=https://… npm run package -- --linux`.
+
+## What has to be set up once
+
+1. **Two keys**: one for every day and a spare one, which stays offline.
+   `openssl genpkey -algorithm ed25519 -out updates-key.pem` makes one;
+   `node scripts/updateList.ts key --key updates-key.pem` prints its public half.
+   Both public halves and the address go into `build/updates.json`. Without a key that
+   is in there no installed app can be updated again.
+2. **The server**: [`deploy/updates/`](../deploy/updates/README.md).
+3. **The private network** (Tailscale): a tag for the runner; an access rule that lets
+   this tag reach the port of the updates' own sshd (2022) on that one host and nothing
+   else, not the host's own ssh; a federated identity for
+   GitHub Actions with the scope `auth_keys` and this tag, for the subject of this
+   repository's environment `release`. It takes the place of a lasting secret.
+4. **The website** (can be left out): a GitHub App of the organization with the one
+   permission "Actions: Read and write", installed on the website's repository only.
+5. **GitHub**: the environments `release` and `signing`, both with "Selected branches and
+   tags" and only the tag rule `v*`. Make them before the first tag: GitHub makes one
+   that is missing by itself, without the rule. A ruleset for tags `v*` in the
+   repository with **Restrict creations**, updates and deletions, and only the owner
+   allowed past it: whoever can make such a tag reaches the environments.
+
+   Optional: **a required reviewer** on both environments. Then the owner presses
+   Approve before the keys can be used, once for the build and once each for publishing
+   and for renewing the website. It buys this: someone who can push a tag or publish a
+   release, with a stolen token for example, still cannot sign anything. It does not help
+   against someone who has the owner's own account.
+
+| Environment `release` | Secret | |
+|---|---|---|
+| `UPDATES_KEY` | yes | the everyday private key, the whole PEM file |
+| `UPLOAD_HOST` | yes | the server's name or IPv4 address in the private network |
+| `UPLOAD_PORT` | yes | the port of the updates' own sshd, 2022 |
+| `UPLOAD_USER` | yes | `petalbook-upload` |
+| `UPLOAD_KEY` | yes | the private ssh key of the account, without a passphrase |
+| `UPLOAD_HOST_KEY` | yes | the line of `/etc/petalbook-updates/ssh_host_ed25519_key.pub` |
+| `TAILSCALE_CLIENT_ID`, `TAILSCALE_AUDIENCE` | yes | of the federated identity |
+| `TAILSCALE_TAG` | yes | `tag:…` |
+| `SITE_APP_CLIENT_ID`, `SITE_APP_KEY` | yes | the client ID and a private key (the whole PEM file) of the GitHub App for the website; without them the website is not renewed |
+| `UPDATES_SECOND_KEY` | yes | only while a key is changed: the private key before, which signs too |
+| `UPDATES_OLD_KEY` | variable | only after a key was stolen: its public half, to read the list in place |
+| `UPDATES_NEW_KEY_FOR` | variable | only as an exception: the one version (`1.2.0`) that may be published although the version before does not know the key |
+
+Names are secrets too because the logs of a public repository can be read by everyone.
+The workflow says at its start what is missing.
+
+| Environment `signing` | Secret | |
+|---|---|---|
+| `CSC_LINK`, `CSC_KEY_PASSWORD` | yes | macOS: the Developer ID Application certificate with its key, as .p12 in base64, and its password |
+| `NOTARY_KEY`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` | yes | macOS: the App Store Connect API key (the text of the .p8), its ID and the issuer's |
+| `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` | yes | Windows: access to Azure Artifact Signing |
+| `WINDOWS_SIGN_ENDPOINT`, `WINDOWS_SIGN_ACCOUNT`, `WINDOWS_SIGN_PROFILE`, `WINDOWS_SIGN_PUBLISHER` | variable | Windows: address, account, certificate profile and the certificate's name |
+| `TEST_SERVER` | yes | the address of the server for candidates, `https://…`; not used for a release |
+
+Without those of a system its packages are not signed and the build says so; with only a
+part of them it stops. **A stable release without a signed macOS package stops**, as
+that app could not update itself. Without a certificate updating works on Windows, but
+Smart App Control and some virus scanners stop unsigned installers.
+
+## Changing the key
+
+An app takes a list if it knows one of the keys that signed it. So a release stops when
+the version before knows none of them.
+
+**Planned**: enter the new key as `UPDATES_KEY` and the old one as
+`UPDATES_SECOND_KEY`, and write the new public half into `build/updates.json` in place
+of the old one. Lists are signed with both from then on, so that an app that was not
+opened for a long time still takes them. Leave the second key there as long as such
+apps should come along; an app that knows only the old key stays behind afterwards.
+
+**Stolen**: make a new key. The next version has the new and the spare one in
+`build/updates.json`; it is published with the spare one as `UPDATES_KEY` and the public
+half of the stolen one as `UPDATES_OLD_KEY`. Afterwards enter the new one as
+`UPDATES_KEY`, keep the spare one offline again and remove `UPDATES_OLD_KEY`. **An app that
+skipped that version** knows only the stolen and the spare key: it refuses lists that
+are signed with the new one alone, still believes the stolen one, and has to be
+installed again by hand. So say it on the website, and leave the release signed with the
+spare key in place for some days before the next one.
+
+Before a stable release go through the update rows of [the checklist](checklist.md).

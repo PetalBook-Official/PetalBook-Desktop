@@ -11,13 +11,14 @@ import { type TestContext, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { bundle, developmentMark } from '../scripts/bundle.ts'
 import { packagesIn, publicHalf, signList, withoutRelease, withRelease } from '../scripts/updateList.ts'
-import { updateSource } from '../scripts/updateSource.ts'
+import { sourceFor, updateSource } from '../scripts/updateSource.ts'
 import { updateItems } from '../src/main/menu.ts'
 import { enginePaths } from '../src/main/engineEnv.ts'
 import { AppImage, appImageFile, forAllUsers, givesWay, type Installer, Nsis, NotNow, startAfter, trialStart } from '../src/main/updates/install.ts'
-import { choose, compareVersions, type List, type Package, readList, Refused } from '../src/main/updates/list.ts'
+import { archHere, type Channel, choose, compareVersions, isVersion, type List, maxSerial, type Package, readList, Refused } from '../src/main/updates/list.ts'
 import { type AutoUpdater, Squirrel } from '../src/main/updates/squirrel.ts'
 import { begin, type Kept, loadRecord, saveRecord } from '../src/main/updates/state.ts'
+import { limits } from '../src/main/updates/fetch.ts'
 import { goBack, periods, Updates, type UpdatesOptions } from '../src/main/updates/updates.ts'
 import type { UpdateState } from '../src/shared/updates.ts'
 import { ManualClock } from './clock.ts'
@@ -49,8 +50,8 @@ async function server(t: TestContext) {
   })
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
   t.after(() => (http.closeAllConnections(), http.close()))
-  const publish = (serial: number, releases: [string, Package[]][], by: KeyObject = key) =>
-    files.set('updates.json', Buffer.from(signList({ v: 1, serial, releases: releases.map(([version, packages]) => ({ version, date: '2027-01-01', packages })) }, by)))
+  const publish = (serial: number, releases: [string, Package[]][], by: KeyObject = key, channel: Channel = 'stable') =>
+    files.set('updates.json', Buffer.from(signList({ v: 1, channel, serial, releases: releases.map(([version, packages]) => ({ version, date: '2027-01-01', packages })) }, by)))
   return { files, seen, publish, address: `http://127.0.0.1:${(http.address() as AddressInfo).port}` }
 }
 
@@ -122,9 +123,16 @@ const next = randomBytes(300_000)
 test('versions, and which release is taken', () => {
   assert.ok(compareVersions('1.10.0', '1.9.9') > 0)
   assert.equal(compareVersions('14', '14.0'), 0)
+  // A candidate comes before its version, and is for candidates only.
+  const ordered = ['1.1.9', '1.2.0-rc.2', '1.2.0-rc.10', '1.2.0', '1.2.1-rc.1']
+  assert.deepEqual(ordered.toReversed().sort(compareVersions), ordered)
+  assert.equal(compareVersions('1.2.0-rc.2', '1.2.0-rc.2'), 0)
+  for (const version of ['1.2.0', '1.2.0-rc.1']) assert.ok(isVersion(version))
+  for (const version of ['1.2', '1.2.0-rc', '1.2.0-rc.0', '1.2.0-rc.01', '1.2.0-beta.1', '1.2.0-rc.1.2']) assert.ok(!isVersion(version), version)
   const a = pack('a', next)
   const list: List = {
     v: 1,
+    channel: 'stable',
     serial: 1,
     releases: [
       { version: '1.1.0', date: '', packages: [a] },
@@ -140,12 +148,12 @@ test('versions, and which release is taken', () => {
 })
 
 test('a list is believed only with a signature of a known key over exactly its text', () => {
-  const list: List = { v: 1, serial: 3, releases: [{ version: '1.1.0', date: 'x', packages: [pack('a.exe', next)] }] }
+  const list: List = { v: 1, channel: 'stable', serial: 3, releases: [{ version: '1.1.0', date: 'x', packages: [pack('a.exe', next)] }] }
   const text = signList(list, key)
   const known = [publicHalf(key)]
-  assert.deepEqual(readList(text, known), list)
-  assert.deepEqual(readList(text, [publicHalf(pair()), ...known]), list)
-  const refused = (value: string, keys = known) => assert.throws(() => readList(value, keys), Refused)
+  assert.deepEqual(readList(text, known, 'stable'), list)
+  assert.deepEqual(readList(text, [publicHalf(pair()), ...known], 'stable'), list)
+  const refused = (value: string, keys = known) => assert.throws(() => readList(value, keys, 'stable'), Refused)
   refused(text, [publicHalf(pair())])
   refused(text, [])
   refused(text.replace('1.1.0', '1.2.0'))
@@ -160,6 +168,15 @@ test('a list is believed only with a signature of a known key over exactly its t
   refused(odd({ sha512: 'aa' }))
   refused(signList({ ...list, v: 2 } as unknown as List, key))
   refused(signList({ ...list, serial: 0 }, key))
+  // With a number that high no later list would ever be taken.
+  assert.equal(readList(signList({ ...list, serial: maxSerial }, key), known, 'stable').serial, maxSerial)
+  refused(signList({ ...list, serial: maxSerial + 1 }, key))
+  // Signed, but for the other channel, or for none.
+  refused(signList({ ...list, channel: 'beta' }, key))
+  assert.equal(readList(signList({ ...list, channel: 'beta' }, key), known, 'beta').channel, 'beta')
+  refused(signList({ ...list, channel: undefined } as unknown as List, key))
+  // A candidate has no place in the list of the others.
+  refused(signList({ ...list, releases: [{ ...list.releases[0]!, version: '1.1.0-rc.1' }] }, key))
   refused(signList({ ...list, releases: [{ ...list.releases[0]!, version: '1.1' }] }, key))
 })
 
@@ -215,6 +232,25 @@ test('a wrongly signed list, an older one and a redirect are refused; what is re
   assert.deepEqual(elsewhere.seen, [])
 })
 
+test('each channel has its own numbers: from a candidate to the version and back', async (t) => {
+  const dir = folderFor(t)
+  const s = await server(t)
+  s.publish(40, [['1.2.0', [pack('a', next)]], ['1.2.0-rc.1', [pack('b', next)]]], key, 'beta')
+  const candidate = updater(dir, s.address, { running: '1.2.0-rc.1', installer: null })
+  assert.deepEqual([(await candidate.look()).next, candidate.updates.state().problem], ['1.2.0', null])
+  s.publish(7, [['1.2.1', [pack('a', next)]], ['1.2.0', [pack('b', next)]]])
+  const stable = updater(dir, s.address, { running: '1.2.0', installer: null })
+  assert.deepEqual([(await stable.look()).next, stable.updates.state().problem], ['1.2.1', null])
+  // Neither forgets its own, also when only the list still knows it.
+  for (const lost of [false, true]) {
+    if (lost) rmSync(join(dir, 'state.json'))
+    s.publish(6, [['1.2.2', [pack('a', next)]]])
+    assert.equal((await updater(dir, s.address, { running: '1.2.0', installer: null }).look()).problem, 'refused')
+    s.publish(39, [['1.3.0-rc.1', [pack('a', next)]]], key, 'beta')
+    assert.equal((await updater(dir, s.address, { running: '1.2.0-rc.1', installer: null }).look()).problem, 'refused')
+  }
+})
+
 test('a package that is not the one of the list is deleted and never handed on', async (t) => {
   const dir = folderFor(t)
   const s = await server(t)
@@ -226,7 +262,7 @@ test('a package that is not the one of the list is deleted and never handed on',
     const u = updater(dir, s.address)
     assert.deepEqual([(await u.look()).step, u.updates.state().problem], ['none', 'refused'])
     assert.deepEqual(u.installer.done, [])
-    assert.deepEqual(readdirSync(dir).sort(), ['list.json', 'state.json'])
+    assert.deepEqual(readdirSync(dir).sort(), ['list-stable.json', 'state.json'])
   }
   // Truncated by the server, which says so little.
   s.files.set('new.exe', next.subarray(0, 5000))
@@ -252,16 +288,169 @@ test('an interrupted download goes on where it stopped, also in the next run', a
   // What is on the disk was damaged meanwhile: once more, from the start.
   const other = folderFor(t)
   writeFileSync(join(other, '1.1.0.exe.part'), randomBytes(100))
-  writeFileSync(join(other, 'list.json'), readFileSync(join(dir, 'list.json')))
+  writeFileSync(join(other, 'list-stable.json'), readFileSync(join(dir, 'list-stable.json')))
   assert.equal((await updater(other, s.address).look()).step, 'ready')
   assert.deepEqual(s.seen.slice(-2).map((x) => x.range), ['bytes=100-', undefined])
 
   // A server that knows no ranges sends it all.
   const third = folderFor(t)
   writeFileSync(join(third, '1.1.0.exe.part'), next.subarray(0, 100))
-  writeFileSync(join(third, 'list.json'), readFileSync(join(dir, 'list.json')))
+  writeFileSync(join(third, 'list-stable.json'), readFileSync(join(dir, 'list-stable.json')))
   s.files.set('new.exe', (_request, response) => void response.end(next))
   assert.equal((await updater(third, s.address).look()).step, 'ready')
+})
+
+// The release on GitHub beside our server, with this version's package.
+async function twoSources(t: TestContext, version = '1.1.0') {
+  const [ours, github] = [await server(t), await server(t)]
+  const at = `o/r/releases/download/v${version}/new.exe`
+  const names = [['1.1.0', [pack('new.exe', next)]]] as [string, Package[]][]
+  ours.publish(1, names)
+  ours.files.set('new.exe', next)
+  github.publish(1, names)
+  github.files.set('o/r/releases/latest/download/updates-stable.json', github.files.get('updates.json')!)
+  github.files.set(at, next)
+  return { ours, github, at, second: { address: `${github.address}/o/r/releases`, fetch } }
+}
+
+// Gives a little of what is left again and again.
+const drip =
+  (data: Buffer, each: number, every: number): Answer =>
+  (request, response) => {
+    let from = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? '')?.[1] ?? 0)
+    response.writeHead(from ? 206 : 200, { 'content-length': data.length - from, ...(from ? { 'content-range': `bytes ${from}-${data.length - 1}/${data.length}` } : {}) })
+    const timer = setInterval(() => {
+      response.write(data.subarray(from, (from += each)))
+      if (from >= data.length) response.end()
+    }, every)
+    response.on('close', () => clearInterval(timer))
+  }
+
+function within(t: TestContext, over: Partial<typeof limits>): void {
+  const before = { ...limits }
+  Object.assign(limits, over)
+  t.after(() => Object.assign(limits, before))
+}
+
+test('a source that stays very slow: the second goes on where it stopped; one that is only a bit slow is kept', async (t) => {
+  within(t, { slow: { every: 100, times: 4, bytes: 1_000 } })
+  const { ours, github, at, second } = await twoSources(t)
+  ours.files.set('new.exe', drip(next, 100, 30))
+  const slow = updater(folderFor(t), ours.address, { second })
+  assert.equal((await slow.look()).step, 'ready')
+  const asked = github.seen.filter((s) => s.path === at)
+  assert.equal(asked.length, 1)
+  assert.match(asked[0]!.range!, /^bytes=[1-9]\d*-$/)
+  assert.deepEqual(github.seen.map((s) => s.path), [at])
+
+  ours.files.set('new.exe', drip(next, 15_000, 50))
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.equal(github.seen.length, 1)
+
+  // Neither when there is nowhere else to go: it takes as long as it takes.
+  within(t, { slow: { every: 20, times: 3, bytes: 1_000_000 } })
+  assert.equal((await updater(folderFor(t), ours.address).look()).step, 'ready')
+  // The second is given up as well. The next look begins with ours, and with what is there.
+  ours.files.set('new.exe', drip(next, 15_000, 50))
+  github.files.set(at, drip(next, 15_000, 50))
+  const both = updater(folderFor(t), ours.address, { second })
+  const given = await both.look()
+  assert.deepEqual([given.step, given.problem], ['none', 'offline'])
+  assert.deepEqual(both.clock.pending(), [periods.retry])
+  assert.equal(github.seen.length, 2)
+  ours.files.set('new.exe', next)
+  assert.equal((await both.look()).step, 'ready')
+  assert.match(ours.seen.at(-1)!.range!, /^bytes=[1-9]\d*-$/)
+  assert.equal(github.seen.length, 2)
+})
+
+test('a package that is wrong at both is fetched from each once a day, or when there is a new list', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  const list = ours.files.get('updates.json')!
+  ours.files.set('new.exe', Buffer.alloc(next.length))
+  github.files.set(at, Buffer.alloc(next.length))
+  let now = 1_000_000
+  const a = updater(folderFor(t), ours.address, { second, now: () => now })
+  const asked = () => [ours, github].map((s) => s.seen.filter((x) => x.path.endsWith('new.exe')).length)
+  for (let n = 0; n < 4; n++) {
+    const { step, problem } = await a.look()
+    assert.deepEqual([step, problem, ...asked()], ['none', 'refused', 1, 1])
+    now += 60 * 60_000
+  }
+  now += 24 * 60 * 60_000
+  await a.look()
+  assert.deepEqual(asked(), [2, 2])
+  // The same package under a new number: it may have been put right.
+  ours.publish(2, [['1.1.0', [pack('new.exe', next)]]])
+  assert.notDeepEqual(ours.files.get('updates.json'), list)
+  ours.files.set('new.exe', next)
+  assert.equal((await a.look()).step, 'ready')
+  assert.deepEqual(asked(), [3, 2])
+})
+
+test('what the second goes on with was wrong already: all of it once more from there', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  ours.files.set('new.exe', broken(Buffer.alloc(next.length), 120_000))
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.deepEqual(github.seen, [{ path: at, range: 'bytes=120000-' }, { path: at, range: undefined }])
+})
+
+test('the next look goes back to ours, unless ours has another package', async (t) => {
+  const { ours, github, at, second } = await twoSources(t)
+  const hangs: Answer = (_request, response) => void response.writeHead(200, { 'content-length': next.length }).write(next.subarray(0, 5_000))
+  const until = async (is: () => boolean) => {
+    for (const end = Date.now() + 5_000; !is(); await new Promise((r) => setTimeout(r, 10))) assert.ok(Date.now() < end)
+  }
+  ours.files.delete('new.exe')
+  github.files.set(at, hangs)
+  const a = updater(folderFor(t), ours.address, { second })
+  await a.updates.check()
+  await until(() => (a.updates.state().progress ?? 0) > 0)
+  // The list of ours fails too: what comes from the second goes on.
+  const list = ours.files.get('updates.json')!
+  ours.files.delete('updates.json')
+  await a.updates.check()
+  assert.equal(github.seen.filter((s) => s.path === at).length, 1)
+  assert.equal(a.updates.state().step, 'downloading')
+  ours.files.set('updates.json', list).set('new.exe', next)
+  assert.equal((await a.look()).step, 'ready')
+  assert.deepEqual(ours.seen.at(-1), { path: 'new.exe', range: 'bytes=5000-' })
+  assert.equal(github.seen.filter((s) => s.path === at).length, 1)
+  assert.equal(a.updates.state().problem, null)
+
+  ours.files.set('new.exe', Buffer.alloc(next.length))
+  const b = updater(folderFor(t), ours.address, { second })
+  await b.updates.check()
+  await until(() => github.seen.filter((s) => s.path === at).length === 2)
+  const asked = () => ours.seen.filter((s) => s.path === 'new.exe').length
+  const before = asked()
+  await b.updates.check()
+  assert.equal(asked(), before)
+  await b.updates.end(() => false)
+})
+
+test('an error of this computer is no reason to ask the second; leaving is none either', async (t) => {
+  const { ours, github, second } = await twoSources(t)
+  const dir = folderFor(t)
+  const { updates } = updater(dir, ours.address, { second })
+  mkdirSync(join(dir, '1.1.0.exe.part'))
+  await updates.check()
+  await updates.settled()
+  assert.equal(updates.state().problem, 'failed')
+  ours.files.set('new.exe', () => {})
+  const other = updater(folderFor(t), ours.address, { second })
+  await other.updates.check()
+  await other.updates.end(() => false)
+  await other.updates.settled()
+  assert.deepEqual(github.seen, [])
+})
+
+test('the way back comes from the release of its own version', async (t) => {
+  const { ours, github, second } = await twoSources(t)
+  ours.publish(1, [['1.1.0', [pack('new.exe', next)]], ['1.0.0', [pack('old.exe', old)]]])
+  github.files.set('o/r/releases/download/v1.0.0/old.exe', old)
+  assert.equal((await updater(folderFor(t), ours.address, { second }).look()).step, 'ready')
+  assert.deepEqual(github.seen.map((s) => s.path), ['o/r/releases/download/v1.0.0/old.exe'])
 })
 
 test('leaving in the middle of a download ends it, and installs nothing', async (t) => {
@@ -380,7 +569,7 @@ test('a second start that fails while the app runs goes back at once; quitting e
   const kept = join(dir, 'running.exe')
   const trial = (starts: number) => {
     writeFileSync(kept, old)
-    saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts, backs: 0, previous: { file: kept, sha512: sha(old) } } })
+    saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts, backs: 0, previous: { file: kept, sha512: sha(old) } } })
   }
   const run = () => updater(dir, 'http://127.0.0.1:1', { running: '1.1.0' })
   trial(1)
@@ -417,7 +606,7 @@ test('Restart where the app says that it cannot start is a second start', async 
   const kept = join(dir, 'running.exe')
   writeFileSync(kept, old)
   const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0, previous: { file: kept, sha512: sha(old) } }
-  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial })
+  saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial })
   const { updates } = updater(dir, 'http://127.0.0.1:1', { running: '1.1.0' })
   // Nothing has failed yet.
   updates.startedOver()
@@ -435,7 +624,7 @@ test('while the running version is on trial nothing touches its way back', async
   s.publish(1, [['1.1.0', [pack('new.exe', next)]]])
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
-  saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.0.0', from: '0.9.0', starts: 1, backs: 0, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { version: '1.0.0', from: '0.9.0', starts: 1, backs: 0, previous: { file, sha512: sha(old) } } })
   const u = updater(dir, s.address)
   assert.equal((await u.look()).step, 'none')
   // Whoever asks is not told that there is none.
@@ -469,7 +658,7 @@ test('going back ends when the app cannot replace itself', async (t) => {
   const dir = folderFor(t)
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
-  saveRecord(dir, { v: 1, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, backs: 0, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 1 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, backs: 0, previous: { file, sha512: sha(old) } } })
   // As src/main/updates/atStart.ts does, each round a start of the app.
   const start = async () => {
     const record = loadRecord(dir)
@@ -490,7 +679,7 @@ test('a version that does not start and has no way back takes the repaired one',
   const previous = { file: '/nowhere/running.exe', sha512: sha(old) }
   for (const way of [{ backs: 0 }, { backs: 2, previous }]) {
     const dir = folderFor(t)
-    saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, ...way } })
+    saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 2, ...way } })
     const u = updater(dir, s.address, { running: '1.1.0' })
     u.updates.failed()
     assert.deepEqual([(await u.look()).step, u.updates.state().next], ['ready', '1.1.1'])
@@ -507,7 +696,7 @@ test('while a way back is kept the list is not asked for every minute, and soon 
   const file = join(dir, 'running.exe')
   writeFileSync(file, old)
   const trial = { version: '1.1.0', from: '1.0.0', starts: 1, backs: 0 }
-  saveRecord(dir, { v: 1, serial: 0, left: [], failures: {}, trial: { ...trial, previous: { file, sha512: sha(old) } } })
+  saveRecord(dir, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial: { ...trial, previous: { file, sha512: sha(old) } } })
   const u = updater(dir, s.address, { running: '1.1.0' })
   assert.equal((await u.look()).step, 'none')
   assert.deepEqual(u.clock.pending(), [periods.usual])
@@ -517,7 +706,7 @@ test('while a way back is kept the list is not asked for every minute, and soon 
 
   // Without a way back too, a start that may still turn out good is waited for.
   const other = folderFor(t)
-  saveRecord(other, { v: 1, serial: 0, left: [], failures: {}, trial })
+  saveRecord(other, { v: 1, serials: { stable: 0 }, left: [], failures: {}, trial })
   const v = updater(other, s.address, { running: '1.1.0' })
   v.updates.started()
   assert.equal((await v.look()).step, 'none')
@@ -689,6 +878,8 @@ test('an older list is refused also when only the list itself still knows the nu
 })
 
 const unix = { skip: process.platform === 'win32' }
+// What belongs to an AppImage alone. A Mac has its own answer to a file that is no program, and a link as its temporary folder.
+const onLinux = { skip: process.platform !== 'linux' }
 
 // A program that behaves as the app does with --smoke-test.
 const program = (says: string) => `#!/bin/sh\nfor a in "$@"; do case "$a" in --data-root=*) echo '${says}' > "\${a#--data-root=}/smoke.json";; esac; done\n`
@@ -796,7 +987,7 @@ test('asked to start again while the new file is still being checked, the app do
   assert.deepEqual(ran[0], ['/S', '/currentuser', '--updated', '--force-run'])
 })
 
-test('a trial start: only what the version does itself counts against it', unix, async (t) => {
+test('a trial start: only what the version does itself counts against it', onLinux, async (t) => {
   const dir = folderFor(t)
   const file = join(dir, 'program')
   const run = async (text: string): Promise<Error> => {
@@ -835,7 +1026,7 @@ test('an AppImage starts again when the process has ended, with its arguments an
   assert.equal(readFileSync(out, 'utf8'), '|/usr/share|--a=b c|d\n')
 })
 
-test('an AppImage is known by its mount, not by an inherited variable', unix, (t) => {
+test('an AppImage is known by its mount, not by an inherited variable', onLinux, (t) => {
   const file = join(folderFor(t), 'a.AppImage')
   writeFileSync(file, '')
   assert.equal(appImageFile({ APPIMAGE: file, APPDIR: '/tmp/.mount_a' }, '/tmp/.mount_a/petalbook'), file)
@@ -941,7 +1132,7 @@ test('Windows: the app opened while its installer is at work gives way, and only
   const asked = join(dir, 'start')
   const way = (running: string, busy: string | null, over = {}, later = 0) => {
     rmSync(asked, { force: true })
-    const record = { v: 1 as const, serial: 1, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 0, backs: 0, previous, ...over } }
+    const record = { v: 1 as const, serials: {}, left: [], failures: {}, trial: { version: '1.1.0', from: '1.0.0', starts: 0, backs: 0, previous, ...over } }
     saveRecord(dir, record)
     const gives = givesWay(dir, record, running, busy === null ? undefined : (file) => file === busy, Date.now() + later)
     // Then the installer is told to open the app.
@@ -959,7 +1150,7 @@ test('Windows: the app opened while its installer is at work gives way, and only
   // Opened by the window of an update that did not take place, which runs from the
   // installer's file.
   assert.equal(givesWay(dir, loadRecord(dir), '1.1.0', () => true, Date.now(), ['PetalBook.exe', '--updated']), false)
-  assert.equal(givesWay(dir, { v: 1, serial: 1, left: [], failures: {} }, '1.0.0', () => true), false)
+  assert.equal(givesWay(dir, { v: 1, serials: {}, left: [], failures: {} }, '1.0.0', () => true), false)
   // A file that is not there, or merely is, is no installer at work.
   assert.equal(way('1.0.0', null), false)
   writeFileSync(installer, old)
@@ -1026,9 +1217,12 @@ test('where updates come from: https, or this computer for a development build',
   const file = join(dir, 'updates.json')
   const keys = [publicHalf(key)]
   const from = (value: unknown) => (writeFileSync(file, JSON.stringify(value)), updateSource({}, file))
-  assert.equal(updateSource({}, fileURLToPath(new URL('../build/updates.json', import.meta.url)))?.trial ?? null, null)
+  // The file of the releases, with a second key kept for when the first is lost.
+  const real = updateSource({}, fileURLToPath(new URL('../build/updates.json', import.meta.url)))
+  assert.equal(real?.trial, false)
+  assert.equal(real?.keys.length, 2)
   assert.equal(from({ address: null, keys: [] }), null)
-  assert.deepEqual(from({ address: 'https://updates.example/desktop', keys }), { address: 'https://updates.example/desktop', keys, trial: false })
+  assert.deepEqual(from({ address: 'https://updates.example/desktop', keys }), { address: 'https://updates.example/desktop', keys, second: null, trial: false })
   for (const address of ['http://updates.example', 'http://localhost:1', 'https://localhost', 'https://u:p@updates.example', 'https://updates.example/', 'https://updates.example/?a', 'x'])
     assert.throws(() => from({ address, keys }), address)
   assert.throws(() => from({ address: 'https://updates.example', keys: [] }), /no key/)
@@ -1037,26 +1231,49 @@ test('where updates come from: https, or this computer for a development build',
   assert.equal(trial('http://localhost:8000')?.trial, true)
   assert.throws(() => trial('https://updates.example'), /this computer only/)
 
+  // The second one: releases of a repository on GitHub, which may lead to GitHub's hosts for files.
+  const address = 'https://updates.example/desktop'
+  const releases = 'https://github.com/owner/some.name/releases'
+  const both = from({ address, keys, second: releases })!
+  assert.equal(both.second!.address, releases)
+  assert.ok(both.second!.origins.includes('https://github.com') && both.second!.origins.includes('https://release-assets.githubusercontent.com'))
+  assert.ok(both.second!.origins.every((origin) => new URL(origin).origin === origin && /^https:\/\/([a-z-]+\.githubusercontent|github)\.com$/.test(origin)))
+  for (const second of ['http://github.com/o/r/releases', 'https://github.com.example/o/r/releases', 'https://github.com/o/r', `${releases}/`, 'https://github.com/../r/releases', 7]) assert.throws(() => from({ address, keys, second }), /second/, String(second))
+  // Only a version has it: nobody can say where the newest candidate is.
+  assert.deepEqual(sourceFor(both, '1.1.0'), { ...both, address: `${address}/stable` })
+  assert.deepEqual(sourceFor(both, '1.1.0-rc.1'), { ...both, address: `${address}/beta`, second: null })
+  const trialBoth = (second: string) => updateSource({ PETALBOOK_UPDATES: JSON.stringify({ address: 'http://localhost:8000', keys, second }) }, file)
+  assert.deepEqual(trialBoth('http://localhost:8001/o/r/releases')!.second, { address: 'http://localhost:8001/o/r/releases', origins: ['http://localhost:8001'] })
+  assert.throws(() => trialBoth(releases), /this computer only/)
+  // What the repository has.
+  assert.equal(JSON.parse(readFileSync(new URL('../build/updates.json', import.meta.url), 'utf8')).second, 'https://github.com/PetalBook-Official/PetalBook-Desktop/releases')
+
   await bundle({ server: null, out: join(dir, 'trial'), updates: trial('http://localhost:8000') })
   assert.ok(readFileSync(join(dir, 'trial', 'main.cjs'), 'utf8').includes(developmentMark))
   await bundle({ server: null, out: join(dir, 'none') })
   assert.ok(!readFileSync(join(dir, 'none', 'main.cjs'), 'utf8').includes('localhost:8000'))
 })
 
+test('a Mac gets the package for its chip, also when the app runs translated', () => {
+  assert.deepEqual([archHere('mac', 'arm64', false), archHere('mac', 'x64', false), archHere('mac', 'x64', true)], ['arm64', 'x64', 'arm64'])
+  // Windows on ARM: the only package is the one for x64.
+  assert.equal(archHere('win', 'x64', true), 'x64')
+})
+
 test('the list as the script makes it', (t) => {
   const dir = folderFor(t)
-  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-arm64.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
+  for (const name of ['PetalBook-1.1.0-linux-x86_64.AppImage', 'PetalBook-1.1.0-linux-amd64.deb', 'PetalBook-1.1.0-mac-arm64.zip', 'PetalBook-1.1.0-mac-x64.zip', 'PetalBook-1.1.0-mac-universal.dmg', 'PetalBook-1.1.0-win-x64.exe', 'PetalBook-1.0.0-win-x64.exe'])
     writeFileSync(join(dir, name), name)
   const packages = packagesIn(dir, '1.1.0', '13.0')
-  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['win', 'x64', undefined]])
-  const one = withRelease(null, { version: '1.1.0', date: '2027-01-01', packages })
-  const two = withRelease(one, { version: '1.2.0', date: '2027-01-02', packages })
+  assert.deepEqual(packages.map((p) => [p.os, p.arch, p.system]).sort(), [['linux', 'x64', undefined], ['mac', 'arm64', '13.0'], ['mac', 'x64', '13.0'], ['win', 'x64', undefined]])
+  const one = withRelease(null, { version: '1.1.0', date: '2027-01-01', packages }, 'stable')
+  const two = withRelease(one, { version: '1.2.0', date: '2027-01-02', packages }, 'stable')
   assert.deepEqual([two.serial, two.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])
-  assert.throws(() => withRelease(two, two.releases[0]!), /already/)
-  assert.throws(() => withRelease(two, { version: '1.3.0', date: '', packages: [] }), /no packages/)
+  assert.throws(() => withRelease(two, two.releases[0]!, 'stable'), /already/)
+  assert.throws(() => withRelease(two, { version: '1.3.0', date: '', packages: [] }, 'stable'), /no packages/)
   const three = withoutRelease(two, '1.2.0')
   assert.deepEqual([three.serial, three.releases.length], [3, 1])
-  assert.deepEqual(readList(signList(three, key), [publicHalf(key)]), three)
+  assert.deepEqual(readList(signList(three, key), [publicHalf(key)], 'stable'), three)
 })
 
 test('the script changes the key: the old list is read with the old public half', (t) => {
@@ -1076,6 +1293,11 @@ test('the script changes the key: the old list is read with the old public half'
   assert.match(refused.stderr, /--old-key/)
   const second = add('new.pem', '1.2.0', 'l2.json', '--list', at('l1.json'), '--old-key', publicHalf(before))
   assert.deepEqual([second.status, second.stderr], [0, ''])
-  const list = readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(now)])
+  // An app that knows only the old key still takes a list signed with both.
+  assert.throws(() => readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(before)], 'stable'), Refused)
+  const both = add('new.pem', '1.2.0', 'l3.json', '--list', at('l1.json'), '--second-key', at('old.pem'))
+  assert.deepEqual([both.status, both.stderr], [0, ''])
+  for (const known of [before, now]) assert.equal(readList(readFileSync(at('l3.json'), 'utf8'), [publicHalf(known)], 'stable').serial, 2)
+  const list = readList(readFileSync(at('l2.json'), 'utf8'), [publicHalf(now)], 'stable')
   assert.deepEqual([list.serial, list.releases.map((r) => r.version)], [2, ['1.2.0', '1.1.0']])
 })

@@ -1,27 +1,49 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { bundle } from '../scripts/bundle.ts'
 import { readPins } from '../scripts/pins.ts'
-import { findPlace, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
-import { callsOf, events } from '../src/shared/bridge.ts'
+import { findPlace, findView, integrated, minWidth, stripHeight, widened, windowOptions } from '../src/main/titleBar.ts'
+import { callsOf, eventsOf } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
-const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart']
+const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'notify.show', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart']
 
 test('core.json alone says whether the pinned web draws the title row', () => {
   assert.equal(typeof readPins().core.titleBar, 'boolean')
+  const run = { packaged: true, own: false, on: false, off: false }
   for (const packaged of [true, false]) {
-    assert.equal(integrated({ titleBar: false }, { packaged, trial: false }), false)
-    assert.equal(integrated({ titleBar: true }, { packaged, trial: false }), true)
+    assert.equal(integrated({ titleBar: false }, { ...run, packaged }), false)
+    assert.equal(integrated({ titleBar: true }, { ...run, packaged }), true)
   }
-  // The switch for trying another engine does nothing in a package.
-  assert.equal(integrated({ titleBar: false }, { packaged: false, trial: true }), true)
-  assert.equal(integrated({ titleBar: false }, { packaged: true, trial: true }), false)
+  // The switches do nothing in a package.
+  for (const titleBar of [true, false]) for (const own of [true, false]) assert.equal(integrated({ titleBar }, { ...run, own, on: true, off: true }), titleBar || own)
+  assert.equal(integrated({ titleBar: false }, { ...run, packaged: false, on: true }), true)
 })
 
-test('Core v0.3.0 has no title row, so it keeps the system frame', () => {
-  const { core } = readPins()
-  if (core.core === 'v0.3.0') assert.equal(core.titleBar, false)
+test('an interface of one’s own draws the title row, and a run from the sources can turn it off', () => {
+  const run = { packaged: false, own: true, on: false, off: false }
+  assert.equal(integrated({ titleBar: false }, run), true)
+  assert.equal(integrated({ titleBar: false }, { ...run, packaged: true }), true)
+  assert.equal(integrated({ titleBar: false }, { ...run, off: true }), false)
+  assert.equal(integrated({ titleBar: true }, { ...run, own: false, off: true }), false)
+})
+
+// The server's pages have the interface that was named, this computer's the one in the engine.
+test('a build says for each place whether its interface is one’s own', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-title-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const drawn = async (given: { ownWeb?: boolean; keepsSpaces?: boolean; ownEngine?: boolean }, server: string | null = 'http://built.example:8090') => {
+    await bundle({ server, out: join(dir, 'dist'), ...given })
+    const text = readFileSync(join(dir, 'dist', 'main.cjs'), 'utf8')
+    return ['account', 'local'].map((place) => new RegExp(`${place}: (true|false|!0|!1)`).exec(/ownInterface = \{[^}]*\}/.exec(text)![0])![1]).map((v) => v === 'true' || v === '!0')
+  }
+  assert.deepEqual(await drawn({}), [false, false])
+  assert.deepEqual(await drawn({ ownWeb: true }), [true, false])
+  assert.deepEqual(await drawn({ ownWeb: true, ownEngine: true }), [true, true])
+  assert.deepEqual(await drawn({ ownWeb: true, ownEngine: true }, null), [false, false])
 })
 
 test('what a window lists follows its frame and its system', () => {
@@ -29,7 +51,12 @@ test('what a window lists follows its frame and its system', () => {
   assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
-  assert.deepEqual(events, ['app.focus', 'downloads.changed', 'update.changed'])
+  // The way to the other place is there only where there is one.
+  assert.deepEqual(callsOf('linux', false, 'local', true), [...common, 'places.open'])
+  for (const kind of ['account', 'copies'] as const) assert.ok(callsOf('linux', false, kind).includes('places.open'), kind)
+  const events = ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'update.changed']
+  assert.deepEqual(eventsOf('local'), events)
+  assert.deepEqual(eventsOf('account'), [...events, 'account.changed'])
 })
 
 test('the frame of a window', () => {
@@ -82,7 +109,10 @@ test('the find bar is below the title row and stays in the window', () => {
   assert.deepEqual(findPlace(1200, 0), { x: 824, y: 8, width: 360, height: 48 })
   assert.deepEqual(findPlace(1200, 55), { x: 824, y: 63, width: 360, height: 48 })
   assert.deepEqual(findPlace(1200, 69).y, 77)
-  assert.equal(findPlace(300, 55).x, 0)
+  assert.deepEqual(findPlace(360, 55), { x: 16, y: 63, width: 328, height: 48 })
+  // The room around it is what the page's style leaves.
+  assert.deepEqual(findView(1200, 55), { x: 812, y: 57, width: 384, height: 66 })
+  assert.match(readFileSync(new URL('../src/pages/float.css', import.meta.url), 'utf8'), /\.float \{[^}]*margin: 6px 12px 12px;/)
 })
 
 test('the crash view makes no window of its own', () => {

@@ -31,6 +31,10 @@ export interface SupervisorOptions {
   ports: Ports
   clock?: Clock
   onCrash?: (reason: string) => void
+  // Each line on stdout after the ready line.
+  onLine?: (line: string) => void
+  // How often one that ends before it is ready is started again (times.retries).
+  retries?: number
 }
 
 export type EngineState = 'idle' | 'starting' | 'ready' | 'stopping' | 'stopped' | 'crashed'
@@ -49,6 +53,8 @@ export const times = { ready: 30_000, waited: 10_000, grace: 2_000, stop: 15_000
 
 const api = 1
 const maxReadyLine = 4096
+// Of a line without an end.
+const maxRest = 1 << 20
 const maxLines = 200
 const maxLine = 2000
 
@@ -87,6 +93,11 @@ export class Supervisor {
   // The running engine, or undefined when there is none.
   get ready(): Ready | undefined {
     return this.state === 'ready' ? this.current : undefined
+  }
+
+  // Also while it is being stopped, until the process has ended.
+  get listening(): Ready | undefined {
+    return this.child && this.state !== 'starting' ? this.current : undefined
   }
 
   // Where the engine listens, or listened last: the origin of the pages shown.
@@ -140,7 +151,7 @@ export class Supervisor {
         return result.ready
       }
       if (result.exited) {
-        if (!result.waited && exits++ < times.retries) {
+        if (!result.waited && exits++ < (this.options.retries ?? times.retries)) {
           await this.delay(times.retryDelay)
           if (this.stopAsked) throw new Error('the engine was stopped while starting')
           continue
@@ -182,7 +193,7 @@ export class Supervisor {
     const waiting = this.clock.setTimeout(() => (waited = true), times.waited)
     let timer: unknown
     const line = await Promise.race([
-      firstLine(process.stdout),
+      firstLine(process.stdout, this.options.onLine),
       exited.then(() => ({ exit: true }) as const),
       new Promise<{ late: true }>((resolve) => {
         timer = this.clock.setTimeout(() => resolve({ late: true }), times.ready)
@@ -199,12 +210,11 @@ export class Supervisor {
     }
     if (typeof line === 'object') failed = 'the engine did not become ready in time'
     else {
-      const answer = readReady(line, `127.0.0.1:${port}`)
+      const answer = readReady(line, port)
       if (typeof answer === 'string') failed = answer
       else {
-        const ready = { address: `127.0.0.1:${port}`, port, version: answer.version, secret }
+        const ready = { ...answer, secret }
         this.current = ready
-        process.stdout?.resume()
         void exited.then((how) => {
           if (this.stopAsked || this.current !== ready) return
           this.state = 'crashed'
@@ -267,29 +277,31 @@ export function stripQueries(line: string): string {
 
 // firstLine reads up to the first line end, or gives up after maxReadyLine
 // bytes (returned as they are, and refused); null when the stream ends first.
-function firstLine(stream: Readable | null): Promise<string | null> {
+// The lines after it go to more, for as long as there are any.
+function firstLine(stream: Readable | null, more?: (line: string) => void): Promise<string | null> {
   return new Promise((resolve) => {
     if (!stream) return resolve(null)
     let text = ''
-    const done = (value: string | null) => {
-      stream.off('data', data)
-      stream.off('end', end)
-      resolve(value)
-    }
-    const data = (chunk: Buffer | string) => {
-      text += chunk.toString()
-      const at = text.indexOf('\n')
-      if (at >= 0) done(text.slice(0, at))
-      else if (text.length > maxReadyLine) done(text)
-    }
-    const end = () => done(null)
-    stream.on('data', data)
-    stream.on('end', end)
+    let first = true
+    stream.setEncoding('utf8')
+    stream.on('data', (chunk: string) => {
+      if (!first && !more) return
+      text += chunk
+      if (first && !text.includes('\n') && text.length <= maxReadyLine) return
+      const lines = text.split('\n')
+      text = lines.pop() ?? ''
+      if (first) resolve(lines.shift() ?? text)
+      first = false
+      for (const line of lines) more?.(line)
+      if (text.length > maxRest) text = ''
+    })
+    stream.on('end', () => resolve(null))
   })
 }
 
-// readReady returns the version told, or why the line is refused.
-function readReady(line: string, address: string): { version: string } | string {
+// readReady returns what was told, or why the line is refused. port: the one asked
+// for; 0 for any.
+function readReady(line: string, port: number): Omit<Ready, 'secret'> | string {
   let value: unknown
   try {
     value = line.length <= maxReadyLine ? JSON.parse(line) : undefined
@@ -299,6 +311,7 @@ function readReady(line: string, address: string): { version: string } | string 
   if (typeof value !== 'object' || value === null) return "the engine's first line was not a ready line"
   const { ready, version, api: told } = value as Record<string, unknown>
   if (told !== api) return `the engine speaks another version of the launch protocol (${String(told).slice(0, 20)})`
-  if (ready !== address) return 'the engine listens on another address than the one asked for'
-  return { version: typeof version === 'string' ? version.slice(0, 100) : '' }
+  const at = typeof ready === 'string' ? /^127\.0\.0\.1:([1-9]\d{0,4})$/.exec(ready)?.[1] : undefined
+  if (at === undefined || (port !== 0 && at !== String(port))) return 'the engine listens on another address than the one asked for'
+  return { address: `127.0.0.1:${at}`, port: Number(at), version: typeof version === 'string' ? version.slice(0, 100) : '' }
 }
