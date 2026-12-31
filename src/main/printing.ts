@@ -18,20 +18,44 @@ export class Printing {
     if (this.busy.has(window)) return
     this.busy.add(window)
     const contents = window.webContents
-    let over = false
-    // Also where the job never answers: its page's process or its window is gone.
-    const end = () => {
-      over = true
+    // left: something took the focus, as the dialog does.
+    let held = true
+    let left = false
+    let dead = false
+    let answered = false
+    const release = () => {
+      if (!held) return
+      held = false
       this.busy.delete(window)
+      contents.off('did-navigate', release)
       contents.off('render-process-gone', end)
       window.off('closed', end)
+      window.off('blur', blur)
+      window.off('focus', focus)
     }
+    // Its page's process or its window is gone, which is said elsewhere.
+    const end = () => {
+      dead = true
+      release()
+    }
+    const blur = () => {
+      left = true
+    }
+    const focus = () => {
+      if (left) release()
+    }
+    // Electron does not always call back: not where another print dialog is
+    // open, there is nothing to print, or the page was replaced meanwhile.
+    contents.on('did-navigate', release)
     contents.on('render-process-gone', end)
     window.on('closed', end)
+    window.on('blur', blur)
+    window.on('focus', focus)
     contents.print({}, (success, reason) => {
-      if (over) return
-      end()
-      if (!success && reason !== cancelled && !window.isDestroyed()) this.failed(window)
+      if (answered) return
+      answered = true
+      release()
+      if (!dead && !success && reason !== cancelled && !window.isDestroyed()) this.failed(window)
     })
   }
 }

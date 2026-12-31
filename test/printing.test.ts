@@ -61,3 +61,47 @@ test('a page whose process dies, or a window that closes, does not hold Print ba
   assert.deepEqual(failed, [])
   assert.equal(window.listenerCount('closed') + contents.listenerCount('render-process-gone'), 0)
 })
+
+// Electron sometimes never calls back, as where another print dialog is open.
+test('a new document, or the focus back from elsewhere, lets the window print again', () => {
+  const { printing, open } = make()
+  const { window, contents, jobs } = open()
+  printing.print(window)
+  contents.emit('did-navigate')
+  printing.print(window)
+  assert.equal(jobs.length, 2)
+  // A focus with no leaving before it is not the dialog's end.
+  window.emit('focus')
+  printing.print(window)
+  assert.equal(jobs.length, 2)
+  window.emit('blur')
+  printing.print(window)
+  assert.equal(jobs.length, 2)
+  window.emit('focus')
+  printing.print(window)
+  assert.equal(jobs.length, 3)
+})
+
+test('a job let go of that still answers is told once, and leaves the newer one alone', () => {
+  const { printing, failed, open } = make()
+  const { window, contents, jobs } = open()
+  // The closing dialog gives the focus back just before it answers.
+  printing.print(window)
+  window.emit('blur')
+  window.emit('focus')
+  jobs[0]!(false, 'Print job failed')
+  assert.deepEqual(failed, [window])
+  printing.print(window)
+  contents.emit('did-navigate')
+  printing.print(window)
+  assert.equal(jobs.length, 3)
+  jobs[1]!(false, 'Print job failed')
+  jobs[1]!(false, 'Print job failed')
+  assert.deepEqual(failed, [window, window])
+  // The newer one is still under way.
+  printing.print(window)
+  assert.equal(jobs.length, 3)
+  jobs[2]!(true, '')
+  for (const event of ['blur', 'focus', 'closed']) assert.equal(window.listenerCount(event), 0, event)
+  for (const event of ['did-navigate', 'render-process-gone']) assert.equal(contents.listenerCount(event), 0, event)
+})
