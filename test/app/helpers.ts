@@ -160,7 +160,10 @@ export function workArea(): Electron.Rectangle {
     )
     // As Playwright starts the app: without what is meant for the tests' own Node.
     const { NODE_OPTIONS: _, ...env } = process.env
-    const { status, stderr } = spawnSync(electronPath, [dir, ...args(dir), `--user-data-dir=${join(dir, 'data')}`], { env, encoding: 'utf8', timeout: 60_000 })
+    const ask = () => spawnSync(electronPath, [dir, ...args(dir), `--user-data-dir=${join(dir, 'data')}`], { env, encoding: 'utf8', timeout: 60_000 })
+    // On Windows this small program, which is not the app, has once ended in an access violation as it started: asked once more.
+    let { status, stderr } = ask()
+    if (status === 0xc0000005) ({ status, stderr } = ask())
     assert.equal(status, 0, `the size of the screen: ${stderr}`)
     return (area = JSON.parse(readFileSync(join(dir, 'area.json'), 'utf8')) as Electron.Rectangle)
   } finally {

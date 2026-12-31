@@ -1217,7 +1217,10 @@ test('where updates come from: https, or this computer for a development build',
   const file = join(dir, 'updates.json')
   const keys = [publicHalf(key)]
   const from = (value: unknown) => (writeFileSync(file, JSON.stringify(value)), updateSource({}, file))
-  assert.equal(updateSource({}, fileURLToPath(new URL('../build/updates.json', import.meta.url)))?.trial ?? null, null)
+  // The file of the releases, with a second key kept for when the first is lost.
+  const real = updateSource({}, fileURLToPath(new URL('../build/updates.json', import.meta.url)))
+  assert.equal(real?.trial, false)
+  assert.equal(real?.keys.length, 2)
   assert.equal(from({ address: null, keys: [] }), null)
   assert.deepEqual(from({ address: 'https://updates.example/desktop', keys }), { address: 'https://updates.example/desktop', keys, second: null, trial: false })
   for (const address of ['http://updates.example', 'http://localhost:1', 'https://localhost', 'https://u:p@updates.example', 'https://updates.example/', 'https://updates.example/?a', 'x'])
