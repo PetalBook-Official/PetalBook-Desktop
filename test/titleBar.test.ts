@@ -9,7 +9,7 @@ import { findPlace, findView, integrated, minWidth, stripHeight, widened, window
 import { callsOf, eventsOf } from '../src/shared/bridge.ts'
 
 const systems = ['darwin', 'win32', 'linux'] as const
-const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'notify.show', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart']
+const common = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'notify.show', 'notices.state', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart']
 
 test('core.json alone says whether the pinned web draws the title row', () => {
   assert.equal(typeof readPins().core.titleBar, 'boolean')
@@ -52,14 +52,16 @@ test('Core v0.3.0 has no title row, so it keeps the system frame', () => {
 })
 
 test('what a window lists follows its frame and its system', () => {
-  for (const platform of systems) assert.deepEqual(callsOf(platform, false), common, platform)
-  assert.deepEqual(callsOf('darwin', true), [...common, 'titlebar.set'])
+  // Sending a copy to another app is macOS's alone.
+  const mac = [...common, 'share.open', 'share.open.pdf']
+  for (const platform of systems) assert.deepEqual(callsOf(platform, false), platform === 'darwin' ? mac : common, platform)
+  assert.deepEqual(callsOf('darwin', true), [...mac, 'titlebar.set'])
   assert.deepEqual(callsOf('win32', true), [...common, 'titlebar.set', 'menu.popup'])
   assert.deepEqual(callsOf('linux', true), [...common, 'titlebar.set', 'menu.popup'])
   // The way to the other place is there only where there is one.
   assert.deepEqual(callsOf('linux', false, 'local', true), [...common, 'places.open'])
   for (const kind of ['account', 'copies'] as const) assert.ok(callsOf('linux', false, kind).includes('places.open'), kind)
-  const events = ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'update.changed']
+  const events = ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'notices.stateChanged', 'update.changed']
   assert.deepEqual(eventsOf('local'), events)
   assert.deepEqual(eventsOf('account'), [...events, 'account.changed'])
 })

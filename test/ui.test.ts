@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import type { MenuItemConstructorOptions } from 'electron'
 import { cleanFileName } from '../src/main/downloadName.ts'
 import { contextTemplate, jumpTasks, menuTemplate, type MenuActions, settingsWork } from '../src/main/menu.ts'
+import { isDocument } from '../src/main/navigation.ts'
 import { closeWindows, staysWithoutWindow } from '../src/main/closing.ts'
 import { buildReport, redact } from '../src/main/report.ts'
 import { pickLanguage, strings } from '../src/main/strings.ts'
@@ -100,11 +101,36 @@ test('only macOS goes on without a window, but for a run from the sources that i
 
 // Dots say that the item asks for more before anything happens.
 test('only the items that ask for more end with dots', () => {
-  const asking = ['settings', 'saveFile', 'find', 'updateCheck'] as const
+  const asking = ['settings', 'saveFile', 'print', 'find', 'updateCheck'] as const
   for (const s of Object.values(strings)) {
     const all = (['darwin', 'win32', 'linux'] as const).flatMap((p) => flat(menuTemplate(p, s, actions, true))).map((i) => i.label ?? '')
     assert.deepEqual([...new Set(all.filter((l) => /…|\.\.\./.test(l)))].sort(), asking.map((k) => s[k]).sort())
   }
+})
+
+test('Print… is under File with its key, off until a document page is shown', () => {
+  let prints = 0
+  const own = { print: () => void prints++ } as unknown as MenuActions
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const file = menuTemplate(platform, strings.en, own, false).find((m) => m.label === strings.en.file)!
+    const item = flat([file]).find((i) => i.id === 'print')!
+    assert.deepEqual([item.label, item.accelerator, item.enabled], ['Print…', 'CmdOrCtrl+P', false], platform)
+    ;(item.click as () => void)()
+  }
+  assert.equal(prints, 3)
+  assert.equal(strings.zh.print, '打印…')
+})
+
+// A page of notes may be printed; what the web does not let leave, its print styles keep off the paper.
+test('only a document page is printed', () => {
+  const origin = 'http://127.0.0.1:1234'
+  for (const path of ['/s/S/p/P', '/s/S/p/P?x=1#h', '/s/S/p/P/print', '/o/acme/s/S/p/P', '/shared/S/P', '/l/abc'])
+    assert.equal(isDocument(origin + path, origin), true, path)
+  for (const path of ['/', '/s/S', '/s/S/search', '/s/S/p', '/settings/account', '/login', '/todos', '/shared', '/admin/p/x', '/api/spaces/S/files/a.pdf'])
+    assert.equal(isDocument(origin + path, origin), false, path)
+  assert.equal(isDocument('http://other.test/s/S/p/P', origin), false)
+  assert.equal(isDocument(`${origin}/s/S/p/P`, null), false)
+  assert.equal(isDocument('', origin), false)
 })
 
 // Not the role, which reloads the page also beneath what covers it.

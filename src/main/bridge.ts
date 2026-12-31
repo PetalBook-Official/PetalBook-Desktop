@@ -7,7 +7,9 @@ import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
 import type { Notice } from './notices.ts'
+import type { State as NoticeState } from './noticeState.ts'
 import { givenAgain, givenExternal } from './providerSignIn.ts'
+import { givenShare, type Share } from './sending.ts'
 import type { TitleBar } from './titleBar.ts'
 
 export interface Sender {
@@ -50,6 +52,8 @@ export interface BridgeHost {
   setTheme(mode: 'light' | 'dark' | 'system'): void
   // Has the system show it; a click leads the place of the calling window there.
   showNotice(notice: Notice): void
+  // How the last one went.
+  noticeState(): NoticeState
   places(): Promise<PlaceEntry[]>
   // Shows the other place, at a path of the interface or its start page. Rejects when
   // that cannot be, with every window as it was.
@@ -90,6 +94,8 @@ export interface BridgeHost {
   mayRestartToUpdate(): boolean
   restartToUpdate(): void
   // The rest is of the calling window; lengths are CSS px of its page.
+  // Resolves when the system's menu is open. Rejects with a Refusal.
+  share(what: Share): Promise<void>
   setTitleBar(bar: TitleBar): void
   pageSize(): { width: number; height: number }
   // Whether the window is in front and its menu closed.
@@ -246,6 +252,10 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     if (!isPage(path)) throw new Denied('path must be an address of the interface.')
     host.showNotice({ id, title, body, path })
   },
+  'notices.state': (host, payload) => {
+    nothing(payload)
+    return { state: host.noticeState() }
+  },
   'notify.watch': (host, payload) => {
     const { on, unread } = exactly(payload, ['on', 'unread'])
     if (typeof on !== 'boolean' || !Number.isInteger(unread) || (unread as number) < 0) throw new Denied('on must be true or false, and unread a count.')
@@ -282,6 +292,14 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     // A px more, for a zoomed page's lengths are not whole.
     const inside = within(x, page.width) && within(y, page.height) && within(width, page.width - x + 1) && within(height, page.height - y + 1)
     host.showDownloads(inside ? { x, y, width, height } : null)
+  },
+  'share.open': async (host, payload) => {
+    const share = givenShare(payload)
+    if (!share) throw new Denied('The payload is not what share.open takes.')
+    await host.share(share)
+  },
+  'share.open.pdf': () => {
+    throw new Denied('This is not called.')
   },
   'update.state': (host, payload) => {
     nothing(payload)

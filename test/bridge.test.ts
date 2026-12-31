@@ -19,9 +19,11 @@ function host() {
     setTitle: (title) => void done.push(['title', title]),
     setTheme: (mode) => void done.push(['theme', mode]),
     showNotice: (notice) => void done.push(['notice', notice]),
+    noticeState: () => 'off',
     places: async () => [{ id: 'local', kind: 'local', name: '', used: true }],
     openPlace: async (id, path) => void done.push(['place', id, path]),
     setTitleBar: (bar) => void done.push(['titleBar', bar]),
+    share: async (what) => void done.push(['share', what]),
     pageSize: () => ({ width: 960, height: 640 }),
     mayPopupMenu: () => true,
     popupMenu: async (at) => void done.push(['menu', at]),
@@ -359,4 +361,14 @@ test('the list takes exactly a place, and only of the window in front', async ()
   const behind = await handleCall({ ...h, mayShowDownloads: () => false }, good, 'downloads.show', icon)
   assert.equal(behind.ok ? 'ok' : behind.code, 'denied')
   assert.deepEqual(done, [])
+})
+
+test('every place’s pages may ask how notices go, and are told', async () => {
+  for (const kind of ['local', 'account', 'copies'] as const) {
+    const sender = { ...good, calls: callsOf('linux', false, kind) }
+    assert.deepEqual(await handleCall(host().h, sender, 'notices.state', undefined), { ok: true, value: { state: 'off' } }, kind)
+    assert.ok(eventsOf(kind).includes('notices.stateChanged'), kind)
+  }
+  assert.equal(await code('notices.state', { state: 'on' }), 'denied')
+  assert.equal(await code('notices.state', undefined, { ...good, topFrame: false }), 'denied')
 })

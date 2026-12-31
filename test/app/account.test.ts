@@ -1611,7 +1611,7 @@ test('notices: a click leads the window there, and without a window the app find
   type Shown = { title: string; body: string; gone?: true; emit(name: string): void }
   const shown = () => run.electron.evaluate(() => (globalThis as unknown as { notices: Shown[] }).notices.map((n) => ({ title: n.title, body: n.body, gone: n.gone === true })))
   const click = (i: number) => run.electron.evaluate((_electron, i) => (globalThis as unknown as { notices: Shown[] }).notices[i]!.emit('click'), i)
-  const call = (page: Page, name: string, payload: object) => page.evaluate(([name, payload]) => (window as unknown as { petalbookShell: { call(name: string, payload: object): Promise<unknown> } }).petalbookShell.call(name, payload), [name, payload] as const)
+  const call = (page: Page, name: string, payload?: object) => page.evaluate(([name, payload]) => (window as unknown as { petalbookShell: { call(name: string, payload?: object): Promise<unknown> } }).petalbookShell.call(name, payload), [name, payload] as const)
   await signIn(run.page)
   // Not while somebody looks at the window.
   await run.electron.evaluate(({ BrowserWindow }) => {
@@ -1622,6 +1622,38 @@ test('notices: a click leads the window there, and without a window the app find
   await call(run.page, 'notify.show', rent)
   await call(run.page, 'notify.show', rent)
   assert.deepEqual(await shown(), [{ title: '交房租', body: '家', gone: false }])
+  // How the last one went is kept and told. (Linux cannot say that one was shown.)
+  const state = (page: Page) => call(page, 'notices.state')
+  const said = () => run.page.evaluate(() => (window as unknown as { said: unknown[] }).said)
+  const happens = (name: string) => run.electron.evaluate((_electron, name) => (globalThis as unknown as { notices: Shown[] }).notices[0]!.emit(name), name)
+  const shownState = process.platform === 'linux' ? 'unknown' : 'on'
+  await run.page.evaluate(() => {
+    const said: unknown[] = []
+    Object.assign(window, { said })
+    ;(window as unknown as { petalbookShell: { on(n: string, h: (p: unknown) => void): void } }).petalbookShell.on('notices.stateChanged', (p) => said.push(p))
+  })
+  assert.deepEqual(await state(run.page), { state: 'unknown' })
+  // While macOS asks the person, the first may fail: that says nothing yet.
+  if (process.platform === 'darwin') {
+    await happens('failed')
+    assert.deepEqual(await state(run.page), { state: 'unknown' })
+  }
+  await happens('failed')
+  assert.deepEqual(await state(run.page), { state: 'off' })
+  await happens('show')
+  await happens('show')
+  assert.deepEqual(await state(run.page), { state: shownState })
+  await until(async () => (await said()).length === 2, 'both changes')
+  assert.deepEqual(await said(), [{ state: 'off' }, { state: shownState }])
+  await happens('failed')
+  // Back from elsewhere, perhaps from the system's settings: no longer known.
+  await run.electron.evaluate(async ({ app, BrowserWindow }) => {
+    const [window] = BrowserWindow.getAllWindows()
+    app.emit('browser-window-blur', {}, window)
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    app.emit('browser-window-focus', {}, window)
+  })
+  await until(async () => ((await state(run.page)) as { state: string }).state === 'unknown', 'the state is not known again')
   await click(0)
   await until(() => new URL(run.page.url()).pathname === '/s/S/p/P', 'the page of the to-do')
 
@@ -1642,6 +1674,8 @@ test('notices: a click leads the window there, and without a window the app find
   await call(opened()!, 'notify.show', { ...rent, id: 'b' })
   await call(opened()!, 'account.signOut', { keep: false })
   assert.equal((await shown())[2]!.gone, true)
+  // It is this computer's, not the account's.
+  assert.equal(JSON.parse(readFileSync(join(own.dir, 'data', 'notices.json'), 'utf8')).state, 'unknown')
   await run.electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.close()))
   const asked = () => server.seen.filter((s) => s.path.startsWith('/api/notifications')).length
   const before = asked()

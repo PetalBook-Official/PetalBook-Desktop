@@ -26,7 +26,8 @@ system's version at the top of its column, and "ok" or what happened.
 | Start the app a second time: the first window comes forward | | ok | |
 | A to-do whose time comes, with the window hidden: the system shows its name and its space, once also with two windows open; a click brings the window forward at its page. With the window in front, none | | | |
 | macOS, every window closed after a page of the account was open: the notice comes within about a minute of its time, and a click opens a window at the page; after signing out none come, and those shown are gone | | | |
-| Notices turned off for PetalBook in the system's settings, and with the switch in the preferences: none come | | | |
+| Notices turned off for PetalBook in the system's settings, and with the switch in the preferences: none come. In the first case the switch in the preferences still shows them on; allowed again, the next one comes. The same on macOS with a build the system gives no notices to (unsigned): none come, and the app goes on | | | |
+| What the shell says of notices (`notices.state`, from the sources in the developer tools: `await petalbookShell.call('notices.state')`): `unknown` before the first, `off` after one with notices turned off in the system's settings, `on` after one once they are allowed again (Linux: `unknown`, never `on`); after `off`, `unknown` again once the app was left and comes to the front; `on` stays after a restart and after a sign-out. Windows: with notices of the app, and then of all apps, turned off, note whether it says `off` | | | |
 | Chinese input (Pinyin), in the title, the body and search | | not tried (needs a language download) | |
 | Japanese input | | not tried (needs a language download) | |
 | Paste from a browser and from an office suite; paste and match style | | From Edge ok, with links, Chinese, Arabic and Cyrillic; office suite, and paste and match style, not tried | |
@@ -41,6 +42,8 @@ system's version at the top of its column, and "ok" or what happened.
 | Copy buttons; right-click menu; spelling suggestions (macOS) | | ok | |
 | A link to another site opens in the system browser | | ok | |
 | Find in page (Cmd/Ctrl+F), with Chinese text | | ok in English; Chinese not tried | |
+| File > Print… (Cmd/Ctrl+P): on only while a page is shown; the system's dialog opens, its preview and the saved PDF are light and hold the page without the app around it, also from a dark theme; a space that lets nothing leave gives only the sentence; cancel, and print once more | | | |
+| Windows without a printer (or the print spooler stopped): Print… says that it could not print, a cancel says nothing; Print… pressed again while the dialog is open changes nothing | | | |
 | Narrow window: the phone layout, no horizontal scrolling | | ok (the home page and the editor) | |
 | Window size and place come back, also after removing a second screen | | ok, also maximized; second screen not tried | |
 | New Window from File, and from the dock menu (macOS), the taskbar or Start jump list (Windows), the launcher's icon menu (Linux, .deb): one more window, a little lower and to the right, of the same size; from the launcher also while the app is minimized | | | |
@@ -117,6 +120,19 @@ candidate. Besides:
   version for the official server: the sign-in page of that one, and this computer's pages
   as before. The candidate installed again: signed in as before, with its texts.
 - macOS, unsigned packages: whether the system asks for the keychain after an update.
+
+## Send a copy (macOS)
+
+With a web app that has Share > Send a copy. `test/app/sending.test.ts` replaces the
+menu, so what the system shows is looked at by hand.
+
+| | macOS | | |
+|---|---|---|---|
+| Text, a link, an attachment, a Markdown export and a PDF each open the menu below what was pressed, also with the page zoomed, and each arrives whole in Mail and by AirDrop | | | |
+| The dialog is usable again while the menu is open and after it is dismissed; the app's own menu button works after it | | | |
+| The PDF against File > Print of the same page: paper size, margins, backgrounds, covers, code and diagrams; also zoomed | | | |
+| A space that lets nothing leave: the PDF, should one be asked for, holds only the sentence | | | |
+| Sign out after sending: `sending/` in the data folder has no `account-` folder left | | | |
 
 ## Updates
 

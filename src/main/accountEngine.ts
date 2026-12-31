@@ -14,7 +14,7 @@ import { call, Fault, forPage, type PageAnswer, type PageRequest } from './engin
 
 // Why a call of the page's came to nothing.
 export class Refusal extends Error {
-  readonly code: 'unsent' | 'canceled' | 'disk_full' | 'failed'
+  readonly code: 'unsent' | 'canceled' | 'disk_full' | 'failed' | 'denied' | 'offline' | 'gone' | 'too_large'
   constructor(code: Refusal['code']) {
     super(code)
     this.code = code

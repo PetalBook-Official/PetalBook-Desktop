@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { after, before, test } from 'node:test'
-import { appRoot, args, enginePids, port, type Run, skipWelcome, trial, until } from './helpers.ts'
+import { appRoot, args, enginePids, newPage, port, type Run, skipWelcome, trial, until } from './helpers.ts'
 
 const app = trial()
 let run: Run
@@ -30,17 +30,20 @@ test('first start: the home page, the bridge, and nothing of Node', async () => 
       shell: { bridge: shell['bridge'], place: shell['place'], platform: shell['platform'], events: shell['events'] },
       info: await shell.call('shell.info'),
       places: await shell.call('places.list'),
+      notices: await shell.call('notices.state'),
       refused,
       denied,
       cookie: document.cookie,
     }
   })
   assert.deepEqual(seen.node, ['undefined', 'undefined'])
-  assert.deepEqual(seen.shell, { bridge: 1, place: 'local', platform: 'desktop', events: ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'update.changed'] })
+  assert.deepEqual(seen.shell, { bridge: 1, place: 'local', platform: 'desktop', events: ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'notices.stateChanged', 'update.changed'] })
   assert.equal((seen.info as { bridge: number }).bridge, 1)
   assert.deepEqual((seen.places as { id: string }[]).map((p) => p.id), ['local'])
   assert.equal((seen.refused as { code: string }).code, 'unsupported')
   assert.equal((seen.denied as { code: string }).code, 'denied')
+  // Nothing was sent to the system yet.
+  assert.deepEqual(seen.notices, { state: 'unknown' })
   assert.equal(seen.cookie.includes('pb_launch'), false)
 })
 
@@ -57,6 +60,48 @@ test('the menu’s Settings tells the page to open them', async () => {
   const got = () => run.page.evaluate(() => (window as unknown as { got: unknown[] }).got)
   await until(async () => (await got()).length > 0, 'the command')
   assert.deepEqual(await got(), [{ id: 'preferences' }])
+})
+
+// The system's dialog and the message box are replaced: none is opened.
+test('the menu’s Print… prints a document page, and nothing else', async () => {
+  const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.enabled)
+  const click = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.click())
+  const printed = () => run.electron.evaluate(() => (globalThis as { printed?: string[] }).printed ?? [])
+  await run.electron.evaluate(({ BrowserWindow, dialog }) => {
+    const window = BrowserWindow.getAllWindows()[0]!
+    const printed: string[] = []
+    const told: string[] = []
+    Object.assign(globalThis, { printed, told })
+    window.webContents.print = (_options, done) => {
+      printed.push(window.webContents.getURL())
+      Object.assign(globalThis, { printDone: done })
+    }
+    dialog.showMessageBox = (async (_window: unknown, box: { message: string }) => {
+      told.push(box.message)
+      return { response: 0, checkboxChecked: false }
+    }) as unknown as typeof dialog.showMessageBox
+    // No window has the focus without a display.
+    BrowserWindow.getFocusedWindow = () => window
+    window.emit('focus')
+  })
+  assert.equal(await item(), false)
+  await click()
+  await newPage(run.page, 'On paper')
+  await until(item, 'the item on')
+  await click()
+  assert.deepEqual(await printed(), [run.page.url()])
+  // It could not start.
+  await run.electron.evaluate(() => (globalThis as unknown as { printDone(success: boolean, reason: string): void }).printDone(false, 'Invalid printer settings'))
+  await until(async () => (await run.electron.evaluate(() => (globalThis as { told?: string[] }).told ?? [])).length > 0, 'the message')
+  assert.deepEqual(await run.electron.evaluate(() => (globalThis as { told?: string[] }).told), ['PetalBook could not print this page. Check that a printer is set up on this computer.'])
+  // Without a load, as the page goes about: home has nothing to print.
+  await run.page.evaluate((path) => {
+    history.pushState({}, '', path)
+    dispatchEvent(new PopStateEvent('popstate'))
+  }, home)
+  await until(async () => !(await item()), 'the item off')
+  await click()
+  assert.equal((await printed()).length, 1)
 })
 
 test('the window is sandboxed, with context isolation and no Node', async () => {

@@ -26,6 +26,28 @@ export interface NoticesHost {
   words(count: number): string
 }
 
+// What of the system's notice is used here.
+export interface SystemNotice {
+  on(event: 'click' | 'close' | 'show' | 'failed', listener: () => void): unknown
+  show(): void
+  close(): void
+}
+
+// Shows it. 'failed': the system would not, as where it has the app's notices
+// off; the notice is gone then, and nothing of it is kept or written down.
+// went: whether it was shown, once the system says.
+export function systemShow(notice: SystemNotice, { clicked, gone }: { clicked(): void; gone(): void }, went: (shown: boolean) => void): { close(): void } {
+  notice.on('click', clicked)
+  notice.on('close', gone)
+  notice.on('show', () => went(true))
+  notice.on('failed', () => {
+    went(false)
+    gone()
+  })
+  notice.show()
+  return { close: () => notice.close() }
+}
+
 interface Item {
   id: string
   kind: string
@@ -85,7 +107,12 @@ export class Notices {
     if (this.known.size > mostKnown) this.known.delete(this.known.values().next().value!)
     // Whoever looks at a window sees it there.
     if (this.host.inFront(place)) return
-    const gone = () => void this.shown.delete(key)
+    // Perhaps already as it is shown, where the system refuses at once.
+    let over = false
+    const gone = () => {
+      over = true
+      this.shown.delete(key)
+    }
     const { close } = this.host.show(notice, {
       clicked: () => {
         gone()
@@ -93,7 +120,7 @@ export class Notices {
       },
       gone,
     })
-    this.shown.set(key, { place, close })
+    if (!over) this.shown.set(key, { place, close })
   }
 
   // What a page of the account says: whether the person wants notices, and what the

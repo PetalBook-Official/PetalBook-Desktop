@@ -8,11 +8,12 @@ import { release } from 'node:os'
 import { join } from 'node:path'
 import * as path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, Notification, powerMonitor, session, ShareMenu, shell } from 'electron'
 import core from '../../core.json'
 import { type Account, accountPlace } from './account.ts'
+import { Refusal } from './accountEngine.ts'
 import { isApi } from './carrierRules.ts'
-import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
+import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, noticesStateEvent, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { staysWithoutWindow } from './closing.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
@@ -23,12 +24,15 @@ import { exportFolder } from './exportFolder.ts'
 import { enterUrl, originOf } from './enter.ts'
 import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
-import { enginePath } from './navigation.ts'
-import { Notices } from './notices.ts'
+import { enginePath, isDocument } from './navigation.ts'
+import { Notices, systemShow } from './notices.ts'
+import { NoticeState } from './noticeState.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { ofServer } from './ofServer.ts'
+import { Printing } from './printing.ts'
 import { pageIn } from './providerSignIn.ts'
+import { type Asker, fileOf, maySend, Sending } from './sending.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { drawn, loaded, StartView } from './startView.ts'
@@ -222,6 +226,23 @@ async function run(): Promise<void> {
   })
   await downloads.prepare()
 
+  const sending = new Sending({
+    folder: join(root, 'sending'),
+    menu: (item) => new ShareMenu(item),
+    // As the system's print picks it: Letter where that is the paper, else A4.
+    paper: () => (['US', 'CA', 'MX', 'CL', 'CO', 'VE', 'CR', 'GT', 'NI', 'PA', 'PH', 'PR', 'SV', 'BZ'].includes(app.getLocaleCountryCode()) ? 'Letter' : 'A4'),
+  })
+  await sending.prepare()
+  // It may hold what is of the account, which is all on the server.
+  if (process.platform === 'darwin') {
+    try {
+      mkdirSync(join(root, 'sending'), { recursive: true, mode: 0o700 })
+      execFile('/usr/bin/tmutil', ['addexclusion', join(root, 'sending')], (error) => void (error && console.error('could not leave what is being sent out of the backup')))
+    } catch {
+      // Nothing is sent through what is there instead.
+    }
+  }
+
   const updates = await updating
   const noUpdates: UpdateState = { mode: 'off', step: 'none', version: app.getVersion(), next: null, progress: null, checkedAt: null, problem: null, metered: false, returnedFrom: null }
   const updateState = () => updates?.state() ?? noUpdates
@@ -279,6 +300,7 @@ async function run(): Promise<void> {
         changed: (user) => {
           fitMenu()
           for (const { webContents } of windows.list('account')) if (!webContents.isDestroyed()) webContents.send(eventChannel, 'account.changed', { user })
+          if (user === null) void sending.forget('account')
         },
         asks: () => {
           const window = windows.lastUsed('account')
@@ -289,6 +311,7 @@ async function run(): Promise<void> {
         forget: () => {
           notices.forget()
           downloads.forget('account')
+          void sending.forget('account')
           windows.forgetPages('account')
         },
       })
@@ -834,9 +857,11 @@ async function run(): Promise<void> {
       return account ? [here, { id: 'account', kind: 'account', name: '', used: await account.isSignedIn() }] : [here]
     },
     openPlace: () => Promise.reject(new Error('no window')),
+    noticeState: () => 'unknown',
     showNotice: () => {},
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
+    share: () => Promise.reject(new Error('no window')),
     mayPopupMenu: () => false,
     popupMenu: async () => {},
     downloadsState: () => downloads.icon(),
@@ -853,14 +878,30 @@ async function run(): Promise<void> {
     if (process.platform === 'darwin') app.focus({ steal: true })
     windows.focus(window)
   }
+  const noticeState = new NoticeState({
+    file: join(root, 'notices.json'),
+    platform: process.platform,
+    supported: () => Notification.isSupported(),
+    changed: (state) => {
+      for (const { webContents } of windows.list()) if (!webContents.isDestroyed()) webContents.send(eventChannel, noticesStateEvent, { state })
+    },
+  })
+  // Whether the app has not been in front since the last focus. Between two
+  // windows of its own none has it for a moment.
+  let away = true
+  app.on('browser-window-blur', () => {
+    setTimeout(() => {
+      if (BrowserWindow.getFocusedWindow() === null) away = true
+    }, 200).unref()
+  })
+  app.on('browser-window-focus', () => {
+    if (away) noticeState.cameBack()
+    away = false
+  })
   const notices = new Notices({
-    show(notice, { clicked, gone }) {
+    show(notice, on) {
       if (!Notification.isSupported()) return { close: () => {} }
-      const shown = new Notification({ title: notice.title, body: notice.body })
-      shown.on('click', clicked)
-      shown.on('close', gone)
-      shown.show()
-      return { close: () => shown.close() }
+      return systemShow(new Notification({ title: notice.title, body: notice.body }), on, (shown) => noticeState.took(shown))
     },
     inFront: (place) => {
       const window = BrowserWindow.getFocusedWindow()
@@ -914,6 +955,7 @@ async function run(): Promise<void> {
       if (place) windows.openFrom(url, place, window)
     },
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
+    noticeState: () => noticeState.state(),
     showNotice: (notice) => {
       const place = windows.placeOf(window.webContents)
       if (place) notices.show(place.id, notice)
@@ -925,6 +967,18 @@ async function run(): Promise<void> {
       return { width: width / zoom, height: height / zoom }
     },
     mayPopupMenu: () => window.isFocused() && !menuOpen.has(window),
+    share: async (what) => {
+      const place = windows.placeOf(window.webContents)
+      if (!place || menuOpen.has(window)) throw new Refusal('denied')
+      const client = `desktop/${app.getVersion()} (os macos)`
+      const asker: Asker = {
+        place: place.id,
+        window: window as unknown as Asker['window'],
+        may: () => maySend(window, place, async () => (await account?.isSignedIn()) ?? false),
+        fetch: (path, signal) => (place.id === 'account' && account ? account.file(path, signal) : fileOf(place.session, `${place.origin()}${path}`, client, signal)),
+      }
+      await sending.send(asker, what)
+    },
     popupMenu: ({ x, y }) =>
       new Promise((resolve) => {
         const menu = Menu.getApplicationMenu()
@@ -979,6 +1033,14 @@ async function run(): Promise<void> {
     return window && window !== startView.current() && !crashView.covers(window) ? window : undefined
   }
   const history = () => uncovered()?.webContents.navigationHistory
+  const printing = new Printing((window) => void dialog.showMessageBox(window, { type: 'error', message: s.printFailed, noLink: true }))
+  // Whether the window shows a document page, with nothing of the shell's over it.
+  const printable = (window: BrowserWindow | undefined) => {
+    if (!window || window.isDestroyed() || window === startView.current() || crashView.covers(window)) return false
+    const contents = window.webContents as Electron.WebContents | null
+    const place = contents && !contents.isDestroyed() ? windows.placeOf(contents) : undefined
+    return Boolean(contents && place && isDocument(contents.getURL(), place.origin()))
+  }
   app.setAboutPanelOptions({ applicationName: 'PetalBook', applicationVersion: app.getVersion() })
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
@@ -996,6 +1058,11 @@ async function run(): Promise<void> {
           saveFile: () => {
             const window = uncovered()
             if (window) windows.saveFile(window)
+          },
+          // With the page's print styles, which keep off the paper what may not leave.
+          print: () => {
+            const window = uncovered()
+            if (window && printable(window)) printing.print(window)
           },
           find: () => {
             const window = uncovered()
@@ -1054,6 +1121,7 @@ async function run(): Promise<void> {
 
   const saveFile = Menu.getApplicationMenu()?.getMenuItemById('saveFile')
   const settingsItem = Menu.getApplicationMenu()?.getMenuItemById('settings')
+  const printItem = Menu.getApplicationMenu()?.getMenuItemById('print')
   // The pages that take the menu's commands.
   const listening = new WeakSet<Electron.WebContents>()
   const fitMenu = () => {
@@ -1061,6 +1129,7 @@ async function run(): Promise<void> {
     if (saveFile) saveFile.enabled = windows.file(window) !== null
     // (A window on its way out may have no contents any more.)
     const contents = window?.isDestroyed() ? null : (window?.webContents as Electron.WebContents | null | undefined)
+    if (printItem) printItem.enabled = printable(window)
     const place = windows.startPlace()
     if (settingsItem)
       settingsItem.enabled = settingsWork({
@@ -1075,6 +1144,8 @@ async function run(): Promise<void> {
     // Once it is no longer one of the app's.
     window.on('closed', () => setImmediate(fitMenu))
     window.webContents.on('did-navigate', fitMenu)
+    // The page goes about without loading.
+    window.webContents.on('did-navigate-in-page', fitMenu)
   })
   ipcMain.on(commandsChannel, (event, listens: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame || !windows.owns(event.sender)) return

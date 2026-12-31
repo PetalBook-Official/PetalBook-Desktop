@@ -12,6 +12,7 @@ export interface MenuActions {
   newWindow(): void
   settings(): void
   saveFile(): void
+  print(): void
   find(): void
   reload(): void
   downloads(): void
@@ -73,6 +74,8 @@ export function menuTemplate(platform: NodeJS.Platform, s: Strings, actions: Men
         : []),
       // Turned on while the window shows a file.
       { id: 'saveFile', label: s.saveFile, enabled: false, click: () => actions.saveFile() },
+      // Turned on while the window shows a document page.
+      { id: 'print', label: s.print, accelerator: 'CmdOrCtrl+P', enabled: false, click: () => actions.print() },
       line,
       { role: 'close', label: s.closeWindow },
       ...(mac ? [] : [line, settings, line, { role: 'quit' as const, label: s.quit }]),
