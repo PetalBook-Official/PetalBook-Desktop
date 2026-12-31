@@ -685,8 +685,8 @@ async function run(): Promise<void> {
   function proveVersion(updates: Updates, account: Account): void {
     accountCame = false
     // Not the page the browser shows for one that could not be loaded, nor the bars the web
-    // draws while it waits for its first answer.
-    const look = `location.origin === ${JSON.stringify(account.place.origin())} && document.querySelector('h1, #root > :not([aria-busy="true"])') !== null`
+    // draws while it waits for its first answer, which are without a word.
+    const look = `location.origin === ${JSON.stringify(account.place.origin())} && Boolean(document.getElementById('root')?.innerText.trim())`
     const open = () => windows.list('account').filter((w) => !w.isDestroyed())
     void prove({
       drawn: async () => (await Promise.all(open().map(({ webContents }) => (webContents.isCrashed() ? false : webContents.executeJavaScript(look).catch(() => false))))).includes(true),

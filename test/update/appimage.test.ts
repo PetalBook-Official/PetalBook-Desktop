@@ -357,7 +357,7 @@ async function accountPage(): Promise<Page> {
   )
   return found!
 }
-const isDrawn = (page: Page) => page.waitForSelector('#root > :not([aria-busy="true"])', { state: 'attached' })
+const isDrawn = (page: Page) => page.waitForFunction(() => Boolean(document.getElementById('root')?.innerText.trim()), undefined, { polling: 100 })
 async function leave(): Promise<void> {
   await (await accountPage()).close().catch(() => {})
   await gone()
