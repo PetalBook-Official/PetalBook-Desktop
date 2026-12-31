@@ -1,7 +1,7 @@
 // What the engine is started with: its arguments, an environment built from an
 // allow-list, and the git it is given (apps.md §6.6). Pure functions.
 import { posix, win32, type PlatformPath } from 'node:path'
-import type { Lang } from './strings.ts'
+import { tagOf, type Lang } from './strings.ts'
 
 type Env = Record<string, string | undefined>
 
@@ -71,7 +71,7 @@ export function engineEnv(platform: NodeJS.Platform, caller: Env, lang: Lang, gi
     ...env,
     ...git.env,
     // Read by the engine since Core v0.3.0.
-    PETALBOOK_LANG: lang === 'zh' ? 'zh-CN' : 'en-US',
+    PETALBOOK_LANG: tagOf[lang],
     PETALBOOK_LOCK_WAIT: '15s',
   }
 }

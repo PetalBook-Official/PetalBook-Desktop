@@ -224,12 +224,13 @@ test('closed, it takes nothing any more, nor does a connection that was open', a
   assert.deepEqual(said, [])
 })
 
-test('each last page, in both languages: the logo, a title, one line, and nothing of outside or of the answer', async (t) => {
+test('each last page, in every language: the logo, a title, one line, and nothing of outside or of the answer', async (t) => {
   const expected = {
     en: { done: 'Signed in', refused: 'Sign-in not completed', twice: 'Sign-in ended', foreign: 'This link is no longer valid' },
     zh: { done: '已登录', refused: '登录未完成', twice: '登录已终止', foreign: '此链接已失效' },
+    'zh-TW': { done: '已登入', refused: '登入未完成', twice: '登入已終止', foreign: '此連結已失效' },
   }
-  for (const lang of ['en', 'zh'] as const) {
+  for (const lang of ['en', 'zh', 'zh-TW'] as const) {
     const done = await open(t, { lang })
     const foreign = await ask(done.port, done.query({ state: 'x'.repeat(43) }))
     await ask(done.port, done.query())

@@ -29,7 +29,7 @@ export interface List {
 
 // The fixed words, asked for once.
 export interface ListWords {
-  lang: 'zh-CN' | 'en'
+  lang: 'en-US' | 'zh-CN' | 'zh-TW'
   title: string
   empty: string
   clear: string

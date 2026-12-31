@@ -6,7 +6,7 @@ import type { Page } from 'playwright-core'
 import { type List, listChanged, listChannel, listClosing, type Row, type RowAction } from '../../src/shared/downloads.ts'
 import { trial, until } from './helpers.ts'
 
-const words = { lang: 'en', title: 'Downloads', empty: 'No downloads', clear: 'Clear Finished', close: 'Close' }
+const words = { lang: 'en-US', title: 'Downloads', empty: 'No downloads', clear: 'Clear Finished', close: 'Close' }
 const labels: Record<RowAction, string> = { pause: 'Pause', resume: 'Resume', cancel: 'Cancel', open: 'Open', show: 'Show in Finder', remove: 'Remove' }
 
 function row(id: string, name: string, state: Row['state'], line: string, actions: RowAction[], more: Partial<Row> = {}): Row {
