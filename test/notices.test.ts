@@ -118,3 +118,21 @@ test('a notice the system refuses is gone, as one that is closed', () => {
     assert.deepEqual(done, ['show', 'gone', 'clicked', 'close'], event)
   }
 })
+
+test('a notice the system refuses at once is not kept', () => {
+  const closed: string[] = []
+  const notices = new Notices({
+    show: (notice, { gone }) => {
+      gone()
+      return { close: () => closed.push(notice.id) }
+    },
+    inFront: () => false,
+    open: () => {},
+    isOpen: () => false,
+    ask: async () => null,
+    words,
+  })
+  notices.show('account', { id: 'a', title: 'Rent', body: '', path: '/todos' })
+  notices.forget()
+  assert.deepEqual(closed, [])
+})

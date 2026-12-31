@@ -102,7 +102,12 @@ export class Notices {
     if (this.known.size > mostKnown) this.known.delete(this.known.values().next().value!)
     // Whoever looks at a window sees it there.
     if (this.host.inFront(place)) return
-    const gone = () => void this.shown.delete(key)
+    // Perhaps already as it is shown, where the system refuses at once.
+    let over = false
+    const gone = () => {
+      over = true
+      this.shown.delete(key)
+    }
     const { close } = this.host.show(notice, {
       clicked: () => {
         gone()
@@ -110,7 +115,7 @@ export class Notices {
       },
       gone,
     })
-    this.shown.set(key, { place, close })
+    if (!over) this.shown.set(key, { place, close })
   }
 
   // What a page of the account says: whether the person wants notices, and what the
