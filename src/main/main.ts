@@ -29,6 +29,7 @@ import { Notices, systemShow } from './notices.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { ofServer } from './ofServer.ts'
+import { Printing } from './printing.ts'
 import { pageIn } from './providerSignIn.ts'
 import { type Asker, fileOf, maySend, Sending } from './sending.ts'
 import { configureSession, noDictionaryDownloads } from './session.ts'
@@ -1009,6 +1010,7 @@ async function run(): Promise<void> {
     return window && window !== startView.current() && !crashView.covers(window) ? window : undefined
   }
   const history = () => uncovered()?.webContents.navigationHistory
+  const printing = new Printing((window) => void dialog.showMessageBox(window, { type: 'error', message: s.printFailed, noLink: true }))
   // Whether the window shows a document page, with nothing of the shell's over it.
   const printable = (window: BrowserWindow | undefined) => {
     if (!window || window.isDestroyed() || window === startView.current() || crashView.covers(window)) return false
@@ -1034,11 +1036,10 @@ async function run(): Promise<void> {
             const window = uncovered()
             if (window) windows.saveFile(window)
           },
-          // As the page's own window.print() would: with its print styles, which
-          // keep off the paper what may not leave.
+          // With the page's print styles, which keep off the paper what may not leave.
           print: () => {
             const window = uncovered()
-            if (window && printable(window)) window.webContents.print()
+            if (window && printable(window)) printing.print(window)
           },
           find: () => {
             const window = uncovered()

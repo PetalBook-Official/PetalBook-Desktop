@@ -42,6 +42,7 @@ system's version at the top of its column, and "ok" or what happened.
 | A link to another site opens in the system browser | | ok | |
 | Find in page (Cmd/Ctrl+F), with Chinese text | | ok in English; Chinese not tried | |
 | File > Print… (Cmd/Ctrl+P): on only while a page is shown; the system's dialog opens, its preview and the saved PDF are light and hold the page without the app around it, also from a dark theme; a space that lets nothing leave gives only the sentence; cancel, and print once more | | | |
+| Windows without a printer (or the print spooler stopped): Print… says that it could not print, a cancel says nothing; Print… pressed again while the dialog is open changes nothing | | | |
 | Narrow window: the phone layout, no horizontal scrolling | | ok (the home page and the editor) | |
 | Window size and place come back, also after removing a second screen | | ok, also maximized; second screen not tried | |
 | New Window from File, and from the dock menu (macOS), the taskbar or Start jump list (Windows), the launcher's icon menu (Linux, .deb): one more window, a little lower and to the right, of the same size; from the launcher also while the app is minimized | | | |

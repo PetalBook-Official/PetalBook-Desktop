@@ -59,16 +59,24 @@ test('the menu’s Settings tells the page to open them', async () => {
   assert.deepEqual(await got(), [{ id: 'preferences' }])
 })
 
-// The system's dialog is replaced: none is opened.
+// The system's dialog and the message box are replaced: none is opened.
 test('the menu’s Print… prints a document page, and nothing else', async () => {
   const item = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.enabled)
   const click = () => run.electron.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('print')!.click())
   const printed = () => run.electron.evaluate(() => (globalThis as { printed?: string[] }).printed ?? [])
-  await run.electron.evaluate(({ BrowserWindow }) => {
+  await run.electron.evaluate(({ BrowserWindow, dialog }) => {
     const window = BrowserWindow.getAllWindows()[0]!
     const printed: string[] = []
-    Object.assign(globalThis, { printed })
-    window.webContents.print = () => void printed.push(window.webContents.getURL())
+    const told: string[] = []
+    Object.assign(globalThis, { printed, told })
+    window.webContents.print = (_options, done) => {
+      printed.push(window.webContents.getURL())
+      Object.assign(globalThis, { printDone: done })
+    }
+    dialog.showMessageBox = (async (_window: unknown, box: { message: string }) => {
+      told.push(box.message)
+      return { response: 0, checkboxChecked: false }
+    }) as unknown as typeof dialog.showMessageBox
     // No window has the focus without a display.
     BrowserWindow.getFocusedWindow = () => window
     window.emit('focus')
@@ -79,6 +87,10 @@ test('the menu’s Print… prints a document page, and nothing else', async () 
   await until(item, 'the item on')
   await click()
   assert.deepEqual(await printed(), [run.page.url()])
+  // It could not start.
+  await run.electron.evaluate(() => (globalThis as unknown as { printDone(success: boolean, reason: string): void }).printDone(false, 'Invalid printer settings'))
+  await until(async () => (await run.electron.evaluate(() => (globalThis as { told?: string[] }).told ?? [])).length > 0, 'the message')
+  assert.deepEqual(await run.electron.evaluate(() => (globalThis as { told?: string[] }).told), ['PetalBook could not print this page. Check that a printer is set up on this computer.'])
   // Without a load, as the page goes about: home has nothing to print.
   await run.page.evaluate((path) => {
     history.pushState({}, '', path)
