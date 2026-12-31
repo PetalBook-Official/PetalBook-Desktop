@@ -104,6 +104,10 @@ Then the same list and the same packages are taken from the release on GitHub:
   minute, or stays below 16 KB/s for ten minutes on end. GitHub is slow in mainland
   China (0.05 to 0.17 MB/s measured), so an address of ours that is only somewhat slow is
   kept. An error of this computer, such as a full disk, is no reason.
+- The same limits hold for GitHub. When it is given up too, what has arrived stays, and the
+  next check begins with ours.
+- A package that was refused is not fetched again from the same source for a day, or until
+  there is a list with another number (or the app starts anew).
 - **Where a file comes from proves nothing.** The list from GitHub needs the same signature
   and channel and a number that is not lower than the one seen, a package the same size and hash.
 - A download goes on at GitHub where it stopped, and the hash of the whole decides; if it
@@ -339,6 +343,7 @@ Only this menu item, chosen by a person, answers with a message box.
    also to the newest release, where the apps look when our server fails. The packages
    are there since the draft, so no list is there without them. Until then, and after a
    run that failed, the newest release has no list, and the apps have no second source.
+   A list there is never replaced by one with a lower number (`scripts/attachLists.ts`).
    Do not delete the release of the version before or of a withdrawn one: its packages,
    or the list without it, are taken from there. Leave the newest version as GitHub's "Latest".
 
@@ -352,6 +357,16 @@ failed run, because the caches in between keep a file for a year under its name.
 "Withdraw". The list, the fixed addresses and `desktop.json` go back to the version
 before, in `beta` too. Whoever has it already keeps it; only a higher version reaches
 them, so publish one soon. If a channel has no version before, that is the only way.
+The list on GitHub is renewed as soon as the new one is on our server, also when the run
+fails after that; start it again all the same.
+
+**When our server is down**, the workflow cannot withdraw anything, and apps take the version
+from GitHub. By hand: open the newest release on GitHub, Edit, and delete
+`updates-stable.json` from it (not the packages, and not the release). From then on an app that
+cannot reach our server finds no list and stays as it is. One that is downloading the version
+goes on, and one that has it ready installs it. Do not start old runs of Publish again
+meanwhile, as they would put a list back. Our server still offers the version when it returns:
+run Withdraw at once then, which also puts the new list on GitHub.
 
 If the server has lost its list, the numbers go on from the lists attached to the
 releases (`updates-stable.json`, `updates-beta.json`). So keep these, and leave "immutable releases" off in the repository's
