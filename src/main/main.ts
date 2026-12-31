@@ -33,7 +33,7 @@ import { configureSession, noDictionaryDownloads } from './session.ts'
 import { choosePort, loadSettings, portFree, saveSettings, type Settings } from './settings.ts'
 import { drawn, loaded, StartView } from './startView.ts'
 import { moveStorage } from './storage.ts'
-import { pickLanguage, strings } from './strings.ts'
+import { pickLanguage, strings, tagOf } from './strings.ts'
 import { integrated } from './titleBar.ts'
 import { Typing } from './typing.ts'
 import type { UpdateState } from '../shared/updates.ts'
@@ -68,7 +68,7 @@ noDictionaryDownloads()
 
 const lang = pickLanguage(app.getPreferredSystemLanguages())
 const s = strings[lang]
-app.commandLine.appendSwitch('lang', lang === 'zh' ? 'zh-CN' : 'en-US')
+app.commandLine.appendSwitch('lang', tagOf[lang])
 // Asked before enableSandbox(), which takes the switch off the command line
 // without bringing back what Chromium already started without it.
 const sandboxOff = app.commandLine.hasSwitch('no-sandbox') || Boolean(process.env['ELECTRON_DISABLE_SANDBOX'])

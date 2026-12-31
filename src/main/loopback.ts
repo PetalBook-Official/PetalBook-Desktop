@@ -13,7 +13,7 @@ import { readFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import { join } from 'node:path'
-import type { Lang } from './strings.ts'
+import { tagOf, type Lang } from './strings.ts'
 
 // error: the server's name for why not; '' when it is no name.
 export type Back = { code: string } | { error: string }
@@ -57,7 +57,13 @@ const texts = {
     foreign: ['此链接已失效', '此登录不是由本应用发起的，或已经结束。'],
     twice: ['登录已终止', '此登录被打开了两次，为保障安全已终止。请返回 PetalBook 重新登录。'],
   },
-} as const
+  'zh-TW': {
+    done: ['已登入', '你可以關閉此分頁，返回 PetalBook。'],
+    refused: ['登入未完成', '請返回 PetalBook 查看原因。'],
+    foreign: ['此連結已失效', '此登入不是由本應用程式發起的，或已經結束。'],
+    twice: ['登入已終止', '此登入被開啟了兩次，為保障安全已終止。請返回 PetalBook 重新登入。'],
+  },
+} as const satisfies Record<Lang, unknown>
 // The look of the app's sign-in page: the mark on a card in the middle, which stands out from its ground, light or dark.
 const style =
   ':root{color-scheme:light dark;font:14px/1.5 system-ui,sans-serif}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:radial-gradient(60rem 32rem at 50% -6rem,light-dark(#be185d2e,#be185d38),transparent) no-repeat light-dark(#f4f2f3,#0a0a0a);color:light-dark(#171717,#f5f5f5)}main{box-sizing:border-box;width:100%;max-width:360px;display:flex;flex-direction:column;align-items:center;padding:40px 24px;text-align:center;background:light-dark(#fff,#1a1a1a);border:1px solid light-dark(#e2dee0,#333);border-radius:16px;box-shadow:0 1px 2px light-dark(#0000000f,#0006),0 12px 32px light-dark(#0000001a,#0006)}.mark{width:72px;height:72px}.name{width:148px;height:23px;margin-top:16px}.name path{fill:light-dark(#1a1a1a,#f5f5f5)}h1{margin:28px 0 8px;font-size:20px;line-height:1.4;text-wrap:balance}p{margin:0;color:light-dark(#525252,#b5b5b5);text-wrap:pretty}'
@@ -129,7 +135,7 @@ export async function listenOnce(listening: Listening): Promise<Loopback> {
     res
       .writeHead(status, { ...headers, 'content-type': 'text/html; charset=utf-8' })
       .end(
-        `<!doctype html><html lang="${lang === 'zh' ? 'zh-CN' : 'en-US'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetalBook</title><style>${style}</style></head><body><main>${mark()}<h1>${title}</h1><p>${line}</p></main></body></html>`,
+        `<!doctype html><html lang="${tagOf[lang]}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PetalBook</title><style>${style}</style></head><body><main>${mark()}<h1>${title}</h1><p>${line}</p></main></body></html>`,
       )
 
   const starts = (res: ServerResponse, address: string) => {

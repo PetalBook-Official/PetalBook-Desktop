@@ -129,7 +129,7 @@ test('the icon tells the most pressing state', () => {
 
 test('the fixed words of the list, and the question at quitting', () => {
   assert.deepEqual(wordsOf('zh', zh), { lang: 'zh-CN', title: '下载', empty: '没有下载', clear: '清除已完成', close: '关闭' })
-  assert.deepEqual(wordsOf('en', en), { lang: 'en', title: 'Downloads', empty: 'No downloads', clear: 'Clear Finished', close: 'Close' })
+  assert.deepEqual(wordsOf('en', en), { lang: 'en-US', title: 'Downloads', empty: 'No downloads', clear: 'Clear Finished', close: 'Close' })
   assert.deepEqual(quitWords(1, en), {
     message: '1 download is not finished.', detail: 'Quitting cancels it and deletes what has been downloaded.', keep: 'Keep Downloading', quit: 'Quit Anyway',
   })

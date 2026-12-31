@@ -4,7 +4,7 @@
 // shell's own, with a preload and channel the web content cannot reach.
 import { BrowserWindow, ipcMain } from 'electron'
 import { Layer } from './layer.ts'
-import type { Lang, Strings } from './strings.ts'
+import { tagOf, type Lang, type Strings } from './strings.ts'
 import { filledIn } from './windows.ts'
 
 export type CrashMode = 'startFailed' | 'crashed'
@@ -121,7 +121,7 @@ export class CrashView {
       const s = this.host.strings
       if (action === 'info')
         return {
-          lang: this.host.lang === 'zh' ? 'zh-CN' : 'en',
+          lang: tagOf[this.host.lang],
           strip: this.host.stripHeight(cover.window),
           busy: this.restarting,
           title: this.mode === 'startFailed' ? s.errorTitle : s.crashTitle,
