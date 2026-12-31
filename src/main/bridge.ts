@@ -7,6 +7,7 @@ import type { UpdateState } from '../shared/updates.ts'
 import type { Icon } from './downloadText.ts'
 import { classify, enginePath, maxPath } from './navigation.ts'
 import type { Notice } from './notices.ts'
+import type { State as NoticeState } from './noticeState.ts'
 import { givenAgain, givenExternal } from './providerSignIn.ts'
 import { givenShare, type Share } from './sending.ts'
 import type { TitleBar } from './titleBar.ts'
@@ -51,6 +52,8 @@ export interface BridgeHost {
   setTheme(mode: 'light' | 'dark' | 'system'): void
   // Has the system show it; a click leads the place of the calling window there.
   showNotice(notice: Notice): void
+  // How the last one went.
+  noticeState(): NoticeState
   places(): Promise<PlaceEntry[]>
   // Shows the other place, at a path of the interface or its start page. Rejects when
   // that cannot be, with every window as it was.
@@ -248,6 +251,10 @@ const handlers: Record<CallName, (host: BridgeHost, payload: unknown, origin: st
     if (!id || !title) throw new Denied('id and title must not be empty.')
     if (!isPage(path)) throw new Denied('path must be an address of the interface.')
     host.showNotice({ id, title, body, path })
+  },
+  'notices.state': (host, payload) => {
+    nothing(payload)
+    return { state: host.noticeState() }
   },
   'notify.watch': (host, payload) => {
     const { on, unread } = exactly(payload, ['on', 'unread'])

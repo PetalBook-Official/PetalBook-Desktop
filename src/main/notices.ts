@@ -28,17 +28,22 @@ export interface NoticesHost {
 
 // What of the system's notice is used here.
 export interface SystemNotice {
-  on(event: 'click' | 'close' | 'failed', listener: () => void): unknown
+  on(event: 'click' | 'close' | 'show' | 'failed', listener: () => void): unknown
   show(): void
   close(): void
 }
 
 // Shows it. 'failed': the system would not, as where it has the app's notices
 // off; the notice is gone then, and nothing of it is kept or written down.
-export function systemShow(notice: SystemNotice, { clicked, gone }: { clicked(): void; gone(): void }): { close(): void } {
+// went: whether it was shown, once the system says.
+export function systemShow(notice: SystemNotice, { clicked, gone }: { clicked(): void; gone(): void }, went: (shown: boolean) => void): { close(): void } {
   notice.on('click', clicked)
   notice.on('close', gone)
-  notice.on('failed', gone)
+  notice.on('show', () => went(true))
+  notice.on('failed', () => {
+    went(false)
+    gone()
+  })
   notice.show()
   return { close: () => notice.close() }
 }

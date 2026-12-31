@@ -7,7 +7,7 @@ export const bridgeVersion = 1
 export const unsentChannel = 'petalbook:unsent'
 
 // `places.open` (below) is listed only where there is another place.
-const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'notify.show', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
+const everywhere = ['shell.info', 'link.openExternal', 'window.open', 'nav.changed', 'notify.show', 'notices.state', 'theme.set', 'places.list', 'downloads.state', 'downloads.show', 'update.state', 'update.check', 'update.download', 'update.restart'] as const
 // Of the server's windows. The last is only listed: the one before takes `keep`.
 const ofAccount = ['account.signIn', 'signin.finish', 'signin.external', 'account.reauthenticate', 'account.renew', 'account.signOut', 'account.signOut.keep', 'notify.watch'] as const
 // Of those too, in a build whose engine keeps spaces of the server on this device.
@@ -38,8 +38,10 @@ export const copiesArgument = '--petalbook-keeps-spaces'
 // Tells the preload of this computer's pages that there is a server's place too.
 export const twoPlacesArgument = '--petalbook-two-places'
 
+// What `notices.state` answers has changed.
+export const noticesStateEvent = 'notices.stateChanged'
 // nav.open: a notice was clicked.
-export const eventsOf = (of: Of): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', 'update.changed', ...(of === 'local' ? [] : ['account.changed']), ...(of === 'copies' ? ['copies.changed'] : [])]
+export const eventsOf = (of: Of): string[] => ['app.focus', 'downloads.changed', 'menu.command', 'nav.open', noticesStateEvent, 'update.changed', ...(of === 'local' ? [] : ['account.changed']), ...(of === 'copies' ? ['copies.changed'] : [])]
 export const eventChannel = 'petalbook:event'
 // Whether the page listens to the menu's commands (menu.command).
 export const commandsChannel = 'petalbook:commands'

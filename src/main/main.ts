@@ -13,7 +13,7 @@ import core from '../../core.json'
 import { type Account, accountPlace } from './account.ts'
 import { Refusal } from './accountEngine.ts'
 import { isApi } from './carrierRules.ts'
-import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, unsentChannel } from '../shared/bridge.ts'
+import { bridgeVersion, callsOf, channel, commandsChannel, eventChannel, noticesStateEvent, unsentChannel } from '../shared/bridge.ts'
 import { type BridgeHost, handleCall } from './bridge.ts'
 import { staysWithoutWindow } from './closing.ts'
 import { type CrashMode, CrashView } from './crashView.ts'
@@ -26,6 +26,7 @@ import { FindBars } from './find.ts'
 import { jumpTasks, menuTemplate, newWindowSwitch, settingsWork, updateItems } from './menu.ts'
 import { enginePath, isDocument } from './navigation.ts'
 import { Notices, systemShow } from './notices.ts'
+import { NoticeState } from './noticeState.ts'
 import { buildReport } from './report.ts'
 import { root, rootProblem, smokeSeconds, smokeTest } from './root.ts'
 import { ofServer } from './ofServer.ts'
@@ -856,6 +857,7 @@ async function run(): Promise<void> {
       return account ? [here, { id: 'account', kind: 'account', name: '', used: await account.isSignedIn() }] : [here]
     },
     openPlace: () => Promise.reject(new Error('no window')),
+    noticeState: () => 'unknown',
     showNotice: () => {},
     setTitleBar: () => {},
     pageSize: () => ({ width: 0, height: 0 }),
@@ -876,10 +878,18 @@ async function run(): Promise<void> {
     if (process.platform === 'darwin') app.focus({ steal: true })
     windows.focus(window)
   }
+  const noticeState = new NoticeState({
+    file: join(root, 'notices.json'),
+    platform: process.platform,
+    supported: () => Notification.isSupported(),
+    changed: (state) => {
+      for (const { webContents } of windows.list()) if (!webContents.isDestroyed()) webContents.send(eventChannel, noticesStateEvent, { state })
+    },
+  })
   const notices = new Notices({
     show(notice, on) {
       if (!Notification.isSupported()) return { close: () => {} }
-      return systemShow(new Notification({ title: notice.title, body: notice.body }), on)
+      return systemShow(new Notification({ title: notice.title, body: notice.body }), on, (shown) => noticeState.took(shown))
     },
     inFront: (place) => {
       const window = BrowserWindow.getFocusedWindow()
@@ -933,6 +943,7 @@ async function run(): Promise<void> {
       if (place) windows.openFrom(url, place, window)
     },
     setTitle: (title) => window.setTitle(title || 'PetalBook'),
+    noticeState: () => noticeState.state(),
     showNotice: (notice) => {
       const place = windows.placeOf(window.webContents)
       if (place) notices.show(place.id, notice)

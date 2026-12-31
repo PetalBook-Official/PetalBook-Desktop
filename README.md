@@ -109,6 +109,10 @@ On macOS, files sent to another app are first put under `sending/`, which is
 emptied at the next start, loses what is older than a day while the app runs, and
 what is of the account at a sign-out. Time Machine leaves it out too.
 
+系统上一条通知是否显示出来记在 `notices.json` 里，它属于这台电脑，退出账号后保留。
+Whether the system showed the last notice is kept in `notices.json`; it is this
+computer's and stays over a sign-out.
+
 卸载应用不会删除这个文件夹。Uninstalling the app keeps this folder.
 
 ## 构建与运行 / Building and running
