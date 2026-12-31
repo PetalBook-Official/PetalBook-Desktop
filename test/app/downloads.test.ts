@@ -1624,6 +1624,8 @@ test('the find bar and the list are at 1 when they open again', async (t) => {
   assert.equal(await zoomOf(run, 'find.html', 1.5), 1.5)
   await bar()!.locator('#text').press('Escape').catch(() => {})
   await until(async () => (await zoomOf(run, 'find.html')) === 0, 'the bar gone')
+  // Also from the windows Playwright knows, or the next one found is the old one.
+  await until(() => bar() === undefined, 'the bar closed')
   await openBar()
   await until(async () => (await zoomOf(run, 'find.html')) === 1, 'the bar at 1')
   await bar()!.locator('#text').press('Escape').catch(() => {})
