@@ -16,7 +16,10 @@ after(app.clean)
 
 const outside = () => run.electron.evaluate(() => (globalThis as { opened?: string[] }).opened ?? [])
 
+let home = ''
+
 test('first start: the home page, the bridge, and nothing of Node', async () => {
+  home = new URL(run.page.url()).pathname
   assert.match(run.page.url(), new RegExp(`^http://127\\.0\\.0\\.1:${port(app.data)}/s/`))
   const seen = await run.page.evaluate(async () => {
     const shell = (window as unknown as { petalbookShell: Record<string, unknown> & { call(n: string, p?: unknown): Promise<unknown> } }).petalbookShell
@@ -106,7 +109,8 @@ test('links to other sites go to the system; the window stays', async () => {
 
 test('a page of the app opened in a new window is a second window, with the same rules', async () => {
   const opened = run.electron.waitForEvent('window')
-  await run.page.evaluate(() => void window.open(`${location.pathname}/recent`.replace('//', '/'), '_blank', 'noopener'))
+  // The settings, which are open since the test of their menu item, may have an address of their own.
+  await run.page.evaluate((home) => void window.open(`${home}/recent`, '_blank', 'noopener'), home)
   const second = await opened
   await second.waitForSelector('h1')
   assert.equal(await second.evaluate(() => typeof (window as { petalbookShell?: unknown }).petalbookShell), 'object')
