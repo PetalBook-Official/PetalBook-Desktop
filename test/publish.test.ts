@@ -14,6 +14,7 @@ import { downloads, expectedFiles, infoFile, publish, type PublishOptions, publi
 import { Folder, Sftp, type Target } from '../scripts/publishTarget.ts'
 import { signingFor } from '../scripts/signing.ts'
 import { publicHalf, signList } from '../scripts/updateList.ts'
+import { attachLists } from '../scripts/attachLists.ts'
 import { sourceFor } from '../scripts/updateSource.ts'
 import type { Installer } from '../src/main/updates/install.ts'
 import { type Channel, type List, maxSerial, readList } from '../src/main/updates/list.ts'
@@ -345,6 +346,79 @@ test('a damaged file about the version counts as none, and nothing it may have n
   assert.equal(await p.fixed('mac'), '/stable/PetalBook-1.1.0-mac-universal.dmg')
 })
 
+test('a withdrawal that fails after the list hands on the new list all the same', async (t) => {
+  const p = await place(t)
+  await p.put('1.0.0')
+  await p.put('1.1.0')
+  const signed: string[] = []
+  const back = (over: object) => withdraw({ version: '1.1.0', channel: 'stable', target: p.target, address: `${p.address}/stable`, key, keys: [publicHalf(key)], knownTo: () => [publicHalf(key)], pause: 0, say: () => {}, signed: (text) => void signed.push(text), ...over })
+  // Our server has not changed.
+  await assert.rejects(back({ target: failing(p.target, 1) }), /interrupted/)
+  assert.deepEqual(signed, [])
+  // The public address does not give it; the addresses are not turned.
+  await assert.rejects(back({ fetch: async () => new Response('x') }), /as published/)
+  await assert.rejects(back({ target: failing(p.target, 1) }), /interrupted/)
+  assert.deepEqual(signed.map((text) => readList(text, [publicHalf(key)], 'stable').releases.map((r) => r.version)), [['1.0.0'], ['1.0.0']])
+  assert.equal(signed[0], readFileSync(join(p.folder, 'updates.json'), 'utf8'))
+})
+
+test('the lists on GitHub: on the newest release too, and never one of a lower number', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'pb-lists-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const other = generateKeyPairSync('ed25519').privateKey
+  const list = (serial: number, by = key, channel: 'stable' | 'beta' = 'stable') => signList({ v: 1, channel, serial, releases: [] }, by)
+  // What gh does, for the releases here; the last one is the newest.
+  const github = (releases: Record<string, Record<string, string>>) => {
+    const uploads: string[] = []
+    const gh = (...args: string[]): string => {
+      const [, what, first] = args
+      const tag = first!.startsWith('-') ? Object.keys(releases).at(-1)! : first!
+      if (what === 'view') return JSON.stringify({ tagName: tag, assets: Object.keys(releases[tag]!).map((name) => ({ name })) })
+      if (what === 'download') {
+        const name = args[args.indexOf('--pattern') + 1]!
+        writeFileSync(join(args[args.indexOf('--dir') + 1]!, name), releases[tag]![name]!)
+        return ''
+      }
+      assert.deepEqual([what, args[4]], ['upload', '--clobber'])
+      const name = args[3]!.split(/[\\/]/).at(-1)!
+      releases[tag]![name] = readFileSync(args[3]!, 'utf8')
+      uploads.push(`${tag} ${name}`)
+      return ''
+    }
+    return { releases, uploads, gh }
+  }
+  const attach = (g: ReturnType<typeof github>, tag: string, lists: Record<string, string>) => {
+    const folder = mkdtempSync(join(dir, 'lists-'))
+    for (const [name, text] of Object.entries(lists)) writeFileSync(join(folder, name), text)
+    attachLists({ tag, folder, keys: [publicHalf(key)], gh: g.gh, say: () => {} })
+    return g.uploads.splice(0)
+  }
+  const [stable, beta] = ['updates-stable.json', 'updates-beta.json']
+  const g = github({ 'v1.0.0': { [stable]: list(1) }, 'v1.1.0': {} })
+  assert.deepEqual(attach(g, 'v1.1.0', { [stable]: list(2), [beta]: list(5, key, 'beta') }), [`v1.1.0 ${beta}`, `v1.1.0 ${stable}`])
+  assert.deepEqual(attach(g, 'v1.1.0', { [stable]: list(2) }), [])
+  // The job of an old run started again.
+  assert.deepEqual(attach(g, 'v1.0.0', { [stable]: list(1) }), [])
+  assert.equal(g.releases['v1.1.0']![stable], list(2))
+  // The older version withdrawn: the newest first.
+  assert.deepEqual(attach(g, 'v1.0.0', { [stable]: list(3) }), [`v1.1.0 ${stable}`, `v1.0.0 ${stable}`])
+  assert.deepEqual(attach(g, 'v1.1.0', { [stable]: list(2) }), [])
+
+  // Not believed: what says a lower number is replaced; a higher one may have a later key.
+  for (const text of ['damaged', list(1, other)]) assert.deepEqual(attach(github({ 'v1.1.0': { [stable]: text } }), 'v1.1.0', { [stable]: list(2) }), [`v1.1.0 ${stable}`])
+  const later = github({ 'v1.1.0': { [stable]: list(3, other) } })
+  assert.throws(() => attach(later, 'v1.1.0', { [stable]: list(2) }), /number 3.*not signed/)
+  assert.deepEqual(later.uploads, [])
+  // Nor is anything put there that no app would take.
+  assert.throws(() => attach(github({ 'v1.1.0': {} }), 'v1.1.0', { [stable]: list(2, other) }), /not signed/)
+  // One that is there and cannot be read is no reason to replace it.
+  const unread = github({ 'v1.1.0': { [stable]: list(3) } })
+  const { gh } = unread
+  unread.gh = (...args) => { if (args[1] === 'download') throw new Error('no network'); return gh(...args) }
+  assert.throws(() => attach(unread, 'v1.1.0', { [stable]: list(2) }), /no network/)
+  assert.deepEqual(unread.uploads, [])
+})
+
 test('a version is withdrawn: the list, and the fixed addresses back to the one before', async (t) => {
   // The list, the switch, the removal.
   for (let at = 1; at <= 4; at++) {
@@ -379,8 +453,12 @@ test('the workflows: the build is proved before the key is used, and no name of 
   // The list comes to the release after the packages are read back, and where the app looks.
   const attach = publishing.slice(publishing.indexOf('\n  attach:'))
   assert.match(attach, /\n    needs: publish\n/)
-  assert.ok(attach.includes('attach "$latest" updates-stable.json'))
+  assert.ok(attach.includes('node scripts/attachLists.ts'))
+  // After a withdrawal whatever fails, once there is a new list; otherwise only after all is well.
+  assert.ok(attach.includes("if: ${{ always() && (needs.publish.result == 'success' || (inputs.withdraw == true && needs.publish.outputs.lists != '')) }}"))
+  assert.ok(publishing.includes("if: ${{ success() || (always() && env.WITHDRAW == 'true') }}"))
   const build = read('build.yml')
+  assert.ok(build.includes('run: npm run test:sources'))
   assert.match(build, /gh release create .*--draft.* PetalBook-\*/)
   assert.ok(build.indexOf('actions/attest') > 0 && build.indexOf('actions/attest') < build.indexOf('gh release create'))
   for (const text of [publishing, build]) {
