@@ -231,7 +231,8 @@ its `ok` and `late` (only the time ran out), and in the Windows installer
     starts it for that, no ordinary start does, and it stays until the app ends.
 
   Quitting earlier counts as neither, and so does a page that is still waiting for a
-  server that does not answer; signing out changes nothing. An engine that does not start,
+  server that does not answer. When that lasts, the page shows the sign-in instead, and
+  the version counts as started, as it does without a network. Signing out changes nothing. An engine that does not start,
   or a page of the account that has not come after 60 seconds, is a failed start; with the
   account in front nothing is said of the engine then. An engine that ends within the 10
   seconds is a failed start too, and Restart in the window that says so is the next one.

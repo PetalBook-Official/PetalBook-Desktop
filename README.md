@@ -5,18 +5,18 @@ PetalBook 的桌面应用：一个 Electron 外壳，在本机运行 PetalBook �
 The PetalBook desktop app: an Electron shell that runs the PetalBook engine on
 this machine and shows its web app.
 
-**状态：本机页面在 Linux 和 Windows 11（虚拟机）上跑过。** 应用启动后先显示官方服务器的登录页；不登录也能
-使用本机页面，引擎在本机运行，可以同时开多个窗口。`core.json` 目前固定的是 Core 的预发布版 v0.4.0-rc.4（供应用的
-测试版使用），它的界面会通过应用登录；用这个发布连接真实服务器还没有试过。macOS 的安装包还没有在真机上检查过，也没有签名。自行更新已写好，等地址和密钥确定后启用（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）。
+**状态：测试版。** 应用启动后先显示官方服务器的登录页。登录后使用账号中的空间，也可以把它们保留在这台电脑上；
+不登录也能使用本机页面，引擎在本机运行。可以同时开多个窗口。应用自己查找并下载新版本，就绪后提供重启
+（[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）；`.deb`、为所有用户安装的 Windows 版和没有签名的 macOS 版
+只提示有新版本。`core.json` 目前固定的是 Core 的预发布版 v0.4.0-rc.4。
 
-**Status: this computer's pages have run on Linux and on Windows 11 (a virtual
-machine).** The app opens on the sign-in to the official server; without an account
-this computer's pages can be used all the same, with the engine running here and as many
-windows as are wanted. `core.json` now pins Core v0.4.0-rc.4, a pre-release for the apps'
-test builds, whose interface signs in through the app; that has not been tried against a real
-server with this release. The macOS packages
-have not yet been checked by hand, and nothing is signed. Updating itself is written and waits for an address and a key
-([`docs/updates.md`](docs/updates.md)).
+**Status: test versions.** The app opens on the sign-in to the official server. Signed in, it
+shows the spaces of the account and can keep them on this computer; without an account this
+computer's pages can be used all the same, with the engine running here. There can be as many
+windows as are wanted. The app looks for new versions, downloads them and offers a restart
+([`docs/updates.md`](docs/updates.md)); a `.deb`, an app installed for all users of a Windows
+computer and a macOS app that is not signed only tell of them. `core.json` now pins Core
+v0.4.0-rc.4, a pre-release.
 
 ## 这个仓库放什么 / What this repository holds
 
@@ -56,23 +56,25 @@ repository takes Core's release artefacts and never its source.
 The design is Core's `docs/design/apps.md` (§6 the desktop client, §7 the
 contract between a shell and the web content, §12 repositories and builds).
 
-## 安装（未签名版本） / Installing (unsigned builds)
+## 安装 / Installing
 
-安装包由 `Build` 工作流生成（手动触发，或打 `v*` 标签时放进一个草稿发布）。
+安装包由 `Build` 工作流生成（手动触发，或打 `v*` 标签时放进一个草稿发布）。构建环境有证书时才签名：
+没有证书的 macOS 包只能是测试版，Windows 安装包没有签名也可以发布。
 The packages come from the `Build` workflow (run by hand, or attached to a draft
-release on a `v*` tag).
+release on a `v*` tag). They are signed where the build has the certificates: without them a
+macOS package can only be a test version, while a Windows installer may be released unsigned.
 
 **macOS 13+**
 
-1. 打开 dmg（苹果芯片和 Intel 用同一个），把 PetalBook 拖进“应用程序”。
-   Open the dmg (one for Apple silicon and Intel) and drag PetalBook into
-   Applications.
-2. 打开它，关掉系统的警告。Open it and close the warning.
-3. 到“系统设置 > 隐私与安全性”，点“仍要打开”（尝试打开后约一小时内可用），用登录
-   密码确认。每下载一个新版本要做一次。
-   In System Settings > Privacy & Security, choose Open Anyway (offered for about
-   an hour after the attempt) and confirm with your login password. Once for each
-   downloaded build.
+打开 dmg（苹果芯片和 Intel 用同一个），把 PetalBook 拖进“应用程序”，再打开它。
+Open the dmg (one for Apple silicon and Intel), drag PetalBook into Applications and
+open it.
+
+没有签名的构建第一次打开时会被系统拦下：关掉警告，到“系统设置 > 隐私与安全性”，点“仍要打开”（尝试打开后
+约一小时内可用），用登录密码确认。每下载一个新版本要做一次。
+macOS stops a build that is not signed the first time: close the warning and, in System
+Settings > Privacy & Security, choose Open Anyway (offered for about an hour after the
+attempt) and confirm with your login password. Once for each downloaded build.
 
 如果 macOS 说应用“已损坏”，那是构建的问题，请报告原文。如果你信任这个构建，也可以在
 终端里执行下面的命令。If macOS says the app is damaged, that is a fault of the
@@ -82,8 +84,8 @@ build: please report the exact words. For a build you trust, this also works:
 xattr -dr com.apple.quarantine /Applications/PetalBook.app
 ```
 
-**Windows 10+**：SmartScreen 提示时选“更多信息 > 仍要运行”。
-At the SmartScreen notice choose More info > Run anyway.
+**Windows 10+**：安装程序没有签名，SmartScreen 提示时选“更多信息 > 仍要运行”。
+The installer is not signed: at the SmartScreen notice choose More info > Run anyway.
 
 **Linux**：推荐 `.deb`（`sudo apt install ./PetalBook-…-linux-amd64.deb`），它依赖系统
 的 git。AppImage 也用系统的 git；在限制非特权用户命名空间的系统上（如 Ubuntu 24.04

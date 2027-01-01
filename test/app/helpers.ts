@@ -7,11 +7,20 @@ import { createRequire } from 'node:module'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { afterEach } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron, type ElectronApplication, type Page } from 'playwright-core'
 
 export const appRoot = fileURLToPath(new URL('../..', import.meta.url))
+const engineLog = join(appRoot, 'test', 'app', 'engineLog.cjs')
 const electronPath = createRequire(import.meta.url)('electron') as string
+
+// What the engines of a file's runs write goes to a file as well, and is shown with each test that fails.
+const logs = new Set<string>()
+afterEach((t) => {
+  if (!('passed' in t) || t.passed) return
+  for (const file of logs) if (existsSync(file)) console.log(`THE ENGINE SAID, up to the end of "${t.name}":\n${readFileSync(file, 'utf8').slice(-20_000)}`)
+})
 
 export interface Trial {
   dir: string
@@ -48,6 +57,8 @@ export function trial(at = appRoot): Trial {
   const data = join(dir, 'data')
   const home = join(dir, 'home')
   mkdirSync(home)
+  const log = join(dir, 'engine.log')
+  logs.add(log)
   const children: { child: ChildProcess; pid?: number }[] = []
   // null: the process of the first page crashed, by Playwright's doing. It turns on
   // Emulation.setFocusEmulationEnabled in every page, and Chromium reads a frame that
@@ -60,12 +71,13 @@ export function trial(at = appRoot): Trial {
       // Playwright turns Chromium's sandbox off unless told otherwise.
       chromiumSandbox: true,
       cwd: at,
-      args: [...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
+      args: ['-r', engineLog, ...(first ? ['-r', first] : []), '.', ...args(data), ...switches],
       env: {
         ...(process.env as Record<string, string>),
         ...(process.platform === 'linux'
           ? { HOME: home, XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'share'), XDG_CACHE_HOME: join(home, 'cache') }
           : {}),
+        PB_TEST_ENGINE_LOG: log,
         ...env,
       },
     })
