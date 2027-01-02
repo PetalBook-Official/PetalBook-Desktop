@@ -66,7 +66,7 @@ Windows 一列是在虚拟机里测的（4 核、6 GB，宿主机较忙），所
 
 ## 与窗口合一的标题行
 
-Core 发布的网页端会画这一行时适用（`core.json` 的 `titleBar` 为 `true`，固定的 v0.4.0-rc.4 就是如此），
+Core 发布的网页端会画这一行时适用（`core.json` 的 `titleBar` 为 `true`，固定的 v0.4.0-rc.5 就是如此），
 开发版使用你自己的界面时也适用。从源码运行时，`--system-title-bar` 关闭这一行。
 
 | 检查项 | macOS | Windows 11 | Linux（两个发行版） |
