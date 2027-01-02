@@ -324,8 +324,9 @@ Only this menu item, chosen by a person, answers with a message box.
 1. Push the tag `v1.2.0` or `v1.2.0-rc.1`, on main. It alone gives the version:
    `package.json` is not edited, and what it says there is only the version of builds
    without a tag.
-2. `build.yml` builds, tests and signs, and makes a **draft** on GitHub with the
+2. `build.yml` builds and signs, and makes a **draft** on GitHub with the
    packages and `SHA256SUMS`; a candidate is marked as a pre-release. Nobody sees it yet.
+   It tests nothing again: it stops unless main passed on the same commit.
 3. Try the packages, write the text, press **Publish**. This is the only step by hand.
 4. `publish.yml` starts by itself. A pre-release goes to `beta`. A release goes to
    `stable`, and then to `beta` too, so that those who try candidates get it; only if a
