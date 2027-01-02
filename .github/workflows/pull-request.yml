@@ -1,0 +1,46 @@
+# What a pull request is tested with: everything that Linux can. macOS and Windows
+# are tested, and the packages made, after the merge (build.yml).
+name: Pull request
+
+on:
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', LICENSE]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - if: matrix.part == 1
+        run: npm run check
+      - if: matrix.part == 1
+        run: npm test
+      - run: npm run fetch -- --os linux --arch x64
+      - if: matrix.part == 1
+        run: npm run test:sources
+      # Ubuntu 24.04 lets only programs with an AppArmor profile make user namespaces.
+      # And a page that is made to crash is told of only once its memory is written down, which
+      # takes minutes where a program collects it: as a file, whose limit is 0, it is left out.
+      - run: cat /proc/sys/kernel/core_pattern
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
+      - run: npm run test:app -- --test-shard=${{ matrix.part }}/2

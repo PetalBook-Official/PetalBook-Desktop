@@ -1,19 +1,41 @@
-# Builds the app for macOS, Windows and Linux. By hand and on a version tag
-# only: no job runs on a pull request or a push to a branch. On a tag the files
-# are attached to a draft release, which nothing publishes by itself.
+# Builds the app for macOS, Windows and Linux, and tests it on each: after a merge
+# to main, and by hand. A pull request is tested on Linux alone (pull-request.yml).
+# A version tag is only packaged, signed and looked at, once main has passed on its
+# commit; its files are attached to a draft release, which nothing publishes by itself.
 name: Build
 
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: read
 
+# A newer push to main takes the place of the one before, never of a release.
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+
 jobs:
+  gate:
+    name: Main has passed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --event push --branch main --commit "$GITHUB_SHA" --status success --json databaseId --jq length)
+          [ "$n" -ge 1 ] || { echo "::error::No successful Build of main for $GITHUB_SHA. Wait for it or repair it, then run this again."; exit 1; }
+
   build:
     name: ${{ matrix.name }}
+    needs: gate
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     strategy:
@@ -43,8 +65,10 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "A tag is like v1.2.3 or v1.2.3-rc.1"; exit 1; }
           npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#v}"
       - run: npm ci
-      - run: npm run check
-      - run: npm test
+      - if: github.ref_type != 'tag'
+        run: npm run check
+      - if: github.ref_type != 'tag'
+        run: npm test
       - run: npm run fetch -- --os ${{ matrix.os }} --arch ${{ matrix.arch }}
       # The disk image is for both chips, the zips that the app updates itself with
       # are for one each.
@@ -118,8 +142,9 @@ jobs:
         env: *server
         run: node scripts/releaseCheck.ts after
       # Before the checks, so that the packages can be tried by hand even when
-      # one of them fails.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # one of them fails. Of a merge nobody tries them.
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PetalBook-${{ matrix.os }}-${{ matrix.arch }}
           path: ${{ matrix.files }}
@@ -143,12 +168,17 @@ jobs:
           sudo apt-get install -y ./out/*.deb
           npm run smoke -- --exe /opt/PetalBook/petalbook
       - name: Test the two sources of updates
+        if: github.ref_type != 'tag'
         timeout-minutes: 10
         run: npm run test:sources
+      # The app that is not installed has no profile (see above).
+      - name: Let it make user namespaces
+        if: matrix.os == 'linux' && github.ref_type != 'tag'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
       - name: Test the running app
-        if: matrix.os != 'linux'
-        # All of them take some 25 minutes on the slowest runner, the Intel Mac.
-        timeout-minutes: 40
+        if: github.ref_type != 'tag'
+        # All of them take some 30 minutes on the slowest runner, the Intel Mac.
+        timeout-minutes: 45
         run: npm run test:app
 
   release:
