@@ -47,6 +47,9 @@ async function open(t: TestContext, rows: Row[], later = false) {
     await page.locator('#card.ready').waitFor()
     // Places and sizes are asked about once the card has its own.
     await page.locator('#card').evaluate((card) => Promise.all(card.getAnimations().map((a) => a.finished)).then(() => {}))
+  } else {
+    // The page is there before it has asked, which on a busy computer takes a while.
+    await until(() => run.electron.evaluate(() => 'answer' in globalThis), 'the page asked')
   }
   const change = (rows: Row[]) =>
     run.electron.evaluate(

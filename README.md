@@ -8,7 +8,7 @@ this machine and shows its web app.
 **状态：测试版。** 应用启动后先显示官方服务器的登录页。登录后使用账号中的空间，也可以把它们保留在这台电脑上；
 不登录也能使用本机页面，引擎在本机运行。可以同时开多个窗口。应用自己查找并下载新版本，就绪后提供重启
 （[`docs/updates.zh-CN.md`](docs/updates.zh-CN.md)）；`.deb`、为所有用户安装的 Windows 版和没有签名的 macOS 版
-只提示有新版本。`core.json` 目前固定的是 Core 的预发布版 v0.4.0-rc.4。
+只提示有新版本。`core.json` 目前固定的是 Core 的预发布版 v0.4.0-rc.5。
 
 **Status: test versions.** The app opens on the sign-in to the official server. Signed in, it
 shows the spaces of the account and can keep them on this computer; without an account this
@@ -16,7 +16,7 @@ computer's pages can be used all the same, with the engine running here. There c
 windows as are wanted. The app looks for new versions, downloads them and offers a restart
 ([`docs/updates.md`](docs/updates.md)); a `.deb`, an app installed for all users of a Windows
 computer and a macOS app that is not signed only tell of them. `core.json` now pins Core
-v0.4.0-rc.4, a pre-release.
+v0.4.0-rc.5, a pre-release.
 
 ## 这个仓库放什么 / What this repository holds
 

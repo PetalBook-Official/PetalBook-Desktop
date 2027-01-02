@@ -68,7 +68,7 @@ pages in `%LOCALAPPDATA%\PetalBook`; the uninstaller says so.
 ## The integrated title row
 
 With a Core release whose web draws the row (`titleBar` in `core.json` is `true`, as it
-is for the pinned v0.4.0-rc.4), and in a development app with an interface of your own.
+is for the pinned v0.4.0-rc.5), and in a development app with an interface of your own.
 From the sources, `--system-title-bar` turns the row off.
 
 | Check | macOS | Windows 11 | Linux (two distributions) |
