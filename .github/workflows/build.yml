@@ -174,7 +174,7 @@ jobs:
       # The app that is not installed has no profile (see above).
       - name: Let it make user namespaces
         if: matrix.os == 'linux' && github.ref_type != 'tag'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 kernel.core_pattern=core
       - name: Test the running app
         if: github.ref_type != 'tag'
         # All of them take some 30 minutes on the slowest runner, the Intel Mac.
